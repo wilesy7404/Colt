@@ -8,6 +8,7 @@ import type { AddressInfo } from 'node:net';
 import { assessVehicle } from '../src/assessment.ts';
 import { createApp } from '../src/app.ts';
 import { seedUsersAndVehicle } from '../src/auth.ts';
+import { exportSnapshot, restoreSnapshot } from '../src/backup.ts';
 import { prepareDatabase } from '../src/bootstrap.ts';
 import { SCHEMA_VERSION, createTriggers, dropTriggers, migrate, newId, openDatabase, openUnmigrated, type Store } from '../src/db.ts';
 import { createPart, setPartCatalogNumber } from '../src/inventory.ts';
@@ -16,6 +17,7 @@ import {
   currentSpec,
   derivedDisplay,
   listCurrentSpecs,
+  reviseSpec,
   seedProvenance,
   WHEEL_STUD_POLICY_TEXT,
   WHEEL_STUD_PROCEDURE_REVISION,
@@ -23,23 +25,6 @@ import {
   WHEEL_STUD_SOURCE_TYPE,
 } from '../src/provenance.ts';
 import { actor, api, login, studFixture, studPayload, tempDb, withServer } from './helpers.ts';
-
-/**
- * Lug-torque columns written by seedProvenance at ac00880.
- * Copied from that commit's LUG_NUT_TORQUE_* constants. The seed generated the row id and timestamp at runtime.
- */
-const AC00880_LUG_TORQUE_V1 = {
-  value_key: 'lug_nut_torque',
-  revision: 'v1',
-  value_text: '80',
-  unit: 'ft-lb',
-  source_type: 'owner manual',
-  source:
-    "2004 Nissan 350Z owner's manual p. 6-6 (third-party copy on carmanualsonline.info, not Nissan-hosted), 80 ft-lb (108 N·m); value approved by Colton Wiles on 2026-10-25",
-  approved_by: 'Colton Wiles',
-  approved_on: '2026-10-25',
-  decision_label: 'Colton decision 2026-10-25',
-} as const;
 
 const V1_SOURCE =
   "2004 Nissan 350Z owner's manual p. 6-6 (third-party copy on carmanualsonline.info, not Nissan-hosted), 80 ft-lb (108 N·m); value approved by Colton Wiles on 2026-10-25";
@@ -72,6 +57,36 @@ type LugRow = {
   created_by_user_id: string;
   created_at: string;
 };
+
+function insertSampleSpec(
+  db: Store,
+  input: {
+    id: string;
+    valueKey: string;
+    revision: string;
+    createdAt: string;
+    supersedesId?: string | null;
+    decisionLabel?: string;
+  },
+): void {
+  const admin = actor(db, 'admin');
+  db.run(
+    `INSERT INTO spec_values (
+      id, value_key, revision, value_text, unit, source_type, source, approved_by, approved_on,
+      decision_label, supersedes_id, created_by_user_id, created_at
+    ) VALUES (?, ?, ?, '1', 'count', 'team policy', ?, 'SAMPLE', '2026-12-14', ?, ?, ?, ?)`,
+    [
+      input.id,
+      input.valueKey,
+      input.revision,
+      `SAMPLE ${input.revision}. Not a team citation.`,
+      input.decisionLabel ?? 'SAMPLE',
+      input.supersedesId ?? null,
+      admin.id,
+      input.createdAt,
+    ],
+  );
+}
 
 function lugRows(db: Store): LugRow[] {
   return db.many<LugRow>(
@@ -582,32 +597,19 @@ test('startup leaves the ac00880 lug-torque row as the only current revision', (
     ) VALUES (?, 'Wheel studs', NULL, 'wheel-stud', 'inspect_and_replace', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, '[]', '[]', ?, ?, ?, ?, 'none required', 'sealed_stud_set', 1, 'active', 0, ?, ?, ?)`,
     [newId(), WHEEL_STUD_PROCEDURE_SOURCE, WHEEL_STUD_PROCEDURE_REVISION, WHEEL_STUD_SOURCE_TYPE, WHEEL_STUD_POLICY_TEXT, admin.id, createdAt, createdAt],
   );
-  const specId = newId();
-  const fixture = AC00880_LUG_TORQUE_V1;
-  db.run(
-    `INSERT INTO spec_values (
-      id, value_key, revision, value_text, unit, source_type, source, approved_by, approved_on,
-      decision_label, supersedes_id, created_by_user_id, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
-    [
-      specId,
-      fixture.value_key,
-      fixture.revision,
-      fixture.value_text,
-      fixture.unit,
-      fixture.source_type,
-      fixture.source,
-      fixture.approved_by,
-      fixture.approved_on,
-      fixture.decision_label,
-      admin.id,
-      createdAt,
-    ],
-  );
+  assert.equal((db.one(`SELECT value FROM schema_meta WHERE key = 'schema_version'`) as { value: string }).value, '8');
+  db.exec(fs.readFileSync(new URL('./fixtures/seed-ac00880.sql', import.meta.url), 'utf8'));
+  const loaded = lugRows(db);
+  assert.equal(loaded.length, 1);
+  assert.equal(loaded[0].revision, 'v1');
+  assert.equal(loaded[0].source, V1_SOURCE);
+  assert.equal(loaded[0].decision_label, 'Colton decision 2026-10-25');
+  assert.equal(loaded[0].created_by_user_id, admin.id);
+  const specId = loaded[0].id;
   db.run(
     `INSERT INTO audit_records (id, actor_user_id, action, entity_type, entity_id, before_json, after_json, created_at)
      VALUES (?, ?, 'spec_value_revised', 'spec_value', ?, NULL, ?, ?)`,
-    [newId(), admin.id, specId, JSON.stringify({ valueKey: fixture.value_key, revision: fixture.revision, seeded: true }), createdAt],
+    [newId(), admin.id, specId, JSON.stringify({ valueKey: 'lug_nut_torque', revision: 'v1', seeded: true }), createdAt],
   );
   const before = lugRows(db);
   const beforeAudits = auditSnapshot(db);
@@ -625,7 +627,7 @@ test('startup leaves the ac00880 lug-torque row as the only current revision', (
   assert.equal(rows[0].source.includes('2004'), true);
   assert.equal(rows[0].source.includes('p. 6-6'), true);
   assert.equal(rows[0].source.includes('2003'), false);
-  assert.equal(rows[0].source, AC00880_LUG_TORQUE_V1.source);
+  assert.equal(rows[0].source, V1_SOURCE);
   assert.equal(rows[0].approved_by, 'Colton Wiles');
   assert.equal(rows[0].approved_on, '2026-10-25');
   assert.equal(rows[0].decision_label, 'Colton decision 2026-10-25');
@@ -707,6 +709,213 @@ test('equal created_at still resolves the current lug revision through the super
   }[];
   assert.equal(tie[1].rowid > tie[0].rowid, true);
   assert.equal(currentSpec(db, 'SAMPLE_tiebreak').id, tie[1].id);
+  const listedTie = listCurrentSpecs(db).filter((row) => row.valueKey === 'SAMPLE_tiebreak');
+  assert.equal(listedTie.length, 1);
+  assert.equal(listedTie[0].id, tie[1].id);
+  db.close();
+});
+
+test('two revisions posted back to back chain onto each other', async () => {
+  const db = openDatabase(':memory:');
+  seedUsersAndVehicle(db);
+  const originalId = newId();
+  insertSampleSpec(db, {
+    id: originalId,
+    valueKey: 'SAMPLE_chain',
+    revision: 'sample-original',
+    createdAt: '2026-12-14T00:00:00.000Z',
+    decisionLabel: 'SAMPLE-ORIGINAL',
+  });
+  await withStoreServer(db, async ({ base }) => {
+    const adminToken = await login(base, 'admin');
+    const sample = {
+      valueText: '1',
+      unit: 'count',
+      sourceType: 'team policy',
+      approvedBy: 'SAMPLE',
+      approvedOn: '2026-12-14',
+      decisionLabel: 'SAMPLE',
+    };
+    const first = await api(base, adminToken, 'POST', '/api/spec-values/SAMPLE_chain/revisions', {
+      ...sample,
+      revision: 'sample-chain-1',
+      source: 'SAMPLE first chained revision. Not a team citation.',
+    });
+    assert.equal(first.status, 201);
+    assert.equal(first.body.specValue.supersedesId, originalId);
+    const second = await api(base, adminToken, 'POST', '/api/spec-values/SAMPLE_chain/revisions', {
+      ...sample,
+      revision: 'sample-chain-2',
+      source: 'SAMPLE second chained revision. Not a team citation.',
+    });
+    assert.equal(second.status, 201);
+    assert.equal(second.body.specValue.supersedesId, first.body.specValue.id);
+    assert.notEqual(second.body.specValue.supersedesId, originalId);
+    const stored = db.one(`SELECT supersedes_id FROM spec_values WHERE revision = 'sample-chain-2'`) as {
+      supersedes_id: string;
+    };
+    assert.equal(stored.supersedes_id, first.body.specValue.id);
+    const current = currentSpec(db, 'SAMPLE_chain');
+    assert.equal(current.revision, 'sample-chain-2');
+    assert.equal(current.supersedesId, first.body.specValue.id);
+  });
+});
+
+test('reviseSpec reads the current row inside BEGIN IMMEDIATE', () => {
+  const db = openDatabase(':memory:');
+  seedUsersAndVehicle(db);
+  const admin = actor(db, 'admin');
+  const originalId = newId();
+  const firstId = newId();
+  insertSampleSpec(db, {
+    id: originalId,
+    valueKey: 'SAMPLE_race',
+    revision: 'sample-original',
+    createdAt: '2026-12-14T00:00:00.000Z',
+    decisionLabel: 'SAMPLE-ORIGINAL',
+  });
+  const exec = db.exec.bind(db);
+  let pending = true;
+  db.exec = (sql: string) => {
+    if (pending && sql === 'BEGIN IMMEDIATE') {
+      pending = false;
+      insertSampleSpec(db, {
+        id: firstId,
+        valueKey: 'SAMPLE_race',
+        revision: 'sample-chain-1',
+        createdAt: '2026-12-14T00:00:01.000Z',
+        supersedesId: originalId,
+        decisionLabel: 'SAMPLE-FIRST',
+      });
+    }
+    exec(sql);
+  };
+  try {
+    const posted = reviseSpec(db, admin, 'SAMPLE_race', {
+      revision: 'sample-chain-2',
+      valueText: '1',
+      unit: 'count',
+      sourceType: 'team policy',
+      source: 'SAMPLE second revision landed after BEGIN IMMEDIATE. Not a team citation.',
+      approvedBy: 'SAMPLE',
+      approvedOn: '2026-12-14',
+    });
+    assert.equal(posted.supersedesId, firstId);
+    assert.notEqual(posted.supersedesId, originalId);
+    assert.equal(posted.decisionLabel, 'SAMPLE-FIRST');
+    const stored = db.one(`SELECT supersedes_id FROM spec_values WHERE revision = 'sample-chain-2'`) as {
+      supersedes_id: string;
+    };
+    assert.equal(stored.supersedes_id, firstId);
+  } finally {
+    db.exec = exec;
+    db.close();
+  }
+});
+
+test('a forked spec keeps the newer created_at row as the only current row', () => {
+  const db = openDatabase(':memory:');
+  seedUsersAndVehicle(db);
+  const newerId = newId();
+  const olderId = newId();
+  const otherId = newId();
+  const newerAt = '2026-12-14T00:00:02.000Z';
+  const olderAt = '2026-12-14T00:00:01.000Z';
+  // Insert the other key first, then the newer fork row, then the older one.
+  // The newer timestamp has the lower rowid, so created_at ASC and rowid-only both pick the wrong row.
+  insertSampleSpec(db, {
+    id: otherId,
+    valueKey: 'SAMPLE_other',
+    revision: 'only',
+    createdAt: newerAt,
+  });
+  insertSampleSpec(db, {
+    id: newerId,
+    valueKey: 'SAMPLE_fork',
+    revision: 'newer',
+    createdAt: newerAt,
+  });
+  insertSampleSpec(db, {
+    id: olderId,
+    valueKey: 'SAMPLE_fork',
+    revision: 'older',
+    createdAt: olderAt,
+  });
+  const fork = db.many(
+    `SELECT id, created_at, supersedes_id, rowid FROM spec_values WHERE value_key = 'SAMPLE_fork' ORDER BY rowid`,
+  ) as { id: string; created_at: string; supersedes_id: string | null; rowid: number }[];
+  assert.equal(fork.length, 2);
+  assert.equal(fork[0].id, newerId);
+  assert.equal(fork[1].id, olderId);
+  assert.equal(fork[0].supersedes_id, null);
+  assert.equal(fork[1].supersedes_id, null);
+  assert.equal(fork[0].created_at > fork[1].created_at, true);
+  assert.equal(fork[1].rowid > fork[0].rowid, true);
+  const current = currentSpec(db, 'SAMPLE_fork');
+  assert.equal(current.id, newerId);
+  assert.equal(current.revision, 'newer');
+  const listed = listCurrentSpecs(db);
+  assert.deepEqual(listed.map((row) => row.valueKey), ['SAMPLE_fork', 'SAMPLE_other']);
+  assert.equal(listed.filter((row) => row.valueKey === 'SAMPLE_fork').length, 1);
+  assert.equal(listed[0].id, newerId);
+  assert.equal(listed.find((row) => row.valueKey === 'SAMPLE_other')?.id, otherId);
+  db.close();
+});
+
+test('spec value backup restores rowid order and the same current revision', () => {
+  const db = openDatabase(':memory:');
+  seedUsersAndVehicle(db);
+  const createdAt = '2026-12-14T00:00:00.000Z';
+  const firstId = newId();
+  const secondId = newId();
+  const olderId = newId();
+  insertSampleSpec(db, {
+    id: firstId,
+    valueKey: 'SAMPLE_equal',
+    revision: 'first',
+    createdAt,
+  });
+  insertSampleSpec(db, {
+    id: secondId,
+    valueKey: 'SAMPLE_equal',
+    revision: 'second',
+    createdAt,
+  });
+  insertSampleSpec(db, {
+    id: olderId,
+    valueKey: 'SAMPLE_older',
+    revision: 'only',
+    createdAt: '2026-12-13T00:00:00.000Z',
+  });
+  const beforeIds = (db.many(`SELECT id FROM spec_values ORDER BY rowid`) as { id: string }[]).map((row) => row.id);
+  const byCreated = (db.many(`SELECT id FROM spec_values ORDER BY created_at ASC, rowid ASC`) as { id: string }[]).map(
+    (row) => row.id,
+  );
+  assert.notDeepEqual(beforeIds, byCreated);
+  assert.equal(currentSpec(db, 'SAMPLE_equal').id, secondId);
+  assert.equal(currentSpec(db, 'SAMPLE_equal').revision, 'second');
+  const snapshot = exportSnapshot(db);
+  assert.deepEqual(snapshot.tables.spec_values.map((row) => row.id), beforeIds);
+  const empty = openDatabase(':memory:');
+  restoreSnapshot(empty, snapshot, { actorUserId: null, note: 'SAMPLE spec row order' });
+  const afterIds = (empty.many(`SELECT id FROM spec_values ORDER BY rowid`) as { id: string }[]).map((row) => row.id);
+  assert.deepEqual(afterIds, beforeIds);
+  const tie = empty.many(
+    `SELECT id, revision, created_at, rowid FROM spec_values WHERE value_key = 'SAMPLE_equal' ORDER BY rowid`,
+  ) as { id: string; revision: string; created_at: string; rowid: number }[];
+  assert.equal(tie.length, 2);
+  assert.equal(tie[0].created_at, tie[1].created_at);
+  assert.equal(tie[0].created_at, createdAt);
+  assert.equal(tie[1].rowid > tie[0].rowid, true);
+  assert.equal(tie[1].id, secondId);
+  const restored = currentSpec(empty, 'SAMPLE_equal');
+  assert.equal(restored.id, secondId);
+  assert.equal(restored.revision, 'second');
+  const listed = listCurrentSpecs(empty).filter((row) => row.valueKey === 'SAMPLE_equal');
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].id, secondId);
+  assert.equal(currentSpec(empty, 'SAMPLE_older').id, olderId);
+  empty.close();
   db.close();
 });
 

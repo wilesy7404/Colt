@@ -103,7 +103,9 @@ export function exportSnapshot(db: Store): Snapshot {
   const tables: Snapshot['tables'] = {};
   for (const name of BACKUP_TABLES) {
     assertTableName(name);
-    tables[name] = many<Record<string, unknown>>(db, `SELECT * FROM ${name}`);
+    // Current-row ties use rowid. Export spec_values in that order so a restore keeps it.
+    const sql = name === 'spec_values' ? `SELECT * FROM ${name} ORDER BY rowid` : `SELECT * FROM ${name}`;
+    tables[name] = many<Record<string, unknown>>(db, sql);
   }
   return {
     format: 'race-team-maintenance-backup',

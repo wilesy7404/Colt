@@ -113,22 +113,30 @@ export function mapSpec(row: SpecRow) {
   };
 }
 
-export function listCurrentSpecs(db: Store) {
-  return db
-    .many<SpecRow>(
-      `SELECT * FROM spec_values s
-       WHERE NOT EXISTS (SELECT 1 FROM spec_values newer WHERE newer.supersedes_id = s.id)
-       ORDER BY value_key`,
-    )
-    .map(mapSpec);
-}
-
 /** The current row is the one nothing supersedes. created_at, then rowid, only break ties. */
+const CURRENT_SPEC_ORDER = 's.created_at DESC, s.rowid DESC';
+
 const CURRENT_SPEC_SQL = `SELECT * FROM spec_values s
      WHERE s.value_key = ?
        AND NOT EXISTS (SELECT 1 FROM spec_values newer WHERE newer.supersedes_id = s.id)
-     ORDER BY s.created_at DESC, s.rowid DESC
+     ORDER BY ${CURRENT_SPEC_ORDER}
      LIMIT 1`;
+
+/** One row per value_key. A fork still resolves with the same order as currentSpec. */
+const LIST_CURRENT_SPECS_SQL = `SELECT * FROM spec_values picked
+     WHERE picked.rowid = (
+       SELECT s.rowid
+       FROM spec_values s
+       WHERE s.value_key = picked.value_key
+         AND NOT EXISTS (SELECT 1 FROM spec_values newer WHERE newer.supersedes_id = s.id)
+       ORDER BY ${CURRENT_SPEC_ORDER}
+       LIMIT 1
+     )
+     ORDER BY picked.value_key`;
+
+export function listCurrentSpecs(db: Store) {
+  return db.many<SpecRow>(LIST_CURRENT_SPECS_SQL).map(mapSpec);
+}
 
 export function currentSpec(db: Store, valueKey: string) {
   const row = one<SpecRow>(db, CURRENT_SPEC_SQL, [valueKey]);
@@ -167,11 +175,12 @@ export function reviseSpec(
     providedDecisionLabel = input.decisionLabel.trim();
     if (!providedDecisionLabel) throw new AppError(400, 'decisionLabel must not be empty.', 'validation');
   }
-  const previous = one<SpecRow>(db, CURRENT_SPEC_SQL, [valueKey]);
   const id = newId();
   const createdAt = nowIso();
   try {
     withTransaction(db, () => {
+      // Read inside BEGIN IMMEDIATE so the superseded row is the one current at the write lock.
+      const previous = one<SpecRow>(db, CURRENT_SPEC_SQL, [valueKey]);
       db.run(
         `INSERT INTO spec_values (
           id, value_key, revision, value_text, unit, source_type, source, approved_by, approved_on,
