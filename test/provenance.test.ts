@@ -37,6 +37,7 @@ const LUG_TORQUE_2003_REVISION_PAYLOAD = {
   source: V2_SOURCE,
   approvedBy: 'Colton Wiles',
   approvedOn: '2026-12-14',
+  decisionLabel: 'Colton decision 2026-12-14',
 };
 
 type LugRow = {
@@ -69,6 +70,7 @@ function assertFreshLugLiterals(v1: LugRow, v2: LugRow): void {
   assert.equal(v1.source.includes('2003'), false);
   assert.equal(v1.approved_by, 'Colton Wiles');
   assert.equal(v1.approved_on, '2026-10-25');
+  assert.equal(v1.decision_label, 'Colton decision 2026-10-25');
   assert.equal(v1.value_text, '80');
   assert.equal(v1.unit, 'ft-lb');
   assert.equal(v1.source_type, 'owner manual');
@@ -84,6 +86,7 @@ function assertFreshLugLiterals(v1: LugRow, v2: LugRow): void {
   assert.equal(v2.source.includes('2004'), false);
   assert.equal(v2.approved_by, 'Colton Wiles');
   assert.equal(v2.approved_on, '2026-12-14');
+  assert.equal(v2.decision_label, 'Colton decision 2026-12-14');
   assert.equal(v2.value_text, '80');
   assert.equal(v2.unit, 'ft-lb');
   assert.equal(v2.source_type, 'owner manual');
@@ -204,7 +207,7 @@ test('torque carries its own provenance and an admin edit is a new revision', as
     assert.notEqual(current.body.specValue.createdByUserId, 'Colton Wiles');
     assert.equal(current.body.specValue.approvedBy, 'Colton Wiles');
     assert.equal(current.body.specValue.approvedOn, '2026-12-14');
-    assert.equal(current.body.specValue.decisionLabel, 'Colton decision 2026-10-25');
+    assert.equal(current.body.specValue.decisionLabel, 'Colton decision 2026-12-14');
     assert.equal(current.body.specValue.derived.valueText, '108');
     assert.equal(current.body.specValue.derived.unit, 'N·m');
     assert.equal(current.body.specValue.derived.factor, 1.3558179483314004);
@@ -225,6 +228,7 @@ test('torque carries its own provenance and an admin edit is a new revision', as
     assert.equal(revised.status, 201);
     assert.equal(revised.body.specValue.revision, 'v3');
     assert.equal(revised.body.specValue.approvedOn, '2026-10-26');
+    assert.equal(revised.body.specValue.decisionLabel, 'Colton decision 2026-12-14');
     assert.equal(revised.body.specValue.source, 'SAMPLE further revision for the admin-edit test. Not a team citation.');
     const rows = db.many(
       `SELECT id, revision, supersedes_id FROM spec_values WHERE value_key = 'lug_nut_torque'`,
@@ -366,7 +370,7 @@ test('posting the 2003 lug revision on a v1-only database records the signed-in 
     assert.equal(revised.body.specValue.createdByUserId, admin.id);
     assert.notEqual(revised.body.specValue.createdByUserId, null);
     assert.notEqual(revised.body.specValue.createdByUserId, 'Colton Wiles');
-    assert.equal(revised.body.specValue.decisionLabel, 'Colton decision 2026-10-25');
+    assert.equal(revised.body.specValue.decisionLabel, 'Colton decision 2026-12-14');
     assert.equal(revised.body.specValue.derived.valueText, '108');
     assert.equal(revised.body.specValue.derived.unit, 'N·m');
     const rows = lugRows(db);
@@ -377,17 +381,84 @@ test('posting the 2003 lug revision on a v1-only database records the signed-in 
     assert.ok(v2);
     assert.equal(v1.source, V1_SOURCE);
     assert.equal(v1.approved_on, '2026-10-25');
+    assert.equal(v1.decision_label, 'Colton decision 2026-10-25');
     assert.equal(v1.supersedes_id, null);
     assert.equal(v2.supersedes_id, v1.id);
+    assert.equal(v2.decision_label, 'Colton decision 2026-12-14');
     assert.equal(v2.created_by_user_id, admin.id);
     const audit = db.one(
-      `SELECT actor_user_id FROM audit_records WHERE action = 'spec_value_revised' AND entity_id = ?`,
+      `SELECT actor_user_id, after_json FROM audit_records WHERE action = 'spec_value_revised' AND entity_id = ?`,
       [v2.id],
-    ) as { actor_user_id: string | null };
+    ) as { actor_user_id: string | null; after_json: string };
     assert.equal(audit.actor_user_id, admin.id);
+    assert.match(audit.after_json, /Colton decision 2026-12-14/);
     assert.notEqual(audit.actor_user_id, null);
     assert.notEqual(audit.actor_user_id, 'Colton Wiles');
     assert.notEqual(audit.actor_user_id, v2.approved_by);
+  });
+});
+
+test('an omitted decisionLabel copies the previous one, and a non-string is a 400 after the admin check', async () => {
+  const db = openDatabase(':memory:');
+  seedUsersAndVehicle(db);
+  insertHistoricalV1(db);
+  const crew = actor(db, 'crew');
+  await withStoreServer(db, async ({ base }) => {
+    const crewToken = await login(base, 'crew');
+    const adminToken = await login(base, 'admin');
+    const sample = {
+      revision: 'sample-copy',
+      valueText: '80',
+      unit: 'ft-lb',
+      sourceType: 'owner manual',
+      source: 'SAMPLE decision-label check. Not a team citation.',
+      approvedBy: 'SAMPLE',
+      approvedOn: '2026-12-14',
+    };
+    const crewBad = await api(base, crewToken, 'POST', '/api/spec-values/lug_nut_torque/revisions', {
+      ...sample,
+      decisionLabel: 20261214,
+    });
+    assert.equal(crewBad.status, 403);
+    assert.equal(crewBad.body.error, 'forbidden');
+    const refused = db.many(
+      `SELECT actor_user_id FROM audit_records WHERE action = 'spec_revision_rejected'`,
+    ) as { actor_user_id: string | null }[];
+    assert.equal(refused.length, 1);
+    assert.equal(refused[0].actor_user_id, crew.id);
+    assert.notEqual(refused[0].actor_user_id, null);
+    assert.equal(lugRows(db).length, 1);
+
+    const auditsAfterCrew = (db.one(`SELECT COUNT(*) AS c FROM audit_records`) as { c: number }).c;
+    const adminBad = await api(base, adminToken, 'POST', '/api/spec-values/lug_nut_torque/revisions', {
+      ...sample,
+      decisionLabel: 20261214,
+    });
+    assert.equal(adminBad.status, 400);
+    assert.equal(adminBad.body.error, 'validation');
+    assert.equal(lugRows(db).length, 1);
+    assert.equal((db.one(`SELECT COUNT(*) AS c FROM audit_records`) as { c: number }).c, auditsAfterCrew);
+    assert.equal(
+      (db.one(`SELECT COUNT(*) AS c FROM audit_records WHERE action = 'spec_value_revised'`) as { c: number }).c,
+      0,
+    );
+
+    const emptyLabel = await api(base, adminToken, 'POST', '/api/spec-values/lug_nut_torque/revisions', {
+      ...sample,
+      decisionLabel: '   ',
+    });
+    assert.equal(emptyLabel.status, 400);
+    assert.equal(emptyLabel.body.error, 'validation');
+    assert.equal(lugRows(db).length, 1);
+    assert.equal((db.one(`SELECT COUNT(*) AS c FROM audit_records`) as { c: number }).c, auditsAfterCrew);
+
+    const copied = await api(base, adminToken, 'POST', '/api/spec-values/lug_nut_torque/revisions', sample);
+    assert.equal(copied.status, 201);
+    assert.equal(copied.body.specValue.revision, 'sample-copy');
+    assert.equal(copied.body.specValue.decisionLabel, 'Colton decision 2026-10-25');
+    const copiedRow = lugRows(db).find((row) => row.revision === 'sample-copy');
+    assert.equal(copiedRow?.decision_label, 'Colton decision 2026-10-25');
+    assert.equal(copiedRow?.supersedes_id, lugRows(db).find((row) => row.revision === 'v1')?.id);
   });
 });
 

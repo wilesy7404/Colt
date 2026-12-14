@@ -42,6 +42,7 @@ export const LUG_NUT_TORQUE_2003_REVISION = 'v2';
 export const LUG_NUT_TORQUE_2003_SOURCE =
   "2003 Nissan 350Z Owner's Manual p. 6-5, 'Wheel nut tightening torque: 80 ft-lb (108 N·m)'; corroborated in two third-party copies (carmanualsonline.info, andysautosport.com), neither Nissan-hosted";
 export const LUG_NUT_TORQUE_2003_APPROVED_ON = '2026-12-14';
+export const LUG_NUT_TORQUE_2003_DECISION = 'Colton decision 2026-12-14';
 
 /**
  * Display-only conversion. The stored spec stays in ft-lb.
@@ -160,6 +161,13 @@ export function reviseSpec(
   if (!input.source.trim() || !input.approvedBy.trim() || !input.approvedOn.trim()) {
     throw new AppError(400, 'source, approvedBy, and approvedOn are required.', 'validation');
   }
+  // Same string rule as the other revision text: trim, and reject an empty result.
+  // There is no shorter character cap than those fields.
+  let providedDecisionLabel: string | undefined;
+  if (input.decisionLabel !== undefined) {
+    providedDecisionLabel = input.decisionLabel.trim();
+    if (!providedDecisionLabel) throw new AppError(400, 'decisionLabel must not be empty.', 'validation');
+  }
   const previous = one<SpecRow>(
     db,
     `SELECT * FROM spec_values s
@@ -188,7 +196,7 @@ export function reviseSpec(
           input.source.trim(),
           input.approvedBy.trim(),
           input.approvedOn.trim(),
-          (input.decisionLabel ?? previous?.decision_label ?? '').trim(),
+          providedDecisionLabel ?? (previous?.decision_label ?? '').trim(),
           previous?.id ?? null,
           actor.id,
           createdAt,
@@ -301,7 +309,7 @@ export function seedProvenance(db: Store): void {
           LUG_NUT_TORQUE_2003_SOURCE,
           LUG_NUT_TORQUE_APPROVED_BY,
           LUG_NUT_TORQUE_2003_APPROVED_ON,
-          LUG_NUT_TORQUE_DECISION,
+          LUG_NUT_TORQUE_2003_DECISION,
           id,
           admin.id,
           createdAt,

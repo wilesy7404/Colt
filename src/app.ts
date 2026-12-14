@@ -457,6 +457,7 @@ export function buildRoutes(): Route[] {
           source: reqString(obj, 'source'),
           approvedBy: reqString(obj, 'approvedBy'),
           approvedOn: reqString(obj, 'approvedOn'),
+          decisionLabel: optionalDecisionLabel(obj),
         }),
       });
     }, { action: 'spec_revision_rejected', entityType: 'spec_value', entity: 'id', message: 'Race-day users cannot edit spec values.' }),
@@ -827,6 +828,15 @@ function blankToNull(value: unknown): string | null {
 function nullableNumber(obj: Record<string, unknown>, key: string): number | null {
   const value = readOptionalNumber(obj, key);
   return value === undefined ? null : value;
+}
+
+function optionalDecisionLabel(obj: Record<string, unknown>): string | undefined {
+  if (!Object.prototype.hasOwnProperty.call(obj, 'decisionLabel') || obj.decisionLabel === undefined) return undefined;
+  const value = obj.decisionLabel;
+  if (typeof value !== 'string') throw new AppError(400, 'decisionLabel must be a string.', 'validation');
+  const trimmed = value.trim();
+  if (!trimmed) throw new AppError(400, 'decisionLabel must not be empty.', 'validation');
+  return trimmed;
 }
 
 function optionalId(obj: Record<string, unknown>, key: string): string | null {
