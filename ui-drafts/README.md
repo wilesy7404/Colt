@@ -44,7 +44,7 @@ Secondary pages: `wheel-studs.html`, `stud-break.html`, `replacement.html`.
 
 A set is one labeled bag of 5 for one corner (LF, RF, LR, RR). The UI shows and scans one label. There are no per-stud IDs. Replacement and removal are the whole set. Removed sets are scrapped. Photo or notes stay on the set record. Stud break stores that label, plus an optional “Which position broke” value from 1 to 5 on the same record.
 
-Approved stud name: ARP extended. Part number: — not set —, admin must enter. The set opens only on a successful commit. Stock is sealed bags only. Target 4. Warning at 4 or fewer.
+Approved stud name: ARP extended. Part number: — not set —, admin must enter. The set opens only on a successful commit. Stock is sealed bags only. The stock target and the low-stock warning are not shown; those fields read `No spec entered`.
 
 Life: No calendar, lap or hour life. Managed by inspection plus failure data (owner decision 2026-10-25). Source: Colton decision 2026-10-25 (relayed by Sarg). Torque keeps its own source and is not this decision.
 
@@ -61,7 +61,7 @@ Service rules are admin-editable and locked for race day. Restore is allowed onl
 - Replacement and removal are the whole set. The set opens only when the commit succeeds. It is not split.
 - Removed sets are scrapped. There is no reuse choice. Failure evidence (photo or notes) is stored on the set record.
 - Which position broke (1–5) is optional and is stored on the set record.
-- Stock is sealed sets only. Pre-event target is 4. Warning at 4 or fewer.
+- Stock is sealed sets only. The pre-event target and the low-stock warning are not shown; those fields read `No spec entered`.
 - Approved stud name is ARP extended. Part number is — not set —, admin must enter.
 - Technician defaults to the signed-in user. Every sign-off stores technician and timestamp.
 - Performed at in the future is rejected. Earlier than logged time is marked Backdated.

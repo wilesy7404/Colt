@@ -26,7 +26,7 @@ Pre-race measurements are an em dash (`—`). The lug nut torque value is `80 ft
 
 `2004 Nissan 350Z owner's manual p. 6-6 (third-party copy on carmanualsonline.info, not Nissan-hosted), 80 ft-lb (108 N·m); value approved by Colton Wiles on 2026-10-25`
 
-Wheel studs are one bag of 5 per corner. Anything else rule-like is marked `Proposed - not approved`. No intervals, wear limits, or history are invented.
+The stud row shows `No spec entered`. It does not show a bag size. Anything else rule-like is marked `Proposed - not approved`. No intervals, wear limits, or history are invented. The only real spec on the screen is lug-nut torque.
 
 `js/example-status.js` is hand-written EXAMPLE data in the shape of `GET /api/cars/:id/component-status` from PR #11 (`cursor/checklist-topup-tracking-9ead`). The schema version is unsettled. The page does not call that API. `certifiesSafety` is false. The readiness disclaimer is the one from that code: this is a check of recorded data, not a certification that the vehicle is safe to race.
 

@@ -213,7 +213,7 @@ function groupsFor(meta, entries) {
     {
       label: 'Studs',
       rows: [
-        row('Wheel studs', 'One bag of 5', statusOf('Wheel studs'), 'Not checked'),
+        row('Wheel studs', 'No spec entered', statusOf('Wheel studs'), 'Not checked'),
         row('Lug nut torque', '80 ft-lb', 'unknown', null, TORQUE_SOURCE),
       ],
     },
