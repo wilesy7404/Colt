@@ -64,7 +64,7 @@ import {
   type MeasurementSpec,
 } from './maintenance.ts';
 import { correctUsageSession } from './usage.ts';
-import { many } from './db.ts';
+import { many, one } from './db.ts';
 import {
   asObject,
   nonNegative,
@@ -98,6 +98,7 @@ type Route = {
 };
 
 export function createApp(db: Store): http.Server {
+  // Every API route is registered in buildRoutes(). There are no special-case registrations.
   const routes = buildRoutes();
   return http.createServer(async (req, res) => {
     try {
@@ -290,7 +291,7 @@ export function buildRoutes(): Route[] {
           trackingClass: trackingClass || undefined,
         }),
       });
-    }, { action: 'part_tracking_rejected', entity: 'id' }),
+    }, { action: 'part_tracking_rejected', entityType: 'part', entity: 'id' }),
     route('POST', '/api/parts', ({ db, res, user, body }) => {
       const actor = requireInventoryAdmin(db, user, 'part_create_rejected', 'catalog');
       const obj = asObject(body);
@@ -312,18 +313,18 @@ export function buildRoutes(): Route[] {
           kitKind,
         }),
       });
-    }, { action: 'part_create_rejected', entity: 'catalog' }),
+    }, { action: 'part_create_rejected', entityType: 'part', entity: 'catalog' }),
     route('POST', '/api/parts/:id/approve', ({ db, res, user, params, body }) => {
       const actor = requireInventoryAdmin(db, user, 'catalog_approve_rejected', params.id);
       const obj = asObject(body);
       send(res, 200, { part: approveCatalogItem(db, actor, params.id, reqString(obj, 'approvalSource')) });
-    }, { action: 'catalog_approve_rejected', entity: 'id' }),
+    }, { action: 'catalog_approve_rejected', entityType: 'part', entity: 'id' }),
     route('GET', '/api/kits', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { kits: listKits(db) });
     }),
     route('POST', '/api/kits', ({ db, res, user, body }) => {
-      const actor = requireInventoryAdmin(db, user, 'kit_receive_rejected', 'catalog');
+      const actor = requireInventoryAdmin(db, user, 'kit_receive_rejected', 'catalog', 'kit');
       const obj = asObject(body);
       send(res, 201, {
         kit: createKit(db, actor, {
@@ -333,7 +334,7 @@ export function buildRoutes(): Route[] {
           notes: optString(obj, 'notes'),
         }),
       });
-    }, { action: 'kit_receive_rejected', entity: 'catalog' }),
+    }, { action: 'kit_receive_rejected', entityType: 'kit', entity: 'catalog' }),
     route('POST', '/api/kits/:id/open', ({ db, res, user, params }) => {
       const actor = requireUser(user);
       send(res, 200, { kit: openKit(db, actor, params.id) });
@@ -366,18 +367,18 @@ export function buildRoutes(): Route[] {
           }),
         ),
       });
-    }, { action: 'stock_movement_rejected', entity: 'stock' }),
+    }, { action: 'stock_movement_rejected', entityType: 'part', entity: 'stock' }),
     route('PATCH', '/api/parts/:id', ({ db, res, user, body, params }) => {
       const actor = requireInventoryAdmin(db, user, 'part_update_rejected', params.id);
       const obj = asObject(body);
       send(res, 200, { part: setPartCatalogNumber(db, actor, params.id, reqString(obj, 'catalogNumber')) });
-    }, { action: 'part_update_rejected', entity: 'id' }),
+    }, { action: 'part_update_rejected', entityType: 'part', entity: 'id' }),
     route('GET', '/api/components', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { components: camelize(listComponents(db)) });
     }),
     route('POST', '/api/components', ({ db, res, user, body }) => {
-      const actor = requireInventoryAdmin(db, user, 'component_create_rejected', 'catalog');
+      const actor = requireInventoryAdmin(db, user, 'component_create_rejected', 'catalog', 'part');
       const obj = asObject(body);
       send(res, 201, {
         component: camelize(
@@ -388,7 +389,7 @@ export function buildRoutes(): Route[] {
           }),
         ),
       });
-    }, { action: 'component_create_rejected', entity: 'catalog' }),
+    }, { action: 'component_create_rejected', entityType: 'part', entity: 'catalog' }),
     route('GET', '/api/installations', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { installations: camelize(listInstallations(db)) });
@@ -445,7 +446,7 @@ export function buildRoutes(): Route[] {
       send(res, 200, { specValue: currentSpec(db, params.key) });
     }),
     route('POST', '/api/spec-values/:key/revisions', ({ db, res, user, body, params }) => {
-      const actor = requireUser(user);
+      const actor = rejectUnlessAdmin(db, user, 'spec_revision_rejected', 'spec_value', params.key, 'Race-day users cannot edit spec values.');
       const obj = asObject(body);
       send(res, 201, {
         specValue: reviseSpec(db, actor, params.key, {
@@ -458,7 +459,7 @@ export function buildRoutes(): Route[] {
           approvedOn: reqString(obj, 'approvedOn'),
         }),
       });
-    }),
+    }, { action: 'spec_revision_rejected', entityType: 'spec_value', entity: 'id', message: 'Race-day users cannot edit spec values.' }),
     route('GET', '/api/inspections', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { inspections: camelize(listInspections(db)) });
@@ -487,14 +488,14 @@ export function buildRoutes(): Route[] {
       });
     }),
     route('POST', '/api/inspections/:id/resolve', ({ db, res, user, body, params }) => {
-      const actor = requireUser(user);
+      const actor = rejectUnlessAdmin(db, user, 'inspection_resolve_rejected', 'inspection', params.id, 'Only an administrator can resolve a car-level failure.');
       const obj = asObject(body);
       const passInspectionIds = Array.isArray(obj.passInspectionIds) ? obj.passInspectionIds.map(String) : [];
       const replacedKitIds = Array.isArray(obj.replacedKitIds) ? obj.replacedKitIds.map(String) : [];
       send(res, 200, {
         resolution: resolveUnscopedFail(db, actor, params.id, { passInspectionIds, replacedKitIds }),
       });
-    }),
+    }, { action: 'inspection_resolve_rejected', entityType: 'inspection', entity: 'id', message: 'Only an administrator can resolve a car-level failure.' }),
     route('GET', '/api/sessions', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { sessions: camelize(listSessions(db)) });
@@ -518,7 +519,7 @@ export function buildRoutes(): Route[] {
       });
     }),
     route('POST', '/api/sessions/:id/corrections', ({ db, res, user, body, params }) => {
-      const actor = requireUser(user);
+      const actor = rejectUnlessAdmin(db, user, 'session_correction_rejected', 'session', params.id, 'Only an administrator can correct a usage entry. Record a new session instead of changing this one.');
       const obj = asObject(body);
       send(res, 201, {
         session: camelize(
@@ -530,7 +531,7 @@ export function buildRoutes(): Route[] {
           }),
         ),
       });
-    }),
+    }, { action: 'session_correction_rejected', entityType: 'session', entity: 'id', message: 'Only an administrator can correct a usage entry. Record a new session instead of changing this one.' }),
     route('GET', '/api/events', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { events: camelize(listEvents(db)) });
@@ -585,23 +586,23 @@ export function buildRoutes(): Route[] {
       });
     }),
     route('POST', '/api/defects/:id/resolve', ({ db, res, user, body, params }) => {
-      const actor = requireUser(user);
+      const actor = rejectUnlessAdmin(db, user, 'defect_resolve_rejected', 'defect', params.id, 'Only an administrator can close a critical defect.');
       const obj = asObject(body);
       send(res, 200, { defect: camelize(resolveDefect(db, actor, params.id, reqString(obj, 'resolutionNotes'))) });
-    }),
+    }, { action: 'defect_resolve_rejected', entityType: 'defect', entity: 'id', message: 'Only an administrator can close a critical defect.' }),
     route('GET', '/api/checklist-templates', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { templates: camelize(listChecklistTemplates(db)) });
     }),
     route('POST', '/api/checklist-templates', ({ db, res, user, body }) => {
-      const actor = requireUser(user);
+      const actor = rejectUnlessAdmin(db, user, 'checklist_template_rejected', 'checklist_template', 'templates', 'Only an administrator can define checklist templates.');
       const obj = asObject(body);
       send(res, 201, {
         template: camelize(createChecklistTemplate(db, actor, { name: reqString(obj, 'name'), notes: optString(obj, 'notes') })),
       });
-    }),
+    }, { action: 'checklist_template_rejected', entityType: 'checklist_template', entity: 'templates', message: 'Only an administrator can define checklist templates.' }),
     route('POST', '/api/checklist-templates/:id/items', ({ db, res, user, body, params }) => {
-      const actor = requireUser(user);
+      const actor = rejectUnlessAdmin(db, user, 'checklist_item_rejected', 'checklist_template', params.id, 'Only an administrator can define checklist items.');
       const obj = asObject(body);
       send(res, 201, {
         item: camelize(
@@ -613,7 +614,7 @@ export function buildRoutes(): Route[] {
           }),
         ),
       });
-    }),
+    }, { action: 'checklist_item_rejected', entityType: 'checklist_template', entity: 'id', message: 'Only an administrator can define checklist items.' }),
     route('GET', '/api/checklist-runs', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { runs: camelize(listChecklistRuns(db)) });
@@ -637,8 +638,20 @@ export function buildRoutes(): Route[] {
     }),
     route('POST', '/api/checklist-runs/:id/abandon', ({ db, res, user, body, params }) => {
       const actor = requireUser(user);
+      if (actor.role !== 'administrator') {
+        const run = one<{ status: string }>(db, 'SELECT status FROM checklist_runs WHERE id = ?', [params.id]);
+        audit(db, {
+          actorUserId: actor.id,
+          action: 'checklist_run_abandon_rejected',
+          entityType: 'checklist_run',
+          entityId: params.id,
+          before: run ? { status: run.status } : undefined,
+          after: { status: 403 },
+        });
+        throw new AppError(403, 'Only an administrator can abandon a checklist run.', 'forbidden');
+      }
       send(res, 200, { run: camelize(abandonChecklistRun(db, actor, params.id, optString(asObject(body), 'idempotencyKey'))) });
-    }),
+    }, { action: 'checklist_run_abandon_rejected', entityType: 'checklist_run', entity: 'id', message: 'Only an administrator can abandon a checklist run.' }),
     route('GET', '/api/top-ups', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { topUps: camelize(listTopUps(db)) });
@@ -694,10 +707,9 @@ export function buildRoutes(): Route[] {
       send(res, 200, { transaction: abortTransaction(db, actor, params.id) });
     }),
     route('GET', '/api/admin/export', ({ db, res, user }) => {
-      const actor = requireUser(user);
-      if (actor.role !== 'administrator') throw new AppError(403, 'Only an administrator can export a backup.', 'forbidden');
+      rejectUnlessAdmin(db, user, 'backup_export_rejected', 'backup', 'export', 'Only an administrator can export a backup.');
       send(res, 200, exportSnapshot(db));
-    }),
+    }, { action: 'backup_export_rejected', entityType: 'backup', entity: 'export', message: 'Only an administrator can export a backup.' }),
     route('POST', '/api/admin/restore', ({ db, res, user, body }) => {
       const actor = requireUser(user);
       if (actor.role !== 'administrator') {
@@ -822,13 +834,40 @@ function optionalId(obj: Record<string, unknown>, key: string): string | null {
   return reqString(obj, key);
 }
 
-function requireInventoryAdmin(db: Store, user: User | null, action: string, entityId: string): User {
+function rejectUnlessAdmin(
+  db: Store,
+  user: User | null,
+  action: string,
+  entityType: string,
+  entityId: string,
+  message: string,
+): User {
   const actor = requireUser(user);
   if (actor.role !== 'administrator') {
     audit(db, {
       actorUserId: actor.id,
       action,
-      entityType: 'part',
+      entityType,
+      entityId,
+      after: { status: 403 },
+    });
+    throw new AppError(403, message, 'forbidden');
+  }
+  return actor;
+}
+
+function adminEntityId(admin: { entity: string }, params: Record<string, string>): string {
+  if (admin.entity === 'id') return params.id ?? params.key ?? admin.entity;
+  return admin.entity;
+}
+
+function requireInventoryAdmin(db: Store, user: User | null, action: string, entityId: string, entityType = 'part'): User {
+  const actor = requireUser(user);
+  if (actor.role !== 'administrator') {
+    audit(db, {
+      actorUserId: actor.id,
+      action,
+      entityType,
       entityId,
       after: { status: 403 },
     });
@@ -860,7 +899,7 @@ function auditCrewForbidden(db: Store, user: User, route: Route, params: Record<
     actorUserId: user.id,
     action: admin.action,
     entityType: admin.entityType ?? 'part',
-    entityId: admin.entity === 'id' ? params.id : admin.entity,
+    entityId: adminEntityId(admin, params),
     after: { status: 403 },
   });
   throw new AppError(403, admin.message ?? 'Only an administrator can change inventory.', 'forbidden');
