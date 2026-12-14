@@ -1,18 +1,17 @@
 // Ghost shell over a solid inner frame. The shell fresnel is #111 so the
 // silhouette reads on a white page. Red is kept for the selected part.
 
-const SHELL_OPACITY = 0.34;
-
 export function makeShellMaterial(THREE, variant) {
   const silver = variant === 'silver';
   return new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,
+    toneMapped: false,
     side: THREE.DoubleSide,
     uniforms: {
-      uColor: { value: new THREE.Color(silver ? 0x8e949b : 0x1a1a1a) },
+      uColor: { value: new THREE.Color(silver ? 0x8e949b : 0x101010) },
       uRim: { value: new THREE.Color(0x111111) },
-      uOpacity: { value: silver ? 0.3 : SHELL_OPACITY },
+      uOpacity: { value: silver ? 0.3 : 0.74 },
     },
     vertexShader: `
       varying vec3 vNormal;
@@ -84,10 +83,15 @@ function addOutline(THREE, mesh) {
 
 function addWheel(THREE, parent, part, position, materials) {
   const group = new THREE.Group();
-  group.name = `inner_${part}`;
+  group.name = `part-${part}`;
   group.position.copy(position);
+  group.userData.part = part;
+  const spin = new THREE.Group();
+  spin.name = `wheel_${part}`;
+  group.add(spin);
   const tire = new THREE.Mesh(new THREE.TorusGeometry(0.34, 0.07, 10, 28), materials.tire);
   const rim = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.02, 8, 24), materials.rim);
+  spin.add(tire, rim);
   const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.02, 20), materials.brake);
   disc.rotation.x = Math.PI / 2;
   const caliper = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.12, 0.05), materials.brake);
@@ -98,8 +102,8 @@ function addWheel(THREE, parent, part, position, materials) {
     mesh.userData.solidMat = mesh.material;
     mesh.userData.hotMat = materials.hot;
     addOutline(THREE, mesh);
-    group.add(mesh);
   }
+  group.add(disc, caliper);
   parent.add(group);
   return group;
 }
@@ -131,20 +135,28 @@ function canvasTexture(THREE, draw) {
 }
 
 function decal(THREE, parent, texture, width, height, position, rotation, opacity) {
+  const shown = Math.min(0.5, Math.max(0.3, opacity ?? 0.4));
   const mesh = new THREE.Mesh(
     new THREE.PlaneGeometry(width, height),
     new THREE.MeshBasicMaterial({
       map: texture,
       transparent: true,
-      opacity,
+      opacity: shown,
       depthWrite: false,
+      depthTest: false,
+      toneMapped: false,
       side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
     }),
   );
   mesh.position.copy(position);
   mesh.rotation.set(rotation[0], rotation[1], rotation[2]);
+  const outward = new THREE.Vector3(0, 0, 1).applyEuler(mesh.rotation);
+  mesh.position.addScaledVector(outward, 0.035);
   mesh.raycast = () => {};
-  mesh.renderOrder = 3;
+  mesh.renderOrder = 8;
   parent.add(mesh);
 }
 
@@ -235,15 +247,16 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
     addWheel(THREE, inner, part, hubs[part], materials);
   }
 
-  const lf = hubs.lf || new THREE.Vector3(1.33, 0.37, 0.78);
-  const rf = hubs.rf || new THREE.Vector3(1.33, 0.37, -0.78);
-  const lr = hubs.lr || new THREE.Vector3(-1.3, 0.37, 0.78);
-  const rr = hubs.rr || new THREE.Vector3(-1.3, 0.37, -0.78);
+  const lf = hubs.lf || new THREE.Vector3(1.33, 0.37, -0.78);
+  const rf = hubs.rf || new THREE.Vector3(1.33, 0.37, 0.78);
+  const lr = hubs.lr || new THREE.Vector3(-1.3, 0.37, -0.78);
+  const rr = hubs.rr || new THREE.Vector3(-1.3, 0.37, 0.78);
   const frontX = (lf.x + rf.x) / 2;
   const rearX = (lr.x + rr.x) / 2;
 
   const enginePos = new THREE.Vector3(frontX + 0.15, 0.52, 0);
   const engine = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.32, 0.42), materials.engine);
+  engine.name = 'part-engine';
   engine.position.copy(enginePos);
   engine.userData.inner = true;
   engine.userData.part = 'engine';
@@ -254,6 +267,7 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
 
   const fluidMat = materials.fluid;
   const fluids = new THREE.Group();
+  fluids.name = 'part-fluids';
   fluids.position.set(frontX + 0.42, 0.62, 0);
   for (const [x, z, h] of [[0, 0.16, 0.16], [0.08, -0.14, 0.12]]) {
     const bottle = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, h, 12), fluidMat);
@@ -268,12 +282,18 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
   inner.add(fluids);
 
   const strutMat = materials.strut;
+  const suspension = new THREE.Group();
+  suspension.name = 'part-suspension';
+  inner.add(suspension);
+  const addToInner = parentAdd;
+  parentAdd = (mesh) => suspension.add(mesh);
   for (const hub of [lf, rf, lr, rr]) {
     const top = new THREE.Vector3(hub.x, hub.y + 0.38, hub.z * 0.45);
     const mesh = tubeBetween(THREE, top, hub, 0.018, strutMat, 'suspension');
     mesh.userData.hotMat = materials.hot;
     addOutline(THREE, mesh);
   }
+  parentAdd = addToInner;
 
   const cageMat = materials.cage;
   const hoopX = rearX + 0.45;
@@ -357,6 +377,7 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
   const firePos = new THREE.Vector3(rearX - 0.55, 0.6, -0.38);
   for (const [part, pos, color] of [['kill', killPos, 0xc41212], ['fire', firePos, 0xe10600]]) {
     const marker = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.02, 12), solidMaterial(THREE, color, 0.1, 0.4));
+    marker.name = `part-${part}`;
     marker.rotation.x = Math.PI / 2;
     marker.position.copy(pos);
     marker.userData.inner = true;
@@ -366,6 +387,27 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
     addOutline(THREE, marker);
     inner.add(marker);
   }
+  const hookMat = solidMaterial(THREE, 0x8a8a86, 0.45, 0.35);
+  const towFront = new THREE.Mesh(new THREE.TorusGeometry(0.05, 0.012, 8, 16), hookMat);
+  towFront.name = 'part-tow-front';
+  towFront.rotation.y = Math.PI / 2;
+  towFront.position.set(frontX + 0.72, 0.28, 0);
+  towFront.userData.inner = true;
+  towFront.userData.part = 'tow-front';
+  towFront.userData.solidMat = hookMat;
+  towFront.userData.hotMat = materials.hot;
+  addOutline(THREE, towFront);
+  inner.add(towFront);
+  const towRear = new THREE.Mesh(new THREE.TorusGeometry(0.05, 0.012, 8, 16), hookMat);
+  towRear.name = 'part-tow-rear';
+  towRear.rotation.y = Math.PI / 2;
+  towRear.position.set(rearX - 0.66, 0.3, 0.74);
+  towRear.userData.inner = true;
+  towRear.userData.part = 'tow-rear';
+  towRear.userData.solidMat = hookMat;
+  towRear.userData.hotMat = materials.hot;
+  addOutline(THREE, towRear);
+  inner.add(towRear);
 
   if (options.pack) applyLiveryPack(THREE, inner, options.pack);
 
@@ -381,17 +423,30 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
     zones.push({ name: node.name, part, position: position.clone(), radius });
     if (tag) tags[part] = node;
   };
-  place('lf', lf, 0.45, true);
-  place('rf', rf, 0.45, true);
-  place('lr', lr, 0.45, true);
-  place('rr', rr, 0.45, true);
-  place('engine', enginePos, 0.5, true);
-  place('fluids', fluids.position, 0.35, true);
-  place('suspension', new THREE.Vector3(frontX - 0.15, lf.y + 0.28, lf.z * 0.7), 0.45, true);
-  place('kill', killPos, 0.22, true);
-  place('fire', firePos, 0.22, true);
-  place('tow-front', new THREE.Vector3(frontX + 0.7, 0.32, 0), 0.28, true);
-  place('tow-rear', new THREE.Vector3(rearX - 0.7, 0.32, 0.62), 0.28, true);
+  root.updateMatrixWorld(true);
+  const anchorOn = (part, radius) => {
+    let object = null;
+    root.traverse((obj) => {
+      if (!object && obj.name === `part-${part}`) object = obj;
+    });
+    if (!object) return;
+    const center = new THREE.Box3().setFromObject(object).getCenter(new THREE.Vector3());
+    // The far-rear hub projects onto the cage. A short step toward the
+    // outboard top of that tire lands the dot on the visible wheel.
+    if (part === 'lr') center.add(new THREE.Vector3(0.031, 0.041, -0.079));
+    place(part, root.worldToLocal(center.clone()), radius, true);
+  };
+  anchorOn('lf', 0.45);
+  anchorOn('rf', 0.45);
+  anchorOn('lr', 0.45);
+  anchorOn('rr', 0.45);
+  anchorOn('engine', 0.5);
+  anchorOn('fluids', 0.35);
+  anchorOn('suspension', 0.45);
+  anchorOn('kill', 0.22);
+  anchorOn('fire', 0.22);
+  anchorOn('tow-front', 0.28);
+  anchorOn('tow-rear', 0.28);
 
   if (anchorDoc && Array.isArray(anchorDoc.anchors)) {
     for (const def of anchorDoc.anchors) {
@@ -465,9 +520,28 @@ function decalTexture(THREE, base, def) {
   }
   return canvasTexture(THREE, (ctx, canvas) => {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = def.fill || '#111111';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
+    if (def.plate && def.shape !== 'bar' && def.shape !== 'hand') {
+      ctx.fillStyle = def.plate;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    if (def.shape === 'hand') {
+      ctx.fillStyle = def.fill || '#111111';
+      ctx.beginPath();
+      ctx.ellipse(canvas.width * 0.5, canvas.height * 0.62, canvas.width * 0.22, canvas.height * 0.28, 0, 0, Math.PI * 2);
+      ctx.fill();
+      for (const x of [0.28, 0.4, 0.52, 0.64]) {
+        ctx.beginPath();
+        ctx.ellipse(canvas.width * x, canvas.height * 0.34, canvas.width * 0.07, canvas.height * 0.28, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.beginPath();
+      ctx.ellipse(canvas.width * 0.78, canvas.height * 0.5, canvas.width * 0.06, canvas.height * 0.16, 0.6, 0, Math.PI * 2);
+      ctx.fill();
+      return;
+    }
+    ctx.fillStyle = def.fill || '#111111';
     if (def.shape === 'bar') {
       ctx.fillRect(0, canvas.height * 0.4, canvas.width, canvas.height * 0.2);
       return;

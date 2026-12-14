@@ -178,7 +178,7 @@ export async function loadRaceCar(THREE, anchorDoc, edit) {
   }
   const wheels = [];
   group.traverse((obj) => {
-    if (obj.name && (obj.name.startsWith('wheel_') || obj.name.startsWith('inner_'))) wheels.push(obj);
+    if (obj.name && obj.name.startsWith('wheel_')) wheels.push(obj);
   });
   return {
     group,

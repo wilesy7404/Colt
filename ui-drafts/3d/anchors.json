@@ -1,7 +1,7 @@
 {
   "units": "meters",
   "space": "normalized model space after axis align, scale to target length, xz center, and min y = 0",
-  "note": "+X is the nose, +Y is up, +Z is the car's left. Named Wheel_* and Brake_Caliper_* nodes override these unless override is true.",
+  "note": "+X is the nose, +Y is up, +Z is the car's right. Named part meshes override these unless override is true.",
   "anchors": [
     { "name": "anchor_LF_wheel", "part": "lf", "tag": true, "position": [1.333, 0.368, -0.776], "radius": 0.45 },
     { "name": "anchor_LF_brake", "part": "lf", "position": [1.333, 0.368, -0.72], "radius": 0.28 },

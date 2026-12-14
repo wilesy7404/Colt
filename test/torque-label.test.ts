@@ -51,6 +51,45 @@ test('wheel anchors sit on the named hubs', async () => {
   }
 });
 
+test('each anchor sits within 0.15 m of its named part', async () => {
+  const { register } = await import('node:module');
+  await register(new URL('../ui-drafts/3d/scripts/three-hooks.mjs', import.meta.url));
+  const THREE = await import('../ui-drafts/3d/vendor/three.module.js');
+  const { GLTFLoader } = await import('../ui-drafts/3d/vendor/addons/loaders/GLTFLoader.js');
+  const { normalizeRoot } = await import('../ui-drafts/3d/js/normalize.js');
+  const { dressGhost } = await import('../ui-drafts/3d/js/ghost.js');
+  const bytes = readFileSync(new URL('../ui-drafts/3d/models/placeholder-350z.glb', import.meta.url));
+  const gltf = await new GLTFLoader().parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '');
+  normalizeRoot(THREE, gltf.scene, { forwardAxis: '+x', upAxis: 'y', targetLength: 4.3 });
+  const dressed = dressGhost(THREE, gltf.scene, null, {});
+  gltf.scene.updateMatrixWorld(true);
+  const parts = new Map<string, { name: string }>();
+  gltf.scene.traverse((obj: { name?: string }) => {
+    if (obj.name?.startsWith('part-')) parts.set(obj.name.slice(5), obj);
+  });
+  const worldOf = (obj: { getWorldPosition: (v: { set: (x: number, y: number, z: number) => void }) => void }) => {
+    const world = new THREE.Vector3();
+    obj.getWorldPosition(world);
+    return world;
+  };
+  for (const [part, anchor] of Object.entries(dressed.tags)) {
+    const mesh = parts.get(part);
+    assert.ok(mesh, `part-${part}`);
+    const center = new THREE.Box3().setFromObject(mesh).getCenter(new THREE.Vector3());
+    const world = worldOf(anchor as never);
+    const distance = world.distanceTo(center);
+    assert.ok(distance <= 0.15, `${part} anchor is ${distance.toFixed(3)} m from part-${part}`);
+  }
+  const at = (part: string) => worldOf(dressed.tags[part] as never);
+  assert.ok(at('lf').z < 0 && at('lr').z < 0, 'left corners are -Z');
+  assert.ok(at('rf').z > 0 && at('rr').z > 0, 'right corners are +Z');
+  assert.ok(at('lf').x > 0 && at('rf').x > 0, 'front corners are +X');
+  assert.ok(at('lr').x < 0 && at('rr').x < 0, 'rear corners are -X');
+  assert.ok(at('rr').distanceTo(at('lr')) > 0.5, 'RR is not the left-rear wheel');
+  assert.ok(at('tow-rear').x < at('rr').x, 'tow rear is behind the right-rear wheel');
+  assert.ok(at('tow-rear').z > 0, 'tow rear is on the right');
+});
+
 test('no scan mesh or real livery is tracked under models/local', () => {
   const listed = execFileSync('git', ['ls-files', 'ui-drafts/3d/models/local'], { encoding: 'utf8' });
   const allowed = new Set([

@@ -192,6 +192,7 @@ for (const line of PANEL_FOOTER) {
 const tags = PARTS.map((part) => makeTag(part));
 const readouts = PARTS.filter((part) => part.corner).map((part) => makeReadout(part));
 const leaderLines = new Map();
+const leaderRay = new THREE.Raycaster();
 for (const item of [...tags, ...readouts]) {
   const halo = document.createElementNS('http://www.w3.org/2000/svg', 'line');
   halo.setAttribute('stroke', '#ffffff');
@@ -205,6 +206,20 @@ for (const item of [...tags, ...readouts]) {
   line.setAttribute('stroke-linecap', 'round');
   line.setAttribute('vector-effect', 'non-scaling-stroke');
   line.setAttribute('opacity', '0');
+  const dashHalo = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+  dashHalo.setAttribute('stroke', '#ffffff');
+  dashHalo.setAttribute('stroke-width', '4');
+  dashHalo.setAttribute('stroke-linecap', 'round');
+  dashHalo.setAttribute('stroke-dasharray', '5 4');
+  dashHalo.setAttribute('vector-effect', 'non-scaling-stroke');
+  dashHalo.setAttribute('opacity', '0');
+  const dash = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+  dash.setAttribute('stroke', '#111111');
+  dash.setAttribute('stroke-width', '1.25');
+  dash.setAttribute('stroke-linecap', 'round');
+  dash.setAttribute('stroke-dasharray', '5 4');
+  dash.setAttribute('vector-effect', 'non-scaling-stroke');
+  dash.setAttribute('opacity', '0');
   const ring = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
   ring.setAttribute('r', '4.5');
   ring.setAttribute('fill', '#ffffff');
@@ -213,8 +228,8 @@ for (const item of [...tags, ...readouts]) {
   dot.setAttribute('r', '2.4');
   dot.setAttribute('fill', '#111111');
   dot.setAttribute('opacity', '0');
-  leaders.append(halo, line, ring, dot);
-  leaderLines.set(item, { halo, line, ring, dot });
+  leaders.append(halo, line, dashHalo, dash, ring, dot);
+  leaderLines.set(item, { halo, line, dashHalo, dash, ring, dot });
 }
 
 tabPre.addEventListener('click', () => setMode('pre'));
@@ -770,13 +785,16 @@ function layoutLabels(camera, anchors, world, ndc, forward) {
     item.w = item.el.offsetWidth || item.w;
     item.h = item.el.offsetHeight || item.h;
     anchors[item.partId].getWorldPosition(world);
-    const behind = world.clone().sub(camera.position).dot(forward) <= 0.15;
-    ndc.copy(world).project(camera);
+    const anchorWorld = world.clone();
+    const behind = anchorWorld.clone().sub(camera.position).dot(forward) <= 0.15;
+    ndc.copy(anchorWorld).project(camera);
     item.show = !(behind || ndc.z > 1);
     item.ax = (ndc.x * 0.5 + 0.5) * rect.width;
     item.ay = (-ndc.y * 0.5 + 0.5) * rect.height;
+    item.anchorDist = anchorWorld.distanceTo(camera.position);
   }
   placeByAnchorSide(shown.filter((item) => item.show), rect, topL, topR, bot);
+  clampTags(shown, rect);
   for (const item of shown) {
     item.el.style.visibility = item.show ? 'visible' : 'hidden';
     if (!item.show) continue;
@@ -842,29 +860,29 @@ function seatColumn(list, fromRight, top, bot, car, rect) {
   const phone = rect.width < 800;
   for (const item of list) {
     item.x = fromRight ? edge - item.w / 2 : edge + item.w / 2;
-    if (phone && overlapsCar({ ...item, y: item.ay }, car)) {
+    item.y = item.ay;
+    if (phone && overlapsCar(item, car)) {
       item.y = item.ay < car.cy ? car.minY - 8 - item.h / 2 : car.maxY + 8 + item.h / 2;
-    } else {
-      item.y = item.ay;
     }
   }
-  const above = list.filter((item) => item.y < car.cy);
-  const below = list.filter((item) => item.y >= car.cy);
-  packDown(above, top, Math.min(bot, car.minY - 6));
-  packDown(below, Math.max(top, car.maxY + 6), bot);
+  if (phone) {
+    const above = list.filter((item) => item.y < car.cy);
+    const below = list.filter((item) => item.y >= car.cy);
+    packDown(above, top, Math.max(top, Math.min(bot, car.minY - 6)));
+    packDown(below, Math.max(top, car.maxY + 6), bot);
+  } else {
+    packDown(list, top, bot);
+  }
 }
 
 function packDown(list, top, bot) {
   list.sort((a, b) => a.ay - b.ay);
   let cursor = top;
+  const limit = Math.max(top, bot);
   for (const item of list) {
-    item.y = Math.max(cursor + item.h / 2, Math.min(item.y, bot - item.h / 2));
+    const minY = cursor + item.h / 2;
+    item.y = Math.max(minY, Math.min(item.y, limit - item.h / 2));
     cursor = item.y + item.h / 2 + 6;
-  }
-  const last = list[list.length - 1];
-  if (last && last.y + last.h / 2 > bot) {
-    const shift = last.y + last.h / 2 - bot;
-    for (const item of list) item.y -= shift;
   }
 }
 
@@ -873,9 +891,12 @@ function lerp(a, b, t) {
 }
 
 function topLimit(rect, side) {
+  let y = 8;
+  const bar = document.querySelector('header.bar');
+  if (bar) y = Math.max(y, bar.getBoundingClientRect().bottom - rect.top + 8);
   const crumb = document.getElementById('crumb').getBoundingClientRect();
+  y = Math.max(y, crumb.bottom - rect.top + 6);
   const note = document.getElementById('model-note');
-  let y = Math.max(8, crumb.bottom - rect.top + 6);
   if (note && !note.hidden) {
     const box = note.getBoundingClientRect();
     y = Math.max(y, box.bottom - rect.top + 8);
@@ -919,9 +940,88 @@ function clearLeaders() {
   for (const mark of leaderLines.values()) {
     mark.halo.setAttribute('opacity', '0');
     mark.line.setAttribute('opacity', '0');
+    mark.dashHalo.setAttribute('opacity', '0');
+    mark.dash.setAttribute('opacity', '0');
     mark.ring.setAttribute('opacity', '0');
     mark.dot.setAttribute('opacity', '0');
   }
+}
+
+function reservedRects(stageRect) {
+  const rects = [];
+  const nodes = [
+    document.querySelector('header.bar'),
+    document.getElementById('crumb'),
+    document.getElementById('model-note'),
+    document.getElementById('cams'),
+    document.getElementById('open-items'),
+    document.getElementById('hint'),
+  ];
+  for (const el of nodes) {
+    if (!el || el.hidden) continue;
+    const box = el.getBoundingClientRect();
+    if (box.width < 2 || box.height < 2) continue;
+    rects.push({
+      x: box.left - stageRect.left - 6,
+      y: box.top - stageRect.top - 6,
+      w: box.width + 12,
+      h: box.height + 12,
+    });
+  }
+  return rects;
+}
+
+function clampTags(list, rect) {
+  const obstacles = reservedRects(rect);
+  let top = 8;
+  let bot = rect.height - 8;
+  for (const obs of obstacles) {
+    const mid = obs.y + obs.h / 2;
+    if (mid < rect.height * 0.42) top = Math.max(top, obs.y + obs.h + 4);
+    if (mid > rect.height * 0.55) bot = Math.min(bot, obs.y - 4);
+  }
+  if (bot < top + 40) bot = rect.height - 8;
+  for (let pass = 0; pass < 10; pass += 1) {
+    for (const item of list) {
+      if (!item.show) continue;
+      item.x = clamp(item.x, 8 + item.w / 2, rect.width - 8 - item.w / 2);
+      item.y = clamp(item.y, top + item.h / 2, bot - item.h / 2);
+      for (const obs of obstacles) nudgeOut(item, obs);
+      item.x = clamp(item.x, 8 + item.w / 2, rect.width - 8 - item.w / 2);
+      item.y = clamp(item.y, top + item.h / 2, bot - item.h / 2);
+    }
+    separateTags(list.filter((item) => item.show), top, bot, rect);
+  }
+}
+
+function separateTags(list, top, bot, rect) {
+  list.sort((a, b) => a.y - b.y || a.x - b.x);
+  for (let i = 0; i < list.length; i += 1) {
+    for (let j = i + 1; j < list.length; j += 1) {
+      const a = list[i];
+      const b = list[j];
+      const overlapX = (a.w + b.w) / 2 + 6 - Math.abs(b.x - a.x);
+      const overlapY = (a.h + b.h) / 2 + 4 - Math.abs(b.y - a.y);
+      if (overlapX <= 0 || overlapY <= 0) continue;
+      const sign = b.y >= a.y ? 1 : -1;
+      a.y -= (sign * overlapY) / 2;
+      b.y += (sign * overlapY) / 2;
+      a.y = clamp(a.y, top + a.h / 2, bot - a.h / 2);
+      b.y = clamp(b.y, top + b.h / 2, bot - b.h / 2);
+      a.x = clamp(a.x, 8 + a.w / 2, rect.width - 8 - a.w / 2);
+      b.x = clamp(b.x, 8 + b.w / 2, rect.width - 8 - b.w / 2);
+    }
+  }
+}
+
+function nudgeOut(item, obs) {
+  const left = item.x - item.w / 2;
+  const top = item.y - item.h / 2;
+  const overlapX = Math.min(left + item.w, obs.x + obs.w) - Math.max(left, obs.x);
+  const overlapY = Math.min(top + item.h, obs.y + obs.h) - Math.max(top, obs.y);
+  if (overlapX <= 0 || overlapY <= 0) return;
+  if (overlapY <= overlapX) item.y += item.y < obs.y + obs.h / 2 ? -overlapY : overlapY;
+  else item.x += item.x < obs.x + obs.w / 2 ? -overlapX : overlapX;
 }
 
 function obstacleRects(stageRect) {
@@ -993,13 +1093,14 @@ function pushOutOfRect(item, rect) {
 }
 
 function drawLeaders(items) {
-  const segments = [];
   for (const item of items) {
     const mark = leaderLines.get(item);
-    const { halo, line, ring, dot } = mark;
+    const { halo, line, dashHalo, dash, ring, dot } = mark;
     if (!item.show) {
       halo.setAttribute('opacity', '0');
       line.setAttribute('opacity', '0');
+      dashHalo.setAttribute('opacity', '0');
+      dash.setAttribute('opacity', '0');
       ring.setAttribute('opacity', '0');
       dot.setAttribute('opacity', '0');
       continue;
@@ -1013,56 +1114,56 @@ function drawLeaders(items) {
     if (Math.abs(x - item.ax) < 0.5 && Math.abs(y - item.ay) < 0.5) {
       halo.setAttribute('opacity', '0');
       line.setAttribute('opacity', '0');
+      dashHalo.setAttribute('opacity', '0');
+      dash.setAttribute('opacity', '0');
       ring.setAttribute('opacity', '0');
       dot.setAttribute('opacity', '0');
       continue;
     }
-    segments.push({ halo, line, ring, dot, p: { x, y }, q: { x: item.ax, y: item.ay } });
-  }
-  const hide = new Set();
-  for (let i = 0; i < segments.length; i += 1) {
-    for (let j = i + 1; j < segments.length; j += 1) {
-      if (!properCross(segments[i], segments[j])) continue;
-      const longer = length2(segments[i]) >= length2(segments[j]) ? segments[i] : segments[j];
-      hide.add(longer);
+    const end = { x: item.ax, y: item.ay };
+    const bend = occludedBend(sceneBits.camera, { x, y }, end, item.partId, item.anchorDist) || end;
+    for (const node of [halo, line]) {
+      node.setAttribute('x1', String(x));
+      node.setAttribute('y1', String(y));
+      node.setAttribute('x2', String(bend.x));
+      node.setAttribute('y2', String(bend.y));
     }
-  }
-  for (const seg of segments) {
-    for (const node of [seg.halo, seg.line]) {
-      node.setAttribute('x1', String(seg.p.x));
-      node.setAttribute('y1', String(seg.p.y));
-      node.setAttribute('x2', String(seg.q.x));
-      node.setAttribute('y2', String(seg.q.y));
+    halo.setAttribute('opacity', '0.95');
+    line.setAttribute('opacity', '0.9');
+    for (const node of [dashHalo, dash]) {
+      node.setAttribute('x1', String(bend.x));
+      node.setAttribute('y1', String(bend.y));
+      node.setAttribute('x2', String(end.x));
+      node.setAttribute('y2', String(end.y));
     }
-    const hidden = hide.has(seg);
-    seg.halo.setAttribute('opacity', hidden ? '0' : '0.95');
-    seg.line.setAttribute('opacity', hidden ? '0' : '0.9');
-    seg.ring.setAttribute('cx', String(seg.q.x));
-    seg.ring.setAttribute('cy', String(seg.q.y));
-    seg.ring.setAttribute('opacity', hidden ? '0' : '1');
-    seg.dot.setAttribute('cx', String(seg.q.x));
-    seg.dot.setAttribute('cy', String(seg.q.y));
-    seg.dot.setAttribute('opacity', hidden ? '0' : '1');
+    const hiddenDash = bend === end ? '0' : '0.95';
+    dashHalo.setAttribute('opacity', bend === end ? '0' : '0.95');
+    dash.setAttribute('opacity', hiddenDash);
+    ring.setAttribute('cx', String(end.x));
+    ring.setAttribute('cy', String(end.y));
+    ring.setAttribute('opacity', '1');
+    dot.setAttribute('cx', String(end.x));
+    dot.setAttribute('cy', String(end.y));
+    dot.setAttribute('opacity', '1');
   }
 }
 
-function properCross(a, b) {
-  const o1 = orient(a.p, a.q, b.p);
-  const o2 = orient(a.p, a.q, b.q);
-  const o3 = orient(b.p, b.q, a.p);
-  const o4 = orient(b.p, b.q, a.q);
-  if (o1 === 0 || o2 === 0 || o3 === 0 || o4 === 0) return false;
-  return o1 !== o2 && o3 !== o4;
-}
-
-function orient(p, q, r) {
-  return Math.sign((q.y - p.y) * (r.x - q.x) - (q.x - p.x) * (r.y - q.y));
-}
-
-function length2(seg) {
-  const dx = seg.q.x - seg.p.x;
-  const dy = seg.q.y - seg.p.y;
-  return dx * dx + dy * dy;
+function occludedBend(camera, from, to, partId, anchorDist) {
+  if (!camera || !sceneBits || !anchorDist) return null;
+  const rect = stage.getBoundingClientRect();
+  const pointer = new THREE.Vector2();
+  const steps = 10;
+  for (let i = 2; i <= steps; i += 1) {
+    const t = i / steps;
+    const x = from.x + (to.x - from.x) * t;
+    const y = from.y + (to.y - from.y) * t;
+    pointer.set((x / rect.width) * 2 - 1, -(y / rect.height) * 2 + 1);
+    leaderRay.setFromCamera(pointer, camera);
+    const hits = leaderRay.intersectObject(sceneBits.model.group, true);
+    const block = hits.find((hit) => hit.object.userData?.part !== partId && hit.distance < anchorDist - 0.08);
+    if (block) return { x, y };
+  }
+  return null;
 }
 
 function clamp(value, min, max) {
