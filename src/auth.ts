@@ -1,5 +1,5 @@
+import type { Store } from './db.ts';
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
 import { audit } from './audit.ts';
 import { many, newId, nowIso, one, withTransaction } from './db.ts';
 import { AppError } from './errors.ts';
@@ -60,7 +60,7 @@ export type SeedResult = {
   seededDefaultCrewPassword: boolean;
 };
 
-export function seedUsersAndVehicle(db: DatabaseSync): SeedResult {
+export function seedUsersAndVehicle(db: Store): SeedResult {
   const userCount = one<{ c: number }>(db, 'SELECT COUNT(*) AS c FROM users');
   let seededDefaultAdminPassword = false;
   let seededDefaultCrewPassword = false;
@@ -94,30 +94,28 @@ export function seedUsersAndVehicle(db: DatabaseSync): SeedResult {
   const vehicleCount = one<{ c: number }>(db, 'SELECT COUNT(*) AS c FROM vehicles');
   if (!vehicleCount || vehicleCount.c === 0) {
     const createdAt = nowIso();
-    db.prepare(
+    db.run(
       `INSERT INTO vehicles (
         id, name, year, make, model, notes, laps_total, engine_hours_total, usage_tracking_started_at, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)`,
-    ).run(
-      newId(),
+    [newId(),
       '350Z',
       2004,
       'Nissan',
       '350Z',
       'Team vehicle identity only. No maintenance history is stored. Lap and engine-hour totals stay unknown until a session is recorded.',
       createdAt,
-      createdAt,
-    );
+      createdAt,]);
   }
   return { seededDefaultAdminPassword, seededDefaultCrewPassword };
 }
 
 export function isLoopbackHost(host: string): boolean {
   const normalized = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
-  return normalized === '127.0.0.1' || normalized === '::1' || normalized === 'localhost' || normalized.startsWith('127.');
+  return normalized === '127.0.0.1' || normalized === '::1' || normalized === 'localhost';
 }
 
-export function defaultPasswordsStillInUse(db: DatabaseSync): { admin: boolean; crew: boolean } {
+export function defaultPasswordsStillInUse(db: Store): { admin: boolean; crew: boolean } {
   const admin = findUserByUsername(db, LOCAL_DEV_ADMIN_USERNAME);
   const crew = findUserByUsername(db, LOCAL_DEV_CREW_USERNAME);
   return {
@@ -126,7 +124,7 @@ export function defaultPasswordsStillInUse(db: DatabaseSync): { admin: boolean; 
   };
 }
 
-export function assertBindAllowed(db: DatabaseSync, host: string): void {
+export function assertBindAllowed(db: Store, host: string): void {
   if (isLoopbackHost(host)) return;
   const inUse = defaultPasswordsStillInUse(db);
   if (inUse.admin || inUse.crew) {
@@ -167,13 +165,13 @@ export function resetLoginRateLimit(): void {
 }
 
 function insertUser(
-  db: DatabaseSync,
+  db: Store,
   input: { username: string; displayName: string; role: Role; password: string; createdAt: string },
 ): void {
-  db.prepare(
+  db.run(
     `INSERT INTO users (id, username, display_name, role, password_hash, active, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
-  ).run(newId(), input.username, input.displayName, input.role, hashPassword(input.password), input.createdAt, input.createdAt);
+  [newId(), input.username, input.displayName, input.role, hashPassword(input.password), input.createdAt, input.createdAt]);
 }
 
 export function toUser(row: UserRow): User {
@@ -195,23 +193,23 @@ export function assertAdmin(user: User, message = 'Only an administrator can do 
   if (user.role !== 'administrator') throw new AppError(403, message, 'forbidden');
 }
 
-export function findUserByUsername(db: DatabaseSync, username: string): (User & { passwordHash: string }) | undefined {
+export function findUserByUsername(db: Store, username: string): (User & { passwordHash: string }) | undefined {
   const row = one<UserRow>(db, 'SELECT * FROM users WHERE username = ?', [username]);
   if (!row) return undefined;
   return { ...toUser(row), passwordHash: row.password_hash };
 }
 
-export function findUserById(db: DatabaseSync, id: string): User | undefined {
+export function findUserById(db: Store, id: string): User | undefined {
   const row = one<UserRow>(db, 'SELECT * FROM users WHERE id = ?', [id]);
   return row ? toUser(row) : undefined;
 }
 
-export function listUsers(db: DatabaseSync): User[] {
+export function listUsers(db: Store): User[] {
   return many<UserRow>(db, 'SELECT * FROM users ORDER BY username').map(toUser);
 }
 
 export function createUser(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   input: { username: string; displayName: string; role: Role; password: string },
 ): User {
@@ -231,10 +229,10 @@ export function createUser(
   const displayName = input.displayName.trim();
   try {
     withTransaction(db, () => {
-      db.prepare(
+      db.run(
         `INSERT INTO users (id, username, display_name, role, password_hash, active, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, 1, ?, ?)`,
-      ).run(id, username, displayName, input.role, hashPassword(input.password), createdAt, createdAt);
+      [id, username, displayName, input.role, hashPassword(input.password), createdAt, createdAt]);
       audit(db, {
         actorUserId: actor.id,
         action: 'user_created',
@@ -253,38 +251,53 @@ export function createUser(
   return created;
 }
 
-export function changePassword(db: DatabaseSync, actor: User, currentPassword: string, newPassword: string): void {
+export function changePassword(
+  db: Store,
+  actor: User,
+  currentPassword: string,
+  newPassword: string,
+  options: { keepToken?: string | null } = {},
+): void {
   if (newPassword.length < 8) throw new AppError(400, 'Password must be at least 8 characters.', 'validation');
   const found = findUserByUsername(db, actor.username);
   if (!found || !found.active || !verifyPassword(currentPassword, found.passwordHash)) {
     throw new AppError(401, 'Current password is incorrect.', 'unauthorized');
   }
-  writePassword(db, found.id, found.username, newPassword, found.id, 'session');
+  writePassword(db, found.id, found.username, newPassword, found.id, 'session', options.keepToken ?? null);
 }
 
-export function setPasswordAsOperator(db: DatabaseSync, username: string, newPassword: string): void {
+export function setPasswordAsOperator(db: Store, username: string, newPassword: string): void {
   if (newPassword.length < 8) throw new AppError(400, 'Password must be at least 8 characters.', 'validation');
   const found = findUserByUsername(db, username.trim());
   if (!found) throw new AppError(404, 'User was not found.', 'not_found');
-  writePassword(db, found.id, found.username, newPassword, found.id, 'cli');
+  writePassword(db, found.id, found.username, newPassword, null, 'cli', null);
 }
 
 function writePassword(
-  db: DatabaseSync,
+  db: Store,
   userId: string,
   username: string,
   newPassword: string,
-  actorUserId: string,
+  actorUserId: string | null,
   via: 'session' | 'cli',
+  keepToken: string | null,
 ): void {
   const updatedAt = nowIso();
   withTransaction(db, () => {
-    const result = db.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?').run(
+    const result = db.run('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?', [
       hashPassword(newPassword),
       updatedAt,
       userId,
-    );
+    ]);
     if (Number(result.changes) !== 1) throw new AppError(409, 'Password was not changed.', 'conflict');
+    if (via === 'session' && keepToken) {
+      db.run(
+        `UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL AND token_hash != ?`,
+        [updatedAt, userId, hashToken(keepToken)],
+      );
+    } else {
+      db.run(`UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL`, [updatedAt, userId]);
+    }
     audit(db, {
       actorUserId,
       action: 'password_changed',
@@ -295,7 +308,7 @@ function writePassword(
   });
 }
 
-export function login(db: DatabaseSync, username: string, password: string): { token: string; user: User; expiresAt: string } {
+export function login(db: Store, username: string, password: string): { token: string; user: User; expiresAt: string } {
   const key = username.trim();
   assertWithinLoginLimit(key);
   const found = findUserByUsername(db, key);
@@ -316,10 +329,10 @@ export function login(db: DatabaseSync, username: string, password: string): { t
   const expiresAt = new Date(Date.now() + SESSION_MS).toISOString();
   const sessionId = newId();
   withTransaction(db, () => {
-    db.prepare(
+    db.run(
       `INSERT INTO auth_sessions (id, user_id, token_hash, created_at, expires_at, revoked_at)
        VALUES (?, ?, ?, ?, ?, NULL)`,
-    ).run(sessionId, found.id, tokenHash, createdAt, expiresAt);
+    [sessionId, found.id, tokenHash, createdAt, expiresAt]);
     audit(db, {
       actorUserId: found.id,
       action: 'login',
@@ -336,7 +349,7 @@ export function login(db: DatabaseSync, username: string, password: string): { t
   };
 }
 
-export function logout(db: DatabaseSync, token: string): void {
+export function logout(db: Store, token: string): void {
   const tokenHash = hashToken(token);
   const session = one<{ id: string; user_id: string }>(
     db,
@@ -346,7 +359,7 @@ export function logout(db: DatabaseSync, token: string): void {
   if (!session) return;
   const revokedAt = nowIso();
   withTransaction(db, () => {
-    db.prepare('UPDATE auth_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL').run(revokedAt, session.id);
+    db.run('UPDATE auth_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL', [revokedAt, session.id]);
     audit(db, {
       actorUserId: session.user_id,
       action: 'logout',
@@ -392,7 +405,7 @@ function loginKey(username: string): string {
   return username.trim().toLowerCase();
 }
 
-export function userFromToken(db: DatabaseSync, token: string | null): User | null {
+export function userFromToken(db: Store, token: string | null): User | null {
   if (!token) return null;
   const row = one<{ user_id: string; expires_at: string }>(
     db,

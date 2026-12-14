@@ -43,10 +43,28 @@ BEGIN
   SELECT RAISE(ABORT, 'inspection history cannot be deleted');
 END;
 
+CREATE TRIGGER inspection_resolutions_no_delete
+BEFORE DELETE ON inspection_resolutions
+BEGIN
+  SELECT RAISE(ABORT, 'inspection resolutions cannot be deleted');
+END;
+
+CREATE TRIGGER inspection_resolutions_no_update
+BEFORE UPDATE ON inspection_resolutions
+BEGIN
+  SELECT RAISE(ABORT, 'inspection resolutions are immutable');
+END;
+
 CREATE TRIGGER audit_no_delete
 BEFORE DELETE ON audit_records
 BEGIN
   SELECT RAISE(ABORT, 'audit history cannot be deleted');
+END;
+
+CREATE TRIGGER audit_no_update
+BEFORE UPDATE ON audit_records
+BEGIN
+  SELECT RAISE(ABORT, 'audit history cannot be altered');
 END;
 
 CREATE TRIGGER transactions_committed_immutable
@@ -112,11 +130,22 @@ BEGIN
     OR (SELECT status FROM maintenance_transactions WHERE id = NEW.maintenance_transaction_id) IS NOT 'committed';
 END;
 
+CREATE TRIGGER spec_values_no_delete
+BEFORE DELETE ON spec_values
+BEGIN
+  SELECT RAISE(ABORT, 'spec value history cannot be deleted');
+END;
+
+CREATE TRIGGER spec_values_no_update
+BEFORE UPDATE ON spec_values
+BEGIN
+  SELECT RAISE(ABORT, 'spec value revisions are immutable');
+END;
+
 CREATE TRIGGER stock_no_silent_negative
 BEFORE INSERT ON stock_movements
 FOR EACH ROW
-WHEN NEW.authorized_negative_exception = 0
 BEGIN
-  SELECT RAISE(ABORT, 'stock would go negative without an authorized exception')
+  SELECT RAISE(ABORT, 'stock would go negative')
   WHERE COALESCE((SELECT SUM(quantity_delta) FROM stock_movements WHERE part_id = NEW.part_id), 0) + NEW.quantity_delta < 0;
 END;

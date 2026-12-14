@@ -1,8 +1,8 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { Store } from './db.ts';
 import { newId, nowIso } from './db.ts';
 
 export function audit(
-  db: DatabaseSync,
+  db: Store,
   input: {
     actorUserId: string | null;
     action: string;
@@ -12,17 +12,15 @@ export function audit(
     after?: unknown;
   },
 ): void {
-  db.prepare(
+  db.run(
     `INSERT INTO audit_records (id, actor_user_id, action, entity_type, entity_id, before_json, after_json, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    newId(),
+  [newId(),
     input.actorUserId,
     input.action,
     input.entityType,
     input.entityId,
     input.before === undefined ? null : JSON.stringify(input.before),
     input.after === undefined ? null : JSON.stringify(input.after),
-    nowIso(),
-  );
+    nowIso(),]);
 }

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { BACKUP_TABLES, checksumTables, exportSnapshot, restoreSnapshot, type Snapshot } from '../src/backup.ts';
+import { openDatabase } from '../src/db.ts';
 import { AppError } from '../src/errors.ts';
 import { createUser, login as loginUser, LOCAL_DEV_CREW_PASSWORD } from '../src/auth.ts';
 import { createKit, createPart, openKit } from '../src/inventory.ts';
@@ -20,7 +21,7 @@ test('restore puts back the same records and a bad checksum changes nothing', ()
   const admin = actor(db, 'admin');
   const fixture = studFixture(db, 'backup');
   const snapshot = exportSnapshot(db);
-  db.prepare('UPDATE vehicles SET name = ? WHERE id = ?').run('Changed name', fixture.vehicle.id);
+  db.run('UPDATE vehicles SET name = ? WHERE id = ?', ['Changed name', fixture.vehicle.id]);
   createPart(db, admin, {
     catalogNumber: 'EXTRA',
     description: 'Should disappear on restore',
@@ -41,27 +42,36 @@ test('restore puts back the same records and a bad checksum changes nothing', ()
     assert.equal(error.code, 'backup_checksum');
     return true;
   });
-  const stillChanged = db.prepare('SELECT name FROM vehicles WHERE id = ?').get(fixture.vehicle.id) as { name: string };
+  const stillChanged = db.one('SELECT name FROM vehicles WHERE id = ?', [fixture.vehicle.id]) as { name: string };
   assert.equal(stillChanged.name, 'Changed name');
-  assert.equal((db.prepare(`SELECT COUNT(*) AS c FROM parts WHERE catalog_number = 'EXTRA'`).get() as { c: number }).c, 1);
+  assert.equal((db.one(`SELECT COUNT(*) AS c FROM parts WHERE catalog_number = 'EXTRA'`) as { c: number }).c, 1);
 
-  restoreSnapshot(db, snapshot, { actorUserId: null, note: 'test restore' });
-  const restored = db.prepare('SELECT name, laps_total FROM vehicles WHERE id = ?').get(fixture.vehicle.id) as {
+  assert.throws(() => restoreSnapshot(db, snapshot, { actorUserId: null, note: 'test restore' }), (error: unknown) => {
+    assert.ok(error instanceof AppError);
+    assert.equal(error.code, 'store_not_empty');
+    return true;
+  });
+  assert.equal((db.one(`SELECT COUNT(*) AS c FROM parts WHERE catalog_number = 'EXTRA'`) as { c: number }).c, 1);
+
+  const empty = openDatabase(':memory:');
+  restoreSnapshot(empty, snapshot, { actorUserId: null, note: 'test restore' });
+  const restored = empty.one('SELECT name, laps_total FROM vehicles WHERE id = ?', [fixture.vehicle.id]) as {
     name: string;
     laps_total: number | null;
   };
   assert.equal(restored.name, '350Z');
   assert.equal(restored.laps_total, null);
-  const part = db.prepare('SELECT id, sealed_set_size FROM parts WHERE catalog_number = ?').get('STUD-backup') as {
+  const part = empty.one('SELECT id, sealed_set_size FROM parts WHERE catalog_number = ?', ['STUD-backup']) as {
     id: string;
     sealed_set_size: number;
   };
   assert.equal(part.id, fixture.part.id);
   assert.equal(part.sealed_set_size, 5);
-  assert.equal((db.prepare('SELECT COUNT(*) AS c FROM components WHERE kit_id = ?').get(fixture.kit.id) as { c: number }).c, 5);
-  assert.equal((db.prepare(`SELECT COUNT(*) AS c FROM parts WHERE catalog_number = 'EXTRA'`).get() as { c: number }).c, 0);
-  const audits = db.prepare(`SELECT COUNT(*) AS c FROM audit_records WHERE action = 'backup_restored'`).get() as { c: number };
+  assert.equal((empty.one('SELECT COUNT(*) AS c FROM components WHERE kit_id = ?', [fixture.kit.id]) as { c: number }).c, 5);
+  assert.equal((empty.one(`SELECT COUNT(*) AS c FROM parts WHERE catalog_number = 'EXTRA'`) as { c: number }).c, 0);
+  const audits = empty.one(`SELECT COUNT(*) AS c FROM audit_records WHERE action = 'backup_restored'`) as { c: number };
   assert.equal(audits.c, 1);
+  empty.close();
   db.close();
 });
 
@@ -87,9 +97,10 @@ test('the HTTP restore path is administrator-only and round-trips', async () => 
     assert.equal(stillThere.body.parts.length, 1);
 
     const restored = await api(base, adminToken, 'POST', '/api/admin/restore', before.body);
-    assert.equal(restored.status, 200);
+    assert.equal(restored.status, 409);
+    assert.equal(restored.body.error, 'store_not_empty');
     const after = await api(base, adminToken, 'GET', '/api/parts');
-    assert.equal(after.body.parts.length, 0);
+    assert.equal(after.body.parts.length, 1);
     const vehicles = await api(base, adminToken, 'GET', '/api/vehicles');
     assert.equal(vehicles.body.vehicles[0].id, vehicleId);
     assert.equal(vehicles.body.vehicles[0].lapsTotal, null);
@@ -170,6 +181,12 @@ test('export and restore round-trip every table except the new restore audit row
     performedAt: new Date().toISOString(),
     maintenanceTransactionId: null,
   });
+  const inspectionId = (db.one('SELECT id FROM inspections LIMIT 1') as { id: string }).id;
+  db.run(
+    `INSERT INTO inspection_resolutions (id, inspection_id, evidence_json, resolved_by_user_id, resolved_at)
+     VALUES (?, ?, '{}', ?, ?)`,
+    [randomUUID(), inspectionId, admin.id, new Date().toISOString()],
+  );
   reportDefect(db, admin, {
     vehicleId: fixture.vehicle.id,
     componentId: null,
@@ -182,9 +199,15 @@ test('export and restore round-trip every table except the new restore audit row
     assert.ok(before.tables[name].length > 0, `${name} should contain a row`);
   }
   loginUser(db, 'crew', LOCAL_DEV_CREW_PASSWORD);
-  db.prepare('UPDATE vehicles SET name = ? WHERE id = ?').run('Mutated after export', fixture.vehicle.id);
-  restoreSnapshot(db, before, { actorUserId: admin.id, note: 'round trip' });
-  const after = exportSnapshot(db);
+  db.run('UPDATE vehicles SET name = ? WHERE id = ?', ['Mutated after export', fixture.vehicle.id]);
+  assert.throws(() => restoreSnapshot(db, before, { actorUserId: admin.id, note: 'round trip' }), (error: unknown) => {
+    assert.ok(error instanceof AppError);
+    assert.equal(error.code, 'store_not_empty');
+    return true;
+  });
+  const empty = openDatabase(':memory:');
+  restoreSnapshot(empty, before, { actorUserId: admin.id, note: 'round trip' });
+  const after = exportSnapshot(empty);
   for (const name of BACKUP_TABLES) {
     if (name === 'audit_records') {
       const extra = after.tables.audit_records.filter((row) => row.action === 'backup_restored');
@@ -194,8 +217,11 @@ test('export and restore round-trip every table except the new restore audit row
     }
     assert.deepEqual(tableRows(after, name), tableRows(before, name), name);
   }
-  const restoredName = db.prepare('SELECT name FROM vehicles WHERE id = ?').get(fixture.vehicle.id) as { name: string };
+  const restoredName = empty.one('SELECT name FROM vehicles WHERE id = ?', [fixture.vehicle.id]) as { name: string };
   assert.equal(restoredName.name, '350Z');
+  const liveName = db.one('SELECT name FROM vehicles WHERE id = ?', [fixture.vehicle.id]) as { name: string };
+  assert.equal(liveName.name, 'Mutated after export');
+  empty.close();
   db.close();
 });
 
@@ -205,14 +231,16 @@ test('a restore audit can name an administrator who is not in the backup', () =>
   studFixture(db, 'actor');
   const snapshot = exportSnapshot(db);
   const missingActor = randomUUID();
-  restoreSnapshot(db, snapshot, { actorUserId: missingActor, note: 'actor not in snapshot' });
-  const row = db.prepare(
+  const empty = openDatabase(':memory:');
+  restoreSnapshot(empty, snapshot, { actorUserId: missingActor, note: 'actor not in snapshot' });
+  const row = empty.one(
     `SELECT actor_user_id, after_json FROM audit_records WHERE action = 'backup_restored'`,
-  ).get() as { actor_user_id: string | null; after_json: string };
+  ) as { actor_user_id: string | null; after_json: string };
   assert.equal(row.actor_user_id, null);
   assert.equal(JSON.parse(row.after_json).restoringActorId, missingActor);
-  assert.equal(db.prepare('PRAGMA foreign_key_check').all().length, 0);
+  assert.equal(empty.many('PRAGMA foreign_key_check').length, 0);
   assert.equal(admin.id === missingActor, false);
+  empty.close();
   db.close();
 });
 
@@ -229,9 +257,9 @@ test('a failed restore leaves the current database unchanged', async () => {
   });
   commitTransaction(db, admin, draft.id);
   const snapshot = exportSnapshot(db);
-  db.prepare('UPDATE vehicles SET name = ? WHERE id = ?').run('Keep me', fixture.vehicle.id);
-  const marker = () => (db.prepare('SELECT name FROM vehicles WHERE id = ?').get(fixture.vehicle.id) as { name: string }).name;
-  const baselineCount = () => (db.prepare('SELECT COUNT(*) AS c FROM service_baselines').get() as { c: number }).c;
+  db.run('UPDATE vehicles SET name = ? WHERE id = ?', ['Keep me', fixture.vehicle.id]);
+  const marker = () => (db.one('SELECT name FROM vehicles WHERE id = ?', [fixture.vehicle.id]) as { name: string }).name;
+  const baselineCount = () => (db.one('SELECT COUNT(*) AS c FROM service_baselines') as { c: number }).c;
   const baselinesBefore = baselineCount();
 
   const integrity = structuredClone(snapshot);
@@ -249,11 +277,19 @@ test('a failed restore leaves the current database unchanged', async () => {
   integrity.checksum = checksumTables(integrity.tables);
   assert.throws(() => restoreSnapshot(db, integrity, { actorUserId: admin.id, note: 'integrity' }), (error: unknown) => {
     assert.ok(error instanceof AppError);
-    assert.equal(error.code, 'backup_integrity');
+    assert.equal(error.code, 'store_not_empty');
     return true;
   });
   assert.equal(marker(), 'Keep me');
   assert.equal(baselineCount(), baselinesBefore);
+  const empty = openDatabase(':memory:');
+  assert.throws(() => restoreSnapshot(empty, integrity, { actorUserId: admin.id, note: 'integrity' }), (error: unknown) => {
+    assert.ok(error instanceof AppError);
+    assert.equal(error.code, 'backup_integrity');
+    return true;
+  });
+  assert.equal((empty.one('SELECT COUNT(*) AS c FROM service_baselines') as { c: number }).c, 0);
+  empty.close();
 
   const missing = structuredClone(snapshot);
   delete (missing.tables as Partial<Snapshot['tables']>).events;
@@ -281,6 +317,13 @@ test('a failed restore leaves the current database unchanged', async () => {
     const vehicles = await api(base, adminToken, 'GET', '/api/vehicles');
     assert.equal(vehicles.body.vehicles[0].name, '350Z');
   });
+});
+
+test('BACKUP_TABLES matches the user tables in sqlite_master', () => {
+  const db = tempDb();
+  const rows = db.many(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`) as { name: string }[];
+  assert.deepEqual(rows.map((row) => row.name).sort(), [...BACKUP_TABLES].sort());
+  db.close();
 });
 
 function tableRows(snapshot: Snapshot, name: (typeof BACKUP_TABLES)[number]): string[] {

@@ -1,16 +1,18 @@
+import type { Store } from './db.ts';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { DatabaseSync } from 'node:sqlite';
 import { assessVehicle } from './assessment.ts';
 import { changePassword, createUser, listUsers, login, logout, requireUser, userFromToken, type User } from './auth.ts';
 import { exportSnapshot, restoreSnapshot, type Snapshot } from './backup.ts';
+import { currentSpec, listCurrentSpecs, reviseSpec } from './provenance.ts';
 import { SCHEMA_VERSION } from './db.ts';
 import { AppError, isAppError } from './errors.ts';
 import {
   createKit,
   createPart,
+  setPartCatalogNumber,
   listComponents,
   listKits,
   listParts,
@@ -39,6 +41,7 @@ import {
   listVehicles,
   mapRule,
   recordInspection,
+  resolveUnscopedFail,
   recordSession,
   reportDefect,
   resolveDefect,
@@ -60,7 +63,7 @@ const rootDir = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const publicDir = path.join(rootDir, 'public');
 
 type Handler = (ctx: {
-  db: DatabaseSync;
+  db: Store;
   req: http.IncomingMessage;
   res: http.ServerResponse;
   url: URL;
@@ -71,7 +74,7 @@ type Handler = (ctx: {
 
 type Route = { method: string; pattern: RegExp; keys: string[]; handler: Handler };
 
-export function createApp(db: DatabaseSync): http.Server {
+export function createApp(db: Store): http.Server {
   const routes = buildRoutes();
   return http.createServer(async (req, res) => {
     try {
@@ -121,10 +124,12 @@ function buildRoutes(): Route[] {
       if (token) logout(db, token);
       send(res, 200, { ok: true });
     }),
-    route('POST', '/api/me/password', ({ db, res, user, body }) => {
+    route('POST', '/api/me/password', ({ db, req, res, user, body }) => {
       const actor = requireUser(user);
       const obj = asObject(body);
-      changePassword(db, actor, reqString(obj, 'currentPassword'), reqString(obj, 'newPassword'));
+      changePassword(db, actor, reqString(obj, 'currentPassword'), reqString(obj, 'newPassword'), {
+        keepToken: bearer(req),
+      });
       send(res, 200, { ok: true });
     }),
     route('GET', '/api/me', ({ res, user }) => {
@@ -186,7 +191,7 @@ function buildRoutes(): Route[] {
       }
       send(res, 201, {
         part: createPart(db, actor, {
-          catalogNumber: reqString(obj, 'catalogNumber'),
+          catalogNumber: kitKind === 'sealed_stud_set' ? blankToNull(obj.catalogNumber) : reqString(obj, 'catalogNumber'),
           description: reqString(obj, 'description'),
           unitOfMeasure: reqString(obj, 'unitOfMeasure'),
           category: optString(obj, 'category'),
@@ -233,6 +238,9 @@ function buildRoutes(): Route[] {
       if (movementType !== 'receive' && movementType !== 'adjust') {
         throw new AppError(400, 'movementType must be receive or adjust.', 'validation');
       }
+      if (readBoolean(obj, 'authorizedNegativeException')) {
+        throw new AppError(400, 'Negative stock is not allowed.', 'negative_stock');
+      }
       send(res, 201, {
         stockMovement: camelize(
           recordStockMovement(db, actor, {
@@ -240,11 +248,14 @@ function buildRoutes(): Route[] {
             movementType,
             quantityDelta: reqNumber(obj, 'quantityDelta'),
             notes: optString(obj, 'notes'),
-            authorizedNegativeException: readBoolean(obj, 'authorizedNegativeException'),
-            exceptionReason: optString(obj, 'exceptionReason'),
           }),
         ),
       });
+    }),
+    route('PATCH', '/api/parts/:id', ({ db, res, user, body, params }) => {
+      const actor = requireUser(user);
+      const obj = asObject(body);
+      send(res, 200, { part: setPartCatalogNumber(db, actor, params.id, reqString(obj, 'catalogNumber')) });
     }),
     route('GET', '/api/components', ({ db, res, user }) => {
       requireUser(user);
@@ -271,6 +282,29 @@ function buildRoutes(): Route[] {
       const existing = mapRule(getRule(db, params.id));
       send(res, 200, { rule: updateRule(db, actor, params.id, ruleWrite(asObject(body), existing)) });
     }),
+    route('GET', '/api/spec-values', ({ db, res, user }) => {
+      requireUser(user);
+      send(res, 200, { specValues: listCurrentSpecs(db) });
+    }),
+    route('GET', '/api/spec-values/:key', ({ db, res, user, params }) => {
+      requireUser(user);
+      send(res, 200, { specValue: currentSpec(db, params.key) });
+    }),
+    route('POST', '/api/spec-values/:key/revisions', ({ db, res, user, body, params }) => {
+      const actor = requireUser(user);
+      const obj = asObject(body);
+      send(res, 201, {
+        specValue: reviseSpec(db, actor, params.key, {
+          revision: reqString(obj, 'revision'),
+          valueText: reqString(obj, 'valueText'),
+          unit: reqString(obj, 'unit'),
+          sourceType: reqString(obj, 'sourceType'),
+          source: reqString(obj, 'source'),
+          approvedBy: reqString(obj, 'approvedBy'),
+          approvedOn: reqString(obj, 'approvedOn'),
+        }),
+      });
+    }),
     route('GET', '/api/inspections', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { inspections: camelize(listInspections(db)) });
@@ -295,6 +329,15 @@ function buildRoutes(): Route[] {
             maintenanceTransactionId: null,
           }),
         ),
+      });
+    }),
+    route('POST', '/api/inspections/:id/resolve', ({ db, res, user, body, params }) => {
+      const actor = requireUser(user);
+      const obj = asObject(body);
+      const passInspectionIds = Array.isArray(obj.passInspectionIds) ? obj.passInspectionIds.map(String) : [];
+      const replacedKitIds = Array.isArray(obj.replacedKitIds) ? obj.replacedKitIds.map(String) : [];
+      send(res, 200, {
+        resolution: resolveUnscopedFail(db, actor, params.id, { passInspectionIds, replacedKitIds }),
       });
     }),
     route('GET', '/api/sessions', ({ db, res, user }) => {
@@ -452,12 +495,34 @@ function ruleWrite(obj: Record<string, unknown>, existing?: ReturnType<typeof ma
     requiredSignoffs: signoffs.map(String),
     procedureSource: pickedString(obj, 'procedureSource', existing?.procedureSource),
     procedureRevision: pickedString(obj, 'procedureRevision', existing?.procedureRevision),
+    sourceType: pickedString(obj, 'sourceType', existing?.sourceType),
+    policyText: pickedOptionalString(obj, 'policyText', existing?.policyText ?? ''),
+    lifeRequirement: lifeRequirement(obj, existing?.lifeRequirement),
+    ruleKind: ruleKind(obj, existing?.ruleKind),
     safetyCritical: Object.prototype.hasOwnProperty.call(obj, 'safetyCritical') ? readBoolean(obj, 'safetyCritical') : existing?.safetyCritical ?? false,
     ruleStatus,
     illustrativeDraft: Object.prototype.hasOwnProperty.call(obj, 'illustrativeDraft')
       ? readBoolean(obj, 'illustrativeDraft')
       : existing?.illustrativeDraft ?? false,
   };
+}
+
+function ruleKind(
+  obj: Record<string, unknown>,
+  existing: 'vehicle' | 'sealed_stud_set' | undefined,
+): 'vehicle' | 'sealed_stud_set' {
+  if (!Object.prototype.hasOwnProperty.call(obj, 'ruleKind')) return existing ?? 'vehicle';
+  if (obj.ruleKind === 'sealed_stud_set' || obj.ruleKind === 'vehicle') return obj.ruleKind;
+  throw new AppError(400, 'ruleKind must be vehicle or sealed_stud_set.', 'validation');
+}
+
+function lifeRequirement(
+  obj: Record<string, unknown>,
+  existing: 'not stated' | 'none required' | undefined,
+): 'not stated' | 'none required' {
+  if (!Object.prototype.hasOwnProperty.call(obj, 'lifeRequirement')) return existing ?? 'not stated';
+  if (obj.lifeRequirement === 'none required' || obj.lifeRequirement === 'not stated') return obj.lifeRequirement;
+  throw new AppError(400, 'lifeRequirement must be "none required" or "not stated".', 'validation');
 }
 
 function pickedOptionalString(obj: Record<string, unknown>, key: string, fallback: string): string {
@@ -483,6 +548,12 @@ function pickedNumber(obj: Record<string, unknown>, key: string, fallback: numbe
   const value = readOptionalNumber(obj, key);
   if (value === undefined) return fallback;
   return value;
+}
+
+function blankToNull(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  const text = String(value).trim();
+  return text ? text : null;
 }
 
 function nullableNumber(obj: Record<string, unknown>, key: string): number | null {
