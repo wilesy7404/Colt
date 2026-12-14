@@ -67,16 +67,18 @@ function evaluateCorner(
         corner ? [rule.id, vehicle.id, corner] : [rule.id, vehicle.id],
       )
     : undefined;
-  const inspection = hasActiveSet
-    ? one<{ result: InspectionResult }>(
-        db,
-        `SELECT result FROM inspections
-         WHERE rule_id = ? AND vehicle_id = ?
-         ORDER BY performed_at DESC
-         LIMIT 1`,
-        [rule.id, vehicle.id],
-      )
-    : undefined;
+  const inspection = corner
+    ? latestStudInspection(db, rule.id, vehicle.id, corner, hasActiveSet ? kitId : null)
+    : hasActiveSet
+      ? one<{ result: InspectionResult }>(
+          db,
+          `SELECT result FROM inspections
+           WHERE rule_id = ? AND vehicle_id = ?
+           ORDER BY performed_at DESC
+           LIMIT 1`,
+          [rule.id, vehicle.id],
+        )
+      : undefined;
 
   const unknownMetrics = {
     laps: (rule.lap_interval === null ? 'not_applicable' : 'unknown') as MetricStatus,
@@ -129,6 +131,13 @@ function evaluateCorner(
       action: rule.action,
       latestInspection: inspection?.result ?? null,
     });
+  } else if (inspection?.result === 'fail') {
+    const failed = combineStatus({
+      metrics: unknownMetrics,
+      action: rule.action,
+      latestInspection: 'fail',
+    });
+    combined = { status: failed.status, reasons: [...combined.reasons, ...failed.reasons] };
   }
 
   const name = corner ? `${rule.name} ${corner}` : rule.name;
@@ -145,6 +154,47 @@ function evaluateCorner(
     reasons: combined.reasons,
     label: rule.illustrative_draft === 1 ? 'ILLUSTRATIVE DRAFT — not an approved interval' : null,
   };
+}
+
+function latestStudInspection(
+  db: DatabaseSync,
+  ruleId: string,
+  vehicleId: string,
+  corner: string,
+  kitId: string | null,
+): { result: InspectionResult } | undefined {
+  if (!kitId) {
+    return one<{ result: InspectionResult }>(
+      db,
+      `SELECT result FROM inspections
+       WHERE rule_id = ? AND vehicle_id = ? AND component_id IS NULL AND result = 'fail'
+       ORDER BY performed_at DESC, created_at DESC
+       LIMIT 1`,
+      [ruleId, vehicleId],
+    );
+  }
+  return one<{ result: InspectionResult }>(
+    db,
+    `SELECT inspections.result AS result
+     FROM inspections
+     WHERE inspections.rule_id = ?
+       AND inspections.vehicle_id = ?
+       AND (
+         (inspections.component_id IS NULL AND inspections.result = 'fail')
+         OR inspections.component_id IN (
+           SELECT i.component_id
+           FROM installations i
+           JOIN components c ON c.id = i.component_id
+           WHERE i.vehicle_id = ?
+             AND i.status = 'active'
+             AND i.position LIKE ?
+             AND c.kit_id = ?
+         )
+       )
+     ORDER BY inspections.performed_at DESC, inspections.created_at DESC
+     LIMIT 1`,
+    [ruleId, vehicleId, vehicleId, `${corner}-%`, kitId],
+  );
 }
 
 function activeKitIds(db: DatabaseSync, vehicleId: string, corner: string): string[] {
