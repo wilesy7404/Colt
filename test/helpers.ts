@@ -8,7 +8,16 @@ import { approveCatalogItem, createKit, createPart } from '../src/inventory.ts';
 import { createRule, listVehicles, type StudWorkPayload } from '../src/maintenance.ts';
 
 export function tempDb(): Store {
-  return prepareDatabase(':memory:').db;
+  const db = prepareDatabase(':memory:').db;
+  return Object.assign(db, {
+    prepare(sql: string) {
+      return {
+        get: (...params: unknown[]) => db.one(sql, params),
+        all: (...params: unknown[]) => db.many(sql, params),
+        run: (...params: unknown[]) => db.run(sql, params),
+      };
+    },
+  });
 }
 
 export function actor(db: Store, username: 'admin' | 'crew'): User {
@@ -98,6 +107,7 @@ export function studFixture(db: Store, label: string) {
     procedureRevision: 'test',
     sourceType: 'team policy',
     policyText: '',
+    lifeRequirement: 'not stated' as const,
     ruleKind: 'sealed_stud_set',
     safetyCritical: true,
     ruleStatus: 'active',

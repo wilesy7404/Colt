@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { assessVehicle } from '../src/assessment.ts';
+import { ruleUsesSealedStudSet as fromWork } from '../src/component-work.ts';
 import { AppError } from '../src/errors.ts';
 import { createPart } from '../src/inventory.ts';
-import { createRule, listRules, recordInspection } from '../src/maintenance.ts';
+import { createRule, listRules, recordInspection, updateRule } from '../src/maintenance.ts';
+import { WHEEL_STUD_PROCEDURE_SOURCE } from '../src/provenance.ts';
+import { ruleUsesSealedStudSet as fromShared } from '../src/stud-rules.ts';
 import { actor, api, login, tempDb, withServer } from './helpers.ts';
 
 function blankLife(extra: Record<string, unknown> = {}) {
@@ -33,6 +36,45 @@ function blankLife(extra: Record<string, unknown> = {}) {
     ...extra,
   };
 }
+
+test('component-work uses the shared sealed-stud helper', () => {
+  assert.equal(fromWork, fromShared);
+});
+
+test('the seeded wheel-stud rule cannot leave sealed_stud_set', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const rule = listRules(db).find((item) => item.procedureSource === WHEEL_STUD_PROCEDURE_SOURCE);
+  if (!rule) throw new Error('missing seeded stud rule');
+  assert.equal(rule.partId, null);
+  assert.throws(() => updateRule(db, admin, rule.id, { ...blankLife({ lapInterval: null, lifeRequirement: 'none required' }), name: rule.name, ruleKind: 'vehicle', procedureSource: rule.procedureSource, procedureRevision: rule.procedureRevision, sourceType: rule.sourceType, policyText: rule.policyText }), (error: unknown) => {
+    assert.equal((error as { status: number }).status, 409);
+    return true;
+  });
+  const audit = db.one(
+    `SELECT actor_user_id, after_json FROM audit_records WHERE entity_id = ? AND action = 'rule_kind_change_rejected'`,
+    [rule.id],
+  ) as { actor_user_id: string; after_json: string };
+  assert.equal(audit.actor_user_id, admin.id);
+  assert.equal(JSON.parse(audit.after_json).refused, true);
+  assert.equal(listRules(db).find((item) => item.id === rule.id)?.ruleKind, 'sealed_stud_set');
+  const other = createRule(db, admin, {
+    ...blankLife({ lapInterval: null, lifeRequirement: 'none required', ruleKind: 'sealed_stud_set' }),
+    name: 'Another stud rule',
+    procedureSource: 'Team notes that are not the wheel-stud research file',
+  });
+  assert.throws(
+    () => updateRule(db, admin, other.id, { ...blankLife(), name: other.name, ruleKind: 'vehicle', procedureSource: 'Team notes that are not the wheel-stud research file', procedureRevision: 'v0' }),
+    (error: unknown) => {
+      assert.ok(error instanceof AppError);
+      assert.equal(error.status, 409);
+      assert.match(error.message, /sealed stud rule cannot change rule kind/);
+      return true;
+    },
+  );
+  assert.equal(listRules(db).find((item) => item.id === other.id)?.ruleKind, 'sealed_stud_set');
+  db.close();
+});
 
 test('a generic rule with a pass that names no component reads not_due', () => {
   const db = tempDb();
@@ -151,6 +193,15 @@ test('an engine-oil rule keeps a Colton-decision source and stays one car-level 
     });
     assert.equal(created.status, 201);
     assert.equal(created.body.rule.ruleKind, 'vehicle');
+    const crewPost = await api(base, crewToken, 'POST', '/api/maintenance-rules', {
+      name: 'Crew pads',
+      action: 'inspect',
+      procedureSource: 'Team notes',
+      procedureRevision: 'v0',
+      sourceType: 'team policy',
+      ruleKind: 'sealed_stud_set',
+    });
+    assert.equal(crewPost.status, 403);
     const crew = await api(base, crewToken, 'PATCH', `/api/maintenance-rules/${created.body.rule.id}`, {
       ruleKind: 'sealed_stud_set',
     });
@@ -163,11 +214,48 @@ test('an engine-oil rule keeps a Colton-decision source and stays one car-level 
       ),
       true,
     );
+    assert.equal(
+      denied.body.auditRecords.some((row: { action: string; afterJson?: string }) => {
+        if (row.action !== 'rule_create_rejected' || !row.afterJson) return false;
+        const after = JSON.parse(row.afterJson) as { status?: number; ruleKind?: string };
+        return after.status === 403 && after.ruleKind === 'sealed_stud_set';
+      }),
+      true,
+    );
     const changed = await api(base, adminToken, 'PATCH', `/api/maintenance-rules/${created.body.rule.id}`, {
       ruleKind: 'sealed_stud_set',
     });
     assert.equal(changed.status, 200);
     assert.equal(changed.body.rule.ruleKind, 'sealed_stud_set');
+    const studPart = await api(base, adminToken, 'POST', '/api/parts', {
+      description: 'extended studs',
+      unitOfMeasure: 'sealed set of 5',
+      kitKind: 'sealed_stud_set',
+    });
+    const studRule = await api(base, adminToken, 'POST', '/api/maintenance-rules', {
+      name: 'Linked studs',
+      action: 'inspect',
+      procedureSource: 'Team notes',
+      procedureRevision: 'v0',
+      sourceType: 'team policy',
+      lifeRequirement: 'none required',
+      ruleKind: 'sealed_stud_set',
+      partId: studPart.body.part.id,
+    });
+    assert.equal(studRule.status, 201);
+    const refusedKind = await api(base, adminToken, 'PATCH', `/api/maintenance-rules/${studRule.body.rule.id}`, {
+      ruleKind: 'vehicle',
+    });
+    assert.equal(refusedKind.status, 409);
+    const afterRefuse = await api(base, adminToken, 'GET', '/api/audit-records');
+    assert.equal(
+      afterRefuse.body.auditRecords.some(
+        (row: { action: string; entityId: string }) =>
+          row.action === 'rule_kind_change_rejected' && row.entityId === studRule.body.rule.id,
+      ),
+      true,
+    );
+    assert.equal((await api(base, adminToken, 'GET', '/api/maintenance-rules')).body.rules.find((row: { id: string }) => row.id === studRule.body.rule.id).ruleKind, 'sealed_stud_set');
   });
 });
 

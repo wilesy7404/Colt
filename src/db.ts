@@ -1,11 +1,12 @@
 import fs from 'node:fs';
+import { openChecklistCloseDefects } from './checklist-close.ts';
 import { insertCategoryRows } from './category-seed.ts';
 import { AppError } from './errors.ts';
 import { openSqlite, type Store } from './data/sqlite-store.ts';
 
 export type { Store } from './data/sqlite-store.ts';
 
-export const SCHEMA_VERSION = '7';
+export const SCHEMA_VERSION = '8';
 
 export const TRIGGER_NAMES = [
   'components_no_delete',
@@ -44,6 +45,12 @@ export const TRIGGER_NAMES = [
   'checklist_template_items_no_delete',
   'checklist_runs_no_delete',
   'checklist_run_items_no_delete',
+  'checklist_run_events_no_delete',
+  'checklist_run_events_append_only',
+  'top_ups_no_delete',
+  'top_ups_append_only',
+  'rule_kind_allowed',
+  'rule_kind_allowed_update',
   'parts_tracking_matches_category',
 ] as const;
 
@@ -66,7 +73,9 @@ export function openUnmigrated(dbPath: string): Store {
   return openSqlite(dbPath);
 }
 
-export type MigrateOptions = { failAt?: 'after_drop_parts' | 'after_v6_categories' | 'after_v7_drop_triggers' };
+export type MigrateOptions = {
+  failAt?: 'after_drop_parts' | 'after_v6_categories' | 'after_v7_drop_triggers' | 'during_v8';
+};
 
 export function migrate(db: Store, options: MigrateOptions = {}): void {
   const existing = db.one<{ name: string }>(
@@ -91,6 +100,7 @@ export function migrate(db: Store, options: MigrateOptions = {}): void {
         ensureRuleKind(db);
         upgradeFrom5(db, options);
         upgradeInventory(db, options);
+        upgradeFrom7(db, options);
         finishMigration(db);
       }),
     );
@@ -100,6 +110,16 @@ export function migrate(db: Store, options: MigrateOptions = {}): void {
     withForeignKeysOff(db, () =>
       withTransaction(db, () => {
         upgradeInventory(db, options);
+        upgradeFrom7(db, options);
+        finishMigration(db);
+      }),
+    );
+    return;
+  }
+  if (version?.value === '7') {
+    withForeignKeysOff(db, () =>
+      withTransaction(db, () => {
+        upgradeFrom7(db, options);
         finishMigration(db);
       }),
     );
@@ -211,6 +231,7 @@ function upgradeFrom2(db: Store, options: MigrateOptions = {}): void {
       ensureRuleKind(db);
       upgradeFrom5(db, options);
       upgradeInventory(db, options);
+      upgradeFrom7(db, options);
       finishMigration(db);
     });
   });
@@ -221,6 +242,27 @@ function ensureRuleKind(db: Store): void {
   if (!columns.some((column) => column.name === 'rule_kind')) {
     db.exec(`ALTER TABLE maintenance_rules ADD COLUMN rule_kind TEXT NOT NULL DEFAULT 'vehicle'`);
   }
+  db.run(
+    `UPDATE maintenance_rules SET rule_kind = 'sealed_stud_set' WHERE procedure_source = 'docs/research/wheel-studs.md' AND rule_kind != 'sealed_stud_set'`,
+  );
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS rule_kind_allowed
+    BEFORE INSERT ON maintenance_rules
+    FOR EACH ROW
+    WHEN NEW.rule_kind NOT IN ('vehicle', 'sealed_stud_set')
+    BEGIN
+      SELECT RAISE(ABORT, 'rule_kind must be vehicle or sealed_stud_set');
+    END
+  `);
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS rule_kind_allowed_update
+    BEFORE UPDATE OF rule_kind ON maintenance_rules
+    FOR EACH ROW
+    WHEN NEW.rule_kind NOT IN ('vehicle', 'sealed_stud_set')
+    BEGIN
+      SELECT RAISE(ABORT, 'rule_kind must be vehicle or sealed_stud_set');
+    END
+  `);
 }
 
 function upgradeFrom5(db: Store, options: MigrateOptions = {}): void {
@@ -412,7 +454,7 @@ function rebuildSessionsForUsageLog(db: Store): void {
       meter_note TEXT NOT NULL DEFAULT '',
       notes TEXT NOT NULL DEFAULT '',
       client_request_id TEXT NOT NULL UNIQUE,
-      corrects_session_id TEXT,
+      corrects_session_id TEXT REFERENCES sessions(id),
       replacement_laps REAL,
       replacement_engine_hours REAL,
       recorded_by_user_id TEXT NOT NULL REFERENCES users(id),
@@ -529,6 +571,754 @@ BEGIN
 END;
 `;
 
+function upgradeFrom7(db: Store, options: MigrateOptions = {}): void {
+  const transactionColumns = db.many<{ name: string }>('PRAGMA table_info(maintenance_transactions)');
+  if (transactionColumns.length > 0) {
+    const kindCheck = db.one<{ sql: string }>(
+      "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'maintenance_transactions'",
+    );
+    if (kindCheck && !kindCheck.sql.includes("'top_up'")) {
+      db.exec('DROP TRIGGER IF EXISTS baselines_require_committed');
+      db.exec('DROP TRIGGER IF EXISTS consume_requires_committed');
+      db.exec('DROP TRIGGER IF EXISTS transactions_committed_immutable');
+      db.exec(`
+        CREATE TABLE maintenance_transactions_v7 (
+          id TEXT PRIMARY KEY,
+          idempotency_key TEXT NOT NULL UNIQUE,
+          vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
+          rule_id TEXT REFERENCES maintenance_rules(id),
+          kind TEXT NOT NULL CHECK (kind IN ('initial_installation', 'replacement', 'inspection_only', 'top_up')),
+          status TEXT NOT NULL CHECK (status IN ('draft', 'committed', 'aborted')),
+          payload_json TEXT NOT NULL,
+          recorded_signoffs_json TEXT NOT NULL DEFAULT '[]',
+          validation_error TEXT,
+          created_by_user_id TEXT NOT NULL REFERENCES users(id),
+          created_at TEXT NOT NULL,
+          committed_at TEXT,
+          committed_by_user_id TEXT REFERENCES users(id)
+        )
+      `);
+      db.exec(`
+        INSERT INTO maintenance_transactions_v7 (
+          id, idempotency_key, vehicle_id, rule_id, kind, status, payload_json, recorded_signoffs_json, validation_error,
+          created_by_user_id, created_at, committed_at, committed_by_user_id
+        )
+        SELECT
+          id, idempotency_key, vehicle_id, rule_id, kind, status, payload_json, recorded_signoffs_json, validation_error,
+          created_by_user_id, created_at, committed_at, committed_by_user_id
+        FROM maintenance_transactions
+      `);
+      db.exec('DROP TABLE maintenance_transactions');
+      db.exec('ALTER TABLE maintenance_transactions_v7 RENAME TO maintenance_transactions');
+      db.exec(`
+        CREATE TRIGGER transactions_committed_immutable
+        BEFORE UPDATE OF status ON maintenance_transactions
+        FOR EACH ROW
+        WHEN OLD.status = 'committed' AND NEW.status != 'committed'
+        BEGIN
+          SELECT RAISE(ABORT, 'committed maintenance transactions are immutable');
+        END
+      `);
+      db.exec(`
+        CREATE TRIGGER baselines_require_committed
+        BEFORE INSERT ON service_baselines
+        FOR EACH ROW
+        BEGIN
+          SELECT RAISE(ABORT, 'service baseline requires a committed maintenance transaction')
+          WHERE (SELECT status FROM maintenance_transactions WHERE id = NEW.established_by_transaction_id) IS NOT 'committed';
+        END
+      `);
+      db.exec(`
+        CREATE TRIGGER consume_requires_committed
+        BEFORE INSERT ON stock_movements
+        FOR EACH ROW
+        WHEN NEW.movement_type = 'consume'
+        BEGIN
+          SELECT RAISE(ABORT, 'stock consume requires a committed maintenance transaction')
+          WHERE NEW.maintenance_transaction_id IS NULL
+            OR (SELECT status FROM maintenance_transactions WHERE id = NEW.maintenance_transaction_id) IS NOT 'committed';
+        END
+      `);
+    }
+  }
+  const runColumns = db.many<{ name: string }>('PRAGMA table_info(checklist_runs)');
+  if (runColumns.length > 0 && !runColumns.some((column) => column.name === 'close_idempotency_key')) {
+    db.exec('DROP TRIGGER IF EXISTS checklist_runs_no_delete');
+    db.exec(`
+      CREATE TABLE checklist_runs_v7 (
+        id TEXT PRIMARY KEY,
+        template_id TEXT NOT NULL REFERENCES checklist_templates(id),
+        event_id TEXT NOT NULL REFERENCES events(id),
+        vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
+        status TEXT NOT NULL CHECK (status IN ('in_progress', 'completed', 'abandoned')),
+        client_request_id TEXT NOT NULL UNIQUE,
+        created_by_user_id TEXT NOT NULL REFERENCES users(id),
+        created_at TEXT NOT NULL,
+        completed_at TEXT,
+        completed_by_user_id TEXT REFERENCES users(id),
+        abandoned_at TEXT,
+        abandoned_by_user_id TEXT REFERENCES users(id),
+        close_idempotency_key TEXT
+      )
+    `);
+    db.exec(`
+      INSERT INTO checklist_runs_v7 (
+        id, template_id, event_id, vehicle_id, status, client_request_id, created_by_user_id, created_at, completed_at,
+        completed_by_user_id, abandoned_at, abandoned_by_user_id, close_idempotency_key
+      )
+      SELECT
+        id, template_id, event_id, vehicle_id, status, client_request_id, created_by_user_id, created_at, completed_at,
+        NULL, NULL, NULL, NULL
+      FROM checklist_runs
+    `);
+    db.exec('DROP TABLE checklist_runs');
+    db.exec('ALTER TABLE checklist_runs_v7 RENAME TO checklist_runs');
+    db.exec(`
+      CREATE TRIGGER checklist_runs_no_delete
+      BEFORE DELETE ON checklist_runs
+      BEGIN
+        SELECT RAISE(ABORT, 'checklist runs cannot be deleted');
+      END
+    `);
+  }
+  const itemColumns = db.many<{ name: string }>('PRAGMA table_info(checklist_template_items)');
+  if (itemColumns.length > 0 && !itemColumns.some((column) => column.name === 'component_id')) {
+    db.exec('ALTER TABLE checklist_template_items ADD COLUMN component_id TEXT REFERENCES components(id)');
+  }
+  const runItemColumns = db.many<{ name: string }>('PRAGMA table_info(checklist_run_items)');
+  if (runItemColumns.length > 0 && !runItemColumns.some((column) => column.name === 'component_id')) {
+    db.exec('ALTER TABLE checklist_run_items ADD COLUMN component_id TEXT REFERENCES components(id)');
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS checklist_run_events (
+      id TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL REFERENCES checklist_runs(id),
+      event_type TEXT NOT NULL CHECK (event_type IN ('started', 'completed', 'abandoned')),
+      actor_user_id TEXT REFERENCES users(id),
+      system_generated INTEGER NOT NULL DEFAULT 0 CHECK (system_generated IN (0, 1)),
+      created_at TEXT NOT NULL,
+      notes TEXT NOT NULL DEFAULT '',
+      CHECK (actor_user_id IS NOT NULL OR system_generated = 1),
+      CHECK (system_generated = 0 OR actor_user_id IS NULL)
+    )
+  `);
+  db.exec('CREATE INDEX IF NOT EXISTS idx_checklist_run_events_run ON checklist_run_events(run_id)');
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS checklist_run_events_no_delete
+    BEFORE DELETE ON checklist_run_events
+    BEGIN
+      SELECT RAISE(ABORT, 'checklist run history cannot be deleted');
+    END
+  `);
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS checklist_run_events_append_only
+    BEFORE UPDATE ON checklist_run_events
+    BEGIN
+      SELECT RAISE(ABORT, 'checklist run history is append-only');
+    END
+  `);
+  const runs = db.many<{ id: string; created_by_user_id: string; created_at: string }>(
+    'SELECT id, created_by_user_id, created_at FROM checklist_runs',
+  );
+  for (const run of runs) {
+    const started = db.one(
+      `SELECT id FROM checklist_run_events WHERE run_id = ? AND event_type = 'started'`,
+      [run.id],
+    );
+    if (!started) {
+      db.run(
+        `INSERT INTO checklist_run_events (id, run_id, event_type, actor_user_id, system_generated, created_at, notes)
+         VALUES (?, ?, 'started', ?, 0, ?, '')`,
+        [newId(), run.id, run.created_by_user_id, run.created_at],
+      );
+    }
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS top_ups (
+      id TEXT PRIMARY KEY,
+      maintenance_transaction_id TEXT NOT NULL UNIQUE REFERENCES maintenance_transactions(id),
+      part_id TEXT NOT NULL REFERENCES parts(id),
+      vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
+      position TEXT NOT NULL,
+      quantity REAL NOT NULL CHECK (quantity > 0),
+      unit TEXT NOT NULL CHECK (length(trim(unit)) > 0),
+      notes TEXT NOT NULL DEFAULT '',
+      recorded_by_user_id TEXT NOT NULL REFERENCES users(id),
+      performed_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    )
+  `);
+  db.exec('CREATE INDEX IF NOT EXISTS idx_top_ups_part ON top_ups(part_id)');
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS top_ups_no_delete
+    BEFORE DELETE ON top_ups
+    BEGIN
+      SELECT RAISE(ABORT, 'top-up history cannot be deleted');
+    END
+  `);
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS top_ups_append_only
+    BEFORE UPDATE ON top_ups
+    BEGIN
+      SELECT RAISE(ABORT, 'top-up history is append-only');
+    END
+  `);
+  rebuildDefectsForClose(db);
+  abandonDuplicateActiveRuns(db);
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_checklist_one_active_per_template_vehicle
+    ON checklist_runs(template_id, vehicle_id)
+    WHERE status = 'in_progress'
+  `);
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_checklist_close_idempotency
+    ON checklist_runs(close_idempotency_key)
+    WHERE close_idempotency_key IS NOT NULL
+  `);
+  if (options.failAt === 'during_v8') throw new Error('forced upgrade failure');
+  rebuildSpecValues(db);
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_defects_idempotency_key
+    ON defects(idempotency_key)
+    WHERE idempotency_key IS NOT NULL
+  `);
+  const sessionFk = db.many<{ from: string; table: string }>('PRAGMA foreign_key_list(sessions)');
+  if (!sessionFk.some((row) => row.from === 'corrects_session_id' && row.table === 'sessions')) {
+    const sessionColumns = db.many<{ name: string }>('PRAGMA table_info(sessions)');
+    if (sessionColumns.some((column) => column.name === 'client_request_id')) {
+      db.exec('DROP TRIGGER IF EXISTS sessions_no_delete');
+      db.exec('DROP TRIGGER IF EXISTS sessions_append_only');
+      db.exec(`
+        CREATE TABLE sessions_v7 (
+          id TEXT PRIMARY KEY,
+          vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
+          event_id TEXT REFERENCES events(id),
+          name TEXT NOT NULL,
+          laps_completed REAL NOT NULL,
+          engine_hours_added REAL NOT NULL,
+          laps_total_after REAL,
+          engine_hours_total_after REAL,
+          totals_before_were_unknown INTEGER NOT NULL CHECK (totals_before_were_unknown IN (0, 1)),
+          meter_note TEXT NOT NULL DEFAULT '',
+          notes TEXT NOT NULL DEFAULT '',
+          client_request_id TEXT NOT NULL UNIQUE,
+          corrects_session_id TEXT REFERENCES sessions(id),
+          replacement_laps REAL,
+          replacement_engine_hours REAL,
+          recorded_by_user_id TEXT NOT NULL REFERENCES users(id),
+          recorded_at TEXT NOT NULL,
+          CHECK (
+            corrects_session_id IS NOT NULL
+            OR (laps_completed >= 0 AND engine_hours_added >= 0)
+          )
+        )
+      `);
+      db.exec(`
+        INSERT INTO sessions_v7 (
+          id, vehicle_id, event_id, name, laps_completed, engine_hours_added, laps_total_after, engine_hours_total_after,
+          totals_before_were_unknown, meter_note, notes, client_request_id, corrects_session_id,
+          replacement_laps, replacement_engine_hours, recorded_by_user_id, recorded_at
+        )
+        SELECT
+          id, vehicle_id, event_id, name, laps_completed, engine_hours_added, laps_total_after, engine_hours_total_after,
+          totals_before_were_unknown, meter_note, notes, client_request_id, corrects_session_id,
+          replacement_laps, replacement_engine_hours, recorded_by_user_id, recorded_at
+        FROM sessions
+      `);
+      db.exec('DROP TABLE sessions');
+      db.exec('ALTER TABLE sessions_v7 RENAME TO sessions');
+      db.exec(`
+        CREATE TRIGGER sessions_no_delete
+        BEFORE DELETE ON sessions
+        BEGIN
+          SELECT RAISE(ABORT, 'usage history cannot be deleted');
+        END
+      `);
+      db.exec(`
+        CREATE TRIGGER sessions_append_only
+        BEFORE UPDATE ON sessions
+        BEGIN
+          SELECT RAISE(ABORT, 'usage history cannot be changed');
+        END
+      `);
+    }
+  }
+  ensureRuleKindTriggers(db);
+  rebuildColumnOrder(db);
+  dropTriggers(db);
+  db.exec(triggersSql);
+}
+
+function rebuildColumnOrder(db: Store): void {
+  dropTriggers(db);
+  db.exec(`
+    CREATE TABLE parts_order (
+      id TEXT PRIMARY KEY,
+      catalog_number TEXT UNIQUE,
+      description TEXT NOT NULL,
+      unit_of_measure TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT '',
+      reorder_threshold REAL,
+      minimum_quantity REAL,
+      desired_quantity REAL,
+      supplier_name TEXT NOT NULL DEFAULT '',
+      purchasing_notes TEXT NOT NULL DEFAULT '',
+      kit_kind TEXT NOT NULL DEFAULT 'none' CHECK (kit_kind IN ('none', 'sealed_stud_set')),
+      sealed_set_size INTEGER,
+      category_id TEXT REFERENCES component_categories(id),
+      tracking_class TEXT CHECK (
+        tracking_class IS NULL OR tracking_class IN ('counted', 'bulk', 'serialized')
+      ),
+      catalog_status TEXT NOT NULL DEFAULT 'draft' CHECK (catalog_status IN ('draft', 'approved', 'retired')),
+      approval_source TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      CHECK (
+        kit_kind = 'sealed_stud_set'
+        OR (catalog_number IS NOT NULL AND length(trim(catalog_number)) > 0)
+      ),
+      CHECK (
+        (kit_kind = 'none' AND sealed_set_size IS NULL)
+        OR (kit_kind = 'sealed_stud_set' AND sealed_set_size = 5)
+      )
+    )
+  `);
+  db.exec(`
+    INSERT INTO parts_order (
+      id, catalog_number, description, unit_of_measure, category, reorder_threshold, minimum_quantity,
+      desired_quantity, supplier_name, purchasing_notes, kit_kind, sealed_set_size, category_id, tracking_class,
+      catalog_status, approval_source, created_at, updated_at
+    )
+    SELECT
+      id, catalog_number, description, unit_of_measure, category, reorder_threshold, minimum_quantity,
+      desired_quantity, supplier_name, purchasing_notes, kit_kind, sealed_set_size, category_id, tracking_class,
+      catalog_status, approval_source, created_at, updated_at
+    FROM parts
+  `);
+  db.exec('DROP TABLE parts');
+  db.exec('ALTER TABLE parts_order RENAME TO parts');
+
+  db.exec(`
+    CREATE TABLE inspections_order (
+      id TEXT PRIMARY KEY,
+      vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
+      event_id TEXT REFERENCES events(id),
+      session_id TEXT REFERENCES sessions(id),
+      rule_id TEXT REFERENCES maintenance_rules(id),
+      component_id TEXT REFERENCES components(id),
+      kit_id TEXT REFERENCES kits(id),
+      inspection_kind TEXT NOT NULL CHECK (inspection_kind IN ('pre_event', 'pre_session', 'component', 'other')),
+      result TEXT NOT NULL CHECK (result IN ('pass', 'fail', 'incomplete', 'unknown')),
+      measurements_json TEXT NOT NULL DEFAULT '{}',
+      notes TEXT NOT NULL DEFAULT '',
+      performed_by_user_id TEXT NOT NULL REFERENCES users(id),
+      performed_at TEXT NOT NULL,
+      maintenance_transaction_id TEXT REFERENCES maintenance_transactions(id),
+      created_at TEXT NOT NULL
+    )
+  `);
+  db.exec(`
+    INSERT INTO inspections_order (
+      id, vehicle_id, event_id, session_id, rule_id, component_id, kit_id, inspection_kind, result,
+      measurements_json, notes, performed_by_user_id, performed_at, maintenance_transaction_id, created_at
+    )
+    SELECT
+      id, vehicle_id, event_id, session_id, rule_id, component_id, kit_id, inspection_kind, result,
+      measurements_json, notes, performed_by_user_id, performed_at, maintenance_transaction_id, created_at
+    FROM inspections
+  `);
+  db.exec('DROP TABLE inspections');
+  db.exec('ALTER TABLE inspections_order RENAME TO inspections');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_inspections_rule ON inspections(rule_id, vehicle_id)');
+
+  const templateItems = db.one<{ name: string }>(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'checklist_template_items'",
+  );
+  if (templateItems) {
+    db.exec(`
+      CREATE TABLE checklist_template_items_order (
+        id TEXT PRIMARY KEY,
+        template_id TEXT NOT NULL REFERENCES checklist_templates(id),
+        sort_order INTEGER NOT NULL,
+        prompt TEXT NOT NULL,
+        safety_critical INTEGER NOT NULL CHECK (safety_critical IN (0, 1)),
+        category_id TEXT REFERENCES component_categories(id),
+        component_id TEXT REFERENCES components(id),
+        created_at TEXT NOT NULL
+      )
+    `);
+    db.exec(`
+      INSERT INTO checklist_template_items_order (
+        id, template_id, sort_order, prompt, safety_critical, category_id, component_id, created_at
+      )
+      SELECT id, template_id, sort_order, prompt, safety_critical, category_id, component_id, created_at
+      FROM checklist_template_items
+    `);
+    db.exec('DROP TABLE checklist_template_items');
+    db.exec('ALTER TABLE checklist_template_items_order RENAME TO checklist_template_items');
+  }
+}
+
+function rebuildAlignedTables(db: Store): void {
+  db.exec('DROP TRIGGER IF EXISTS parts_tracking_matches_category');
+  db.exec('DROP TRIGGER IF EXISTS components_match_kit');
+  db.exec('DROP TRIGGER IF EXISTS components_require_kit_for_sealed_parts');
+  db.exec('DROP TRIGGER IF EXISTS stock_no_silent_negative');
+  db.exec(`
+    CREATE TABLE parts_v7 (
+      id TEXT PRIMARY KEY,
+      catalog_number TEXT UNIQUE,
+      description TEXT NOT NULL,
+      unit_of_measure TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT '',
+      reorder_threshold REAL,
+      minimum_quantity REAL,
+      desired_quantity REAL,
+      supplier_name TEXT NOT NULL DEFAULT '',
+      purchasing_notes TEXT NOT NULL DEFAULT '',
+      kit_kind TEXT NOT NULL DEFAULT 'none' CHECK (kit_kind IN ('none', 'sealed_stud_set')),
+      sealed_set_size INTEGER,
+      category_id TEXT REFERENCES component_categories(id),
+      tracking_class TEXT CHECK (
+        tracking_class IS NULL OR tracking_class IN ('counted', 'bulk', 'serialized')
+      ),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      CHECK (
+        kit_kind = 'sealed_stud_set'
+        OR (catalog_number IS NOT NULL AND length(trim(catalog_number)) > 0)
+      ),
+      CHECK (
+        (kit_kind = 'none' AND sealed_set_size IS NULL)
+        OR (kit_kind = 'sealed_stud_set' AND sealed_set_size = 5)
+      )
+    )
+  `);
+  db.exec(`
+    INSERT INTO parts_v7 (
+      id, catalog_number, description, unit_of_measure, category, reorder_threshold, minimum_quantity,
+      desired_quantity, supplier_name, purchasing_notes, kit_kind, sealed_set_size, category_id, tracking_class,
+      created_at, updated_at
+    )
+    SELECT
+      id, catalog_number, description, unit_of_measure, category, reorder_threshold, minimum_quantity,
+      desired_quantity, supplier_name, purchasing_notes, kit_kind, sealed_set_size, category_id, tracking_class,
+      created_at, updated_at
+    FROM parts
+  `);
+  db.exec('DROP TABLE parts');
+  db.exec('ALTER TABLE parts_v7 RENAME TO parts');
+  db.exec(`
+    CREATE TRIGGER parts_tracking_matches_category
+    BEFORE UPDATE OF category_id, tracking_class ON parts
+    FOR EACH ROW
+    WHEN NEW.category_id IS NOT NULL
+    BEGIN
+      SELECT RAISE(ABORT, 'sealed stud sets keep the existing kit rules')
+      WHERE OLD.kit_kind = 'sealed_stud_set';
+      SELECT RAISE(ABORT, 'part tracking class does not match its category')
+      WHERE NEW.tracking_class IS NULL
+        OR NEW.tracking_class NOT IN ('counted', 'bulk', 'serialized')
+        OR (
+          (SELECT tracking_class FROM component_categories WHERE id = NEW.category_id) IS NOT NULL
+          AND NEW.tracking_class != (SELECT tracking_class FROM component_categories WHERE id = NEW.category_id)
+        );
+    END
+  `);
+  db.exec(PARTS_TRIGGERS_SQL);
+
+  db.exec('DROP TRIGGER IF EXISTS stock_movements_no_delete');
+  db.exec('DROP TRIGGER IF EXISTS stock_movements_append_only');
+  db.exec('DROP TRIGGER IF EXISTS stock_no_silent_negative');
+  db.exec('DROP TRIGGER IF EXISTS consume_requires_committed');
+  db.exec(`
+    CREATE TABLE stock_movements_v7 (
+      id TEXT PRIMARY KEY,
+      part_id TEXT NOT NULL REFERENCES parts(id),
+      kit_id TEXT REFERENCES kits(id),
+      movement_type TEXT NOT NULL CHECK (
+        movement_type IN ('receive', 'reserve', 'release_reservation', 'consume', 'adjust', 'open_kit')
+      ),
+      quantity_delta REAL NOT NULL,
+      authorized_negative_exception INTEGER NOT NULL DEFAULT 0 CHECK (authorized_negative_exception IN (0, 1)),
+      exception_reason TEXT,
+      maintenance_transaction_id TEXT REFERENCES maintenance_transactions(id),
+      notes TEXT NOT NULL DEFAULT '',
+      catalog_number_snapshot TEXT,
+      actor_user_id TEXT NOT NULL REFERENCES users(id),
+      created_at TEXT NOT NULL,
+      CHECK (movement_type != 'consume' OR maintenance_transaction_id IS NOT NULL),
+      CHECK (authorized_negative_exception = 0 OR length(trim(COALESCE(exception_reason, ''))) > 0)
+    )
+  `);
+  db.exec(`
+    INSERT INTO stock_movements_v7 (
+      id, part_id, kit_id, movement_type, quantity_delta, authorized_negative_exception, exception_reason,
+      maintenance_transaction_id, notes, catalog_number_snapshot, actor_user_id, created_at
+    )
+    SELECT
+      id, part_id, kit_id, movement_type, quantity_delta, authorized_negative_exception, exception_reason,
+      maintenance_transaction_id, notes, catalog_number_snapshot, actor_user_id, created_at
+    FROM stock_movements
+  `);
+  db.exec('DROP TABLE stock_movements');
+  db.exec('ALTER TABLE stock_movements_v7 RENAME TO stock_movements');
+  db.exec(`
+    CREATE TRIGGER stock_movements_no_delete
+    BEFORE DELETE ON stock_movements
+    BEGIN
+      SELECT RAISE(ABORT, 'stock movements cannot be deleted');
+    END
+  `);
+  db.exec(`
+    CREATE TRIGGER stock_movements_append_only
+    BEFORE UPDATE ON stock_movements
+    BEGIN
+      SELECT RAISE(ABORT, 'stock movements are append-only');
+    END
+  `);
+  db.exec(`
+    CREATE TRIGGER consume_requires_committed
+    BEFORE INSERT ON stock_movements
+    FOR EACH ROW
+    WHEN NEW.movement_type = 'consume'
+    BEGIN
+      SELECT RAISE(ABORT, 'stock consume requires a committed maintenance transaction')
+      WHERE NEW.maintenance_transaction_id IS NULL
+        OR (SELECT status FROM maintenance_transactions WHERE id = NEW.maintenance_transaction_id) IS NOT 'committed';
+    END
+  `);
+  db.exec(`
+    CREATE TRIGGER stock_no_silent_negative
+    BEFORE INSERT ON stock_movements
+    FOR EACH ROW
+    BEGIN
+      SELECT RAISE(ABORT, 'stock would go negative')
+      WHERE COALESCE((SELECT SUM(quantity_delta) FROM stock_movements WHERE part_id = NEW.part_id), 0) + NEW.quantity_delta < 0;
+    END
+  `);
+  db.exec('CREATE INDEX idx_stock_part ON stock_movements(part_id)');
+
+  const templateItems = db.one<{ name: string }>(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'checklist_template_items'",
+  );
+  if (templateItems) {
+    db.exec('DROP TRIGGER IF EXISTS checklist_template_items_no_delete');
+    db.exec(`
+      CREATE TABLE checklist_template_items_v7 (
+        id TEXT PRIMARY KEY,
+        template_id TEXT NOT NULL REFERENCES checklist_templates(id),
+        sort_order INTEGER NOT NULL,
+        prompt TEXT NOT NULL,
+        safety_critical INTEGER NOT NULL CHECK (safety_critical IN (0, 1)),
+        category_id TEXT REFERENCES component_categories(id),
+        component_id TEXT REFERENCES components(id),
+        created_at TEXT NOT NULL
+      )
+    `);
+    db.exec(`
+      INSERT INTO checklist_template_items_v7 (
+        id, template_id, sort_order, prompt, safety_critical, category_id, component_id, created_at
+      )
+      SELECT id, template_id, sort_order, prompt, safety_critical, category_id, component_id, created_at
+      FROM checklist_template_items
+    `);
+    db.exec('DROP TABLE checklist_template_items');
+    db.exec('ALTER TABLE checklist_template_items_v7 RENAME TO checklist_template_items');
+    db.exec(`
+      CREATE TRIGGER checklist_template_items_no_delete
+      BEFORE DELETE ON checklist_template_items
+      BEGIN SELECT RAISE(ABORT, 'checklist template items cannot be deleted'); END
+    `);
+  }
+}
+
+function abandonDuplicateActiveRuns(db: Store): void {
+  const groups = db.many<{ template_id: string; vehicle_id: string }>(
+    `SELECT template_id, vehicle_id FROM checklist_runs WHERE status = 'in_progress'
+     GROUP BY template_id, vehicle_id HAVING COUNT(*) > 1`,
+  );
+  for (const group of groups) {
+    const runs = db.many<{ id: string; created_by_user_id: string; vehicle_id: string }>(
+      `SELECT id, created_by_user_id, vehicle_id FROM checklist_runs
+       WHERE status = 'in_progress' AND template_id = ? AND vehicle_id = ?
+       ORDER BY created_at DESC, id DESC`,
+      [group.template_id, group.vehicle_id],
+    );
+    for (const run of runs.slice(1)) {
+      const abandonedAt = nowIso();
+      const closeKey = `migration:${run.id}`;
+      db.run(
+        `UPDATE checklist_runs
+         SET status = 'abandoned', abandoned_at = ?, abandoned_by_user_id = NULL, close_idempotency_key = ?
+         WHERE id = ?`,
+        [abandonedAt, closeKey, run.id],
+      );
+      const closeEventId = newId();
+      db.run(
+        `INSERT INTO checklist_run_events (id, run_id, event_type, actor_user_id, system_generated, created_at, notes)
+         VALUES (?, ?, 'abandoned', NULL, 1, ?, 'migration: duplicate active run')`,
+        [closeEventId, run.id, abandonedAt],
+      );
+      db.run(
+        `INSERT INTO audit_records (id, actor_user_id, action, entity_type, entity_id, before_json, after_json, created_at)
+         VALUES (?, NULL, 'checklist_run_abandoned', 'checklist_run', ?, ?, ?, ?)`,
+        [
+          newId(),
+          run.id,
+          JSON.stringify({ status: 'in_progress' }),
+          JSON.stringify({
+            status: 'abandoned',
+            reason: 'migration: duplicate active run',
+            systemGenerated: true,
+          }),
+          abandonedAt,
+        ],
+      );
+      openChecklistCloseDefects(db, {
+        actorUserId: null,
+        runId: run.id,
+        vehicleId: run.vehicle_id,
+        closeKey,
+        closeEventId,
+        includeIncomplete: true,
+      });
+    }
+  }
+}
+
+function rebuildDefectsForClose(db: Store): void {
+  db.exec('DROP TRIGGER IF EXISTS defects_no_delete');
+  db.exec(`
+    CREATE TABLE defects_v7 (
+      id TEXT PRIMARY KEY,
+      vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
+      component_id TEXT REFERENCES components(id),
+      category_id TEXT REFERENCES component_categories(id),
+      location_note TEXT NOT NULL,
+      severity TEXT NOT NULL CHECK (severity IN ('needs_review', 'critical', 'safety_critical')),
+      notes TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('open', 'resolved')) DEFAULT 'open',
+      reported_by_user_id TEXT REFERENCES users(id),
+      system_generated INTEGER NOT NULL DEFAULT 0 CHECK (system_generated IN (0, 1)),
+      reported_at TEXT NOT NULL,
+      resolved_at TEXT,
+      resolution_notes TEXT NOT NULL DEFAULT '',
+      checklist_run_id TEXT,
+      checklist_run_item_id TEXT,
+      checklist_run_event_id TEXT REFERENCES checklist_run_events(id),
+      idempotency_key TEXT,
+      CHECK (reported_by_user_id IS NOT NULL OR system_generated = 1),
+      CHECK (system_generated = 0 OR reported_by_user_id IS NULL)
+    )
+  `);
+  db.exec(`
+    INSERT INTO defects_v7 (
+      id, vehicle_id, component_id, category_id, location_note, severity, notes, status,
+      reported_by_user_id, system_generated, reported_at, resolved_at, resolution_notes,
+      checklist_run_id, checklist_run_item_id, checklist_run_event_id, idempotency_key
+    )
+    SELECT
+      id, vehicle_id, component_id, category_id, location_note, severity, notes, status,
+      reported_by_user_id, 0, reported_at, resolved_at, resolution_notes,
+      NULL, NULL, NULL, NULL
+    FROM defects
+  `);
+  db.exec('DROP TABLE defects');
+  db.exec('ALTER TABLE defects_v7 RENAME TO defects');
+  db.exec(`
+    CREATE TRIGGER defects_no_delete
+    BEFORE DELETE ON defects
+    BEGIN
+      SELECT RAISE(ABORT, 'defect history cannot be deleted');
+    END
+  `);
+}
+
+function rebuildSpecValues(db: Store): void {
+  const existing = db.one<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'spec_values'");
+  if (!existing) return;
+  if (existing.sql.includes('length(trim(source))') && existing.sql.includes('length(trim(approved_by))') && existing.sql.includes('length(trim(approved_on))') && existing.sql.includes('source_type IN')) {
+    return;
+  }
+  db.exec('DROP TRIGGER IF EXISTS spec_values_no_delete');
+  db.exec('DROP TRIGGER IF EXISTS spec_values_no_update');
+  db.exec(`
+    CREATE TABLE spec_values_v7 (
+      id TEXT PRIMARY KEY,
+      value_key TEXT NOT NULL,
+      revision TEXT NOT NULL,
+      value_text TEXT NOT NULL,
+      unit TEXT NOT NULL,
+      source_type TEXT NOT NULL CHECK (source_type IN (
+        'team policy',
+        'team policy (community research)',
+        'community research',
+        'owner manual',
+        'sanctioning body rule',
+        'failure investigation'
+      )),
+      source TEXT NOT NULL CHECK (length(trim(source)) > 0),
+      approved_by TEXT NOT NULL CHECK (length(trim(approved_by)) > 0),
+      approved_on TEXT NOT NULL CHECK (length(trim(approved_on)) > 0),
+      decision_label TEXT NOT NULL DEFAULT '',
+      supersedes_id TEXT REFERENCES spec_values(id),
+      created_by_user_id TEXT NOT NULL REFERENCES users(id),
+      created_at TEXT NOT NULL,
+      UNIQUE (value_key, revision)
+    )
+  `);
+  const columns = db.many<{ name: string }>('PRAGMA table_info(spec_values)');
+  const hasDecision = columns.some((column) => column.name === 'decision_label');
+  db.exec(`
+    INSERT INTO spec_values_v7 (
+      id, value_key, revision, value_text, unit, source_type, source, approved_by, approved_on,
+      decision_label, supersedes_id, created_by_user_id, created_at
+    )
+    SELECT
+      id, value_key, revision, value_text, unit, source_type, source, approved_by, approved_on,
+      ${hasDecision ? 'decision_label' : "''"}, supersedes_id, created_by_user_id, created_at
+    FROM spec_values
+  `);
+  db.exec('DROP TABLE spec_values');
+  db.exec('ALTER TABLE spec_values_v7 RENAME TO spec_values');
+  db.exec(`
+    CREATE TRIGGER spec_values_no_delete
+    BEFORE DELETE ON spec_values
+    BEGIN
+      SELECT RAISE(ABORT, 'spec value history cannot be deleted');
+    END
+  `);
+  db.exec(`
+    CREATE TRIGGER spec_values_no_update
+    BEFORE UPDATE ON spec_values
+    BEGIN
+      SELECT RAISE(ABORT, 'spec value revisions are immutable');
+    END
+  `);
+}
+
+function ensureRuleKindTriggers(db: Store): void {
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS rule_kind_allowed
+    BEFORE INSERT ON maintenance_rules
+    FOR EACH ROW
+    WHEN NEW.rule_kind NOT IN ('vehicle', 'sealed_stud_set')
+    BEGIN
+      SELECT RAISE(ABORT, 'rule_kind must be vehicle or sealed_stud_set');
+    END
+  `);
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS rule_kind_allowed_update
+    BEFORE UPDATE OF rule_kind ON maintenance_rules
+    FOR EACH ROW
+    WHEN NEW.rule_kind NOT IN ('vehicle', 'sealed_stud_set')
+    BEGIN
+      SELECT RAISE(ABORT, 'rule_kind must be vehicle or sealed_stud_set');
+    END
+  `);
+}
+
 function finishMigration(db: Store): void {
   db.run(`UPDATE schema_meta SET value = ? WHERE key = 'schema_version'`, [SCHEMA_VERSION]);
   db.exec(`PRAGMA user_version = ${Number(SCHEMA_VERSION)}`);
@@ -574,12 +1364,47 @@ END;
 
 function upgradeFrom3(db: Store): void {
   const ruleColumns = db.many<{ name: string }>("PRAGMA table_info(maintenance_rules)");
+  if (!ruleColumns.some((column) => column.name === 'source_type')) {
+    db.exec(`ALTER TABLE maintenance_rules ADD COLUMN source_type TEXT NOT NULL DEFAULT 'unspecified'`);
+  }
+  if (!ruleColumns.some((column) => column.name === 'policy_text')) {
+    db.exec(`ALTER TABLE maintenance_rules ADD COLUMN policy_text TEXT NOT NULL DEFAULT ''`);
+  }
   if (!ruleColumns.some((column) => column.name === 'life_requirement')) {
     db.exec(`ALTER TABLE maintenance_rules ADD COLUMN life_requirement TEXT NOT NULL DEFAULT 'not stated'`);
   }
-  const specColumns = db.many<{ name: string }>("PRAGMA table_info(spec_values)");
-  if (!specColumns.some((column) => column.name === 'decision_label')) {
-    db.exec(`ALTER TABLE spec_values ADD COLUMN decision_label TEXT NOT NULL DEFAULT ''`);
+  const specTable = db.one<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'spec_values'");
+  if (!specTable) {
+    db.exec(`
+      CREATE TABLE spec_values (
+        id TEXT PRIMARY KEY,
+        value_key TEXT NOT NULL,
+        revision TEXT NOT NULL,
+        value_text TEXT NOT NULL,
+        unit TEXT NOT NULL,
+        source_type TEXT NOT NULL CHECK (source_type IN (
+          'team policy',
+          'team policy (community research)',
+          'community research',
+          'owner manual',
+          'sanctioning body rule',
+          'failure investigation'
+        )),
+        source TEXT NOT NULL CHECK (length(trim(source)) > 0),
+        approved_by TEXT NOT NULL CHECK (length(trim(approved_by)) > 0),
+        approved_on TEXT NOT NULL CHECK (length(trim(approved_on)) > 0),
+        decision_label TEXT NOT NULL DEFAULT '',
+        supersedes_id TEXT REFERENCES spec_values(id),
+        created_by_user_id TEXT NOT NULL REFERENCES users(id),
+        created_at TEXT NOT NULL,
+        UNIQUE (value_key, revision)
+      )
+    `);
+  } else {
+    const specColumns = db.many<{ name: string }>('PRAGMA table_info(spec_values)');
+    if (!specColumns.some((column) => column.name === 'decision_label')) {
+      db.exec(`ALTER TABLE spec_values ADD COLUMN decision_label TEXT NOT NULL DEFAULT ''`);
+    }
   }
   db.exec(`
     CREATE TABLE IF NOT EXISTS inspection_resolutions (
@@ -833,7 +1658,6 @@ function upgradeInventory(db: Store, options: MigrateOptions = {}): void {
   db.exec('ALTER TABLE removals_v6 RENAME TO removals');
   convertPerStudInstallations(db);
   dropTriggers(db);
-  db.exec(triggersSql);
 }
 
 type PerStudInstallation = {
