@@ -264,6 +264,136 @@ test('a crew rule create with a bad body is an audited 403', async () => {
   });
 });
 
+const ROUTE_ACCESS: { method: string; pathname: string; access: 'admin' | 'crew' }[] = [
+  { method: 'POST', pathname: '/api/session', access: 'crew' },
+  { method: 'DELETE', pathname: '/api/session', access: 'crew' },
+  { method: 'POST', pathname: '/api/me/password', access: 'crew' },
+  { method: 'POST', pathname: '/api/vehicles', access: 'admin' },
+  { method: 'POST', pathname: '/api/users', access: 'admin' },
+  { method: 'POST', pathname: '/api/component-categories', access: 'admin' },
+  { method: 'POST', pathname: '/api/parts/:id/tracking', access: 'admin' },
+  { method: 'POST', pathname: '/api/parts', access: 'admin' },
+  { method: 'POST', pathname: '/api/parts/:id/approve', access: 'admin' },
+  { method: 'POST', pathname: '/api/kits', access: 'admin' },
+  { method: 'POST', pathname: '/api/kits/:id/open', access: 'crew' },
+  { method: 'POST', pathname: '/api/stock-movements', access: 'admin' },
+  { method: 'PATCH', pathname: '/api/parts/:id', access: 'admin' },
+  { method: 'POST', pathname: '/api/components', access: 'admin' },
+  { method: 'POST', pathname: '/api/maintenance-rules', access: 'admin' },
+  { method: 'PATCH', pathname: '/api/maintenance-rules/:id', access: 'admin' },
+  { method: 'POST', pathname: '/api/spec-values/:key/revisions', access: 'admin' },
+  { method: 'POST', pathname: '/api/inspections', access: 'crew' },
+  { method: 'POST', pathname: '/api/inspections/:id/resolve', access: 'admin' },
+  { method: 'POST', pathname: '/api/sessions', access: 'crew' },
+  { method: 'POST', pathname: '/api/sessions/:id/corrections', access: 'admin' },
+  { method: 'POST', pathname: '/api/events', access: 'admin' },
+  { method: 'POST', pathname: '/api/defects', access: 'crew' },
+  { method: 'POST', pathname: '/api/defects/:id/resolve', access: 'admin' },
+  { method: 'POST', pathname: '/api/checklist-templates', access: 'admin' },
+  { method: 'POST', pathname: '/api/checklist-templates/:id/items', access: 'admin' },
+  { method: 'POST', pathname: '/api/events/:id/checklist-runs', access: 'crew' },
+  { method: 'POST', pathname: '/api/checklist-runs/:id/complete', access: 'crew' },
+  { method: 'POST', pathname: '/api/checklist-runs/:id/abandon', access: 'admin' },
+  { method: 'POST', pathname: '/api/checklist-runs/:id/items/:itemId', access: 'crew' },
+  { method: 'POST', pathname: '/api/maintenance-transactions', access: 'crew' },
+  { method: 'POST', pathname: '/api/maintenance-transactions/:id/commit', access: 'crew' },
+  { method: 'POST', pathname: '/api/maintenance-transactions/:id/abort', access: 'crew' },
+  { method: 'GET', pathname: '/api/admin/export', access: 'admin' },
+  { method: 'POST', pathname: '/api/admin/restore', access: 'admin' },
+];
+
+test('classified routes match buildRoutes and each admin route audits its own entity', async () => {
+  const required = buildRoutes().filter((candidate) => candidate.method !== 'GET' || candidate.pathname.startsWith('/api/admin/'));
+  assert.equal(ROUTE_ACCESS.length, required.length);
+  for (const candidate of required) {
+    const row = ROUTE_ACCESS.find((entry) => entry.method === candidate.method && entry.pathname === candidate.pathname);
+    assert.ok(row, `${candidate.method} ${candidate.pathname} is not in the access table`);
+    if (row.access === 'admin') assert.ok(candidate.admin, `${candidate.pathname} is not marked admin`);
+    else assert.equal(candidate.admin, undefined, `${candidate.pathname} is marked admin`);
+  }
+  await withServer(async ({ base }) => {
+    const adminToken = await login(base, 'admin');
+    const crewToken = await login(base, 'crew');
+    const adminRows = required.filter((candidate) => candidate.admin);
+    for (const candidate of adminRows) {
+      const pathname = candidate.pathname.replace(/:([A-Za-z]+)/g, 'missing');
+      const response = await fetch(`${base}${pathname}`, {
+        method: candidate.method,
+        headers: { authorization: `Bearer ${crewToken}`, ...(candidate.method === 'GET' ? {} : { 'content-type': 'application/json' }) },
+        body: candidate.method === 'GET' ? undefined : '{}',
+      });
+      assert.equal(response.status, 403, `${candidate.method} ${candidate.pathname}`);
+      await response.json();
+    }
+    const audit = await api(base, adminToken, 'GET', '/api/audit-records');
+    for (const candidate of adminRows) {
+      const action = candidate.admin?.action;
+      const entityId = candidate.admin?.entity === 'id' ? 'missing' : candidate.admin?.entity;
+      assert.ok(action);
+      assert.equal(
+        audit.body.auditRecords.some((record: { action: string; entityId: string }) => record.action === action && record.entityId === entityId),
+        true,
+        `${action} ${entityId}`,
+      );
+    }
+  });
+});
+
+test('a crew empty body on the newly guarded admin routes is an audited 403', async () => {
+  const cases = [
+    { method: 'POST', pathname: '/api/spec-values/lug-nut/revisions', action: 'spec_revision_rejected', entityId: 'lug-nut' },
+    { method: 'POST', pathname: '/api/checklist-templates', action: 'checklist_template_rejected', entityId: 'templates' },
+    { method: 'POST', pathname: '/api/checklist-templates/missing/items', action: 'checklist_item_rejected', entityId: 'missing' },
+    { method: 'POST', pathname: '/api/defects/missing/resolve', action: 'defect_resolve_rejected', entityId: 'missing' },
+    { method: 'POST', pathname: '/api/sessions/missing/corrections', action: 'session_correction_rejected', entityId: 'missing' },
+  ];
+  await withServer(async ({ base }) => {
+    const adminToken = await login(base, 'admin');
+    const crewToken = await login(base, 'crew');
+    for (const item of cases) {
+      const denied = await api(base, crewToken, item.method, item.pathname, {});
+      assert.equal(denied.status, 403, item.pathname);
+      assert.equal(denied.body.error, 'forbidden', item.pathname);
+    }
+    const audit = await api(base, adminToken, 'GET', '/api/audit-records');
+    for (const item of cases) {
+      assert.equal(
+        audit.body.auditRecords.some((record: { action: string; entityId: string }) => record.action === item.action && record.entityId === item.entityId),
+        true,
+        `${item.action} ${item.entityId}`,
+      );
+    }
+  });
+});
+
+test('crew cannot list users', async () => {
+  await withServer(async ({ base }) => {
+    const crewToken = await login(base, 'crew');
+    const denied = await api(base, crewToken, 'GET', '/api/users');
+    assert.equal(denied.status, 403);
+    assert.equal(denied.body.error, 'forbidden');
+  });
+});
+
+test('a crew users request with malformed JSON is an audited 403', async () => {
+  await withServer(async ({ base }) => {
+    const adminToken = await login(base, 'admin');
+    const crewToken = await login(base, 'crew');
+    const response = await fetch(`${base}/api/users`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${crewToken}` },
+      body: '{',
+    });
+    const body = await response.json() as { error: string };
+    assert.equal(response.status, 403);
+    assert.equal(body.error, 'forbidden');
+    const audit = await api(base, adminToken, 'GET', '/api/audit-records');
+    const row = audit.body.auditRecords.find((record: { action: string; entityId: string }) => record.action === 'user_create_rejected' && record.entityId === 'users');
+    assert.ok(row);
+    assert.equal(JSON.parse(row.afterJson).status, 403);
+  });
+});
+
 test('every admin route refuses crew and writes an audit', async () => {
   const adminRoutes = buildRoutes().filter((candidate) => candidate.admin);
   assert.ok(adminRoutes.length > 0);
@@ -274,8 +404,8 @@ test('every admin route refuses crew and writes an audit', async () => {
       const pathname = candidate.pathname.replace(/:([A-Za-z]+)/g, 'missing');
       const response = await fetch(`${base}${pathname}`, {
         method: candidate.method,
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${crewToken}` },
-        body: '{}',
+        headers: { authorization: `Bearer ${crewToken}`, ...(candidate.method === 'GET' ? {} : { 'content-type': 'application/json' }) },
+        body: candidate.method === 'GET' ? undefined : '{}',
       });
       const body = await response.json() as { error?: string };
       assert.equal(response.status, 403, `${candidate.method} ${candidate.pathname}`);

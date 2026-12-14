@@ -82,6 +82,44 @@ function view(db: ReturnType<typeof tempDb>, partId: string) {
   return part;
 }
 
+test('a consumed sealed kit cannot be consumed again', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
+  const part = createPart(db, admin, {
+    catalogNumber: 'FIXTURE-BAG-AGAIN',
+    description: 'fixture sealed sets',
+    unitOfMeasure: 'sealed set of 5',
+    category: 'wheel-stud',
+    reorderThreshold: null,
+    minimumQuantity: null,
+    desiredQuantity: null,
+    supplierName: '',
+    purchasingNotes: '',
+    kitKind: 'sealed_stud_set',
+  });
+  approveCatalogItem(db, admin, part.id, 'Test fixture approval. Not a real source.');
+  const bag = createKit(db, admin, { partId: part.id, humanLabel: 'BAG-AGAIN', location: '', notes: '' });
+  consumeSealedKit(db, admin, {
+    idempotencyKey: 'consume-once',
+    kitId: bag.id,
+    vehicleId,
+    reasonCode: 'fixture',
+    reasonText: 'First consume',
+  });
+  const consumes = (db.one(`SELECT COUNT(*) AS c FROM stock_movements WHERE kit_id = ? AND movement_type = 'consume'`, [bag.id]) as { c: number }).c;
+  assert.equal(codeOf(() => consumeSealedKit(db, admin, {
+    idempotencyKey: 'consume-twice',
+    kitId: bag.id,
+    vehicleId,
+    reasonCode: 'fixture',
+    reasonText: 'Second consume',
+  })), 'conflict');
+  assert.equal((db.one(`SELECT COUNT(*) AS c FROM stock_movements WHERE kit_id = ? AND movement_type = 'consume'`, [bag.id]) as { c: number }).c, consumes);
+  assert.equal((db.one('SELECT status FROM kits WHERE id = ?', [bag.id]) as { status: string }).status, 'consumed');
+  db.close();
+});
+
 test('wheel-stud reorder warns at 4 or fewer sealed bags and ignores loose studs', () => {
   const db = tempDb();
   const admin = actor(db, 'admin');
