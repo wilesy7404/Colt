@@ -1488,6 +1488,37 @@ export function createVehicle(
   return mapVehicle(getVehicle(db, id));
 }
 
+export function correctVehicleYear(db: Store, actor: User, vehicleId: string, year: unknown) {
+  assertAdmin(actor, 'Only an administrator can correct a vehicle year.');
+  const nextYear = requiredVehicleYear(year);
+  return withTransaction(db, () => {
+    const vehicle = getVehicle(db, vehicleId);
+    if (vehicle.year === nextYear) {
+      throw new AppError(409, 'That vehicle already has this year.', 'conflict');
+    }
+    const updatedAt = nowIso();
+    db.run(`UPDATE vehicles SET year = ?, updated_at = ? WHERE id = ?`, [nextYear, updatedAt, vehicleId]);
+    audit(db, {
+      actorUserId: actor.id,
+      action: 'vehicle_year_corrected',
+      entityType: 'vehicle',
+      entityId: vehicleId,
+      before: { year: vehicle.year },
+      after: { year: nextYear },
+    });
+    return mapVehicle(getVehicle(db, vehicleId));
+  });
+}
+
+function requiredVehicleYear(year: unknown): number {
+  const min = 1900;
+  const max = new Date().getFullYear() + 1;
+  if (typeof year !== 'number' || !Number.isInteger(year) || year < min || year > max) {
+    throw new AppError(400, `year must be an integer from ${min} to ${max}.`, 'validation');
+  }
+  return year;
+}
+
 export function listInstallations(db: Store) {
   return many(db, 'SELECT * FROM installations ORDER BY created_at');
 }

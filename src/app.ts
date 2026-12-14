@@ -40,6 +40,7 @@ import {
   commitTransaction,
   createDraftTransaction,
   createEvent,
+  correctVehicleYear,
   createRule,
   createVehicle,
   getRule,
@@ -209,6 +210,26 @@ export function buildRoutes(): Route[] {
         }),
       });
     }, { action: 'vehicle_create_rejected', entityType: 'vehicle', entity: 'vehicles', message: 'Only an administrator can add vehicles.' }),
+    route('PATCH', '/api/vehicles/:id', ({ db, res, user, body, params }) => {
+      const actor = rejectUnlessAdmin(
+        db,
+        user,
+        'vehicle_year_correction_rejected',
+        'vehicle',
+        params.id,
+        'Only an administrator can correct a vehicle year.',
+      );
+      const obj = asObject(body);
+      for (const key of Object.keys(obj)) {
+        if (key !== 'year') throw new AppError(400, 'Only year can be corrected.', 'validation');
+      }
+      send(res, 200, { vehicle: correctVehicleYear(db, actor, params.id, obj.year) });
+    }, {
+      action: 'vehicle_year_correction_rejected',
+      entityType: 'vehicle',
+      entity: 'id',
+      message: 'Only an administrator can correct a vehicle year.',
+    }),
     route('GET', '/api/vehicles/:id/assessment', ({ db, res, user, params }) => {
       requireUser(user);
       send(res, 200, assessVehicle(db, params.id));
