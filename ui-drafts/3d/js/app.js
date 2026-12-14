@@ -21,12 +21,56 @@ function orbitPose(dist, azimuthDeg, elevationDeg, target) {
   };
 }
 
-function isoView(phone) {
-  return orbitPose(phone ? 9.7 : 9.1, 36, 30, [-0.05, phone ? 0.02 : 0.32, 0]);
+const CAR_RADIUS = 2.2;
+
+function fitDistance(fovDeg, aspect, radius, widthFraction, heightFraction) {
+  const v = (fovDeg * Math.PI) / 180;
+  const h = 2 * Math.atan(Math.tan(v / 2) * aspect);
+  return Math.max(radius / Math.sin(h / 2) / widthFraction, radius / Math.sin(v / 2) / heightFraction);
+}
+
+function shiftPose(pose, ndcX, ndcY, fovDeg, aspect) {
+  const look = new THREE.Vector3(...pose.target);
+  const cam = new THREE.Vector3(...pose.position);
+  const dist = cam.distanceTo(look);
+  const probe = new THREE.PerspectiveCamera(fovDeg, aspect, 0.1, 80);
+  probe.position.copy(cam);
+  probe.lookAt(look);
+  probe.updateMatrixWorld();
+  const right = new THREE.Vector3().setFromMatrixColumn(probe.matrixWorld, 0);
+  const up = new THREE.Vector3().setFromMatrixColumn(probe.matrixWorld, 1);
+  const fov = (fovDeg * Math.PI) / 180;
+  const height = 2 * Math.tan(fov / 2) * dist;
+  const width = height * aspect;
+  const shift = new THREE.Vector3()
+    .addScaledVector(right, -ndcX * width / 2)
+    .addScaledVector(up, -ndcY * height / 2);
+  look.add(shift);
+  cam.add(shift);
+  return { position: [cam.x, cam.y, cam.z], target: [look.x, look.y, look.z] };
+}
+
+function isoView(phone, open = false) {
+  const width = Math.max(1, stage.clientWidth);
+  const height = Math.max(1, stage.clientHeight);
+  const aspect = width / height;
+  const fov = phone ? 32 : 28;
+  const dist = fitDistance(
+    fov,
+    aspect,
+    2.55,
+    phone ? 0.8 : 0.52,
+    open && phone ? 0.3 : (phone ? 0.46 : 0.64),
+  );
+  const pose = orbitPose(dist, 36, 30, [0, 0.42, 0]);
+  if (!phone) return pose;
+  const top = 48;
+  const bot = open ? height * 0.45 - 12 : height - 148;
+  const ndcY = 1 - 2 * (((top + bot) / 2) / height);
+  return shiftPose(pose, open ? -0.06 : 0, ndcY, fov, aspect);
 }
 
 const VIEWS = {
-  iso: isoView(false),
   front: orbitPose(9.4, 4, 14, [0.05, 0.48, 0]),
   top: orbitPose(10, 32, 78, [0, 0, 0]),
 };
@@ -86,8 +130,12 @@ for (const item of [...tags, ...readouts]) {
   line.setAttribute('stroke-width', '1');
   line.setAttribute('vector-effect', 'non-scaling-stroke');
   line.setAttribute('opacity', '0');
-  leaders.append(line);
-  leaderLines.set(item, line);
+  const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+  dot.setAttribute('r', '2.5');
+  dot.setAttribute('fill', '#111111');
+  dot.setAttribute('opacity', '0');
+  leaders.append(line, dot);
+  leaderLines.set(item, { line, dot });
 }
 
 tabPre.addEventListener('click', () => setMode('pre'));
@@ -374,8 +422,7 @@ function startWebGL() {
   renderer.setClearColor(0xffffff, 1);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.08;
+  renderer.toneMapping = THREE.NoToneMapping;
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0xffffff);
@@ -385,7 +432,7 @@ function startWebGL() {
   controls.dampingFactor = 0.08;
   controls.enablePan = false;
   controls.minDistance = 4.2;
-  controls.maxDistance = 16;
+  controls.maxDistance = 40;
   controls.minPolarAngle = 0.04;
   controls.maxPolarAngle = Math.PI / 2 - 0.03;
   controls.touches.ONE = THREE.TOUCH.ROTATE;
@@ -394,12 +441,12 @@ function startWebGL() {
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
   pmrem.dispose();
-  scene.add(new THREE.HemisphereLight(0xffffff, 0xf2f2f2, 0.28));
-  const key = new THREE.DirectionalLight(0xffffff, 1.15);
-  key.position.set(5, 9, 4);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0xe4e4e2, 0.55));
+  const key = new THREE.DirectionalLight(0xfffaf5, 1.45);
+  key.position.set(4, 10, 6);
   scene.add(key);
-  const fill = new THREE.DirectionalLight(0xffffff, 0.22);
-  fill.position.set(-5, 3, -3);
+  const fill = new THREE.DirectionalLight(0xffffff, 0.35);
+  fill.position.set(-6, 4, -2);
   scene.add(fill);
 
   const floor = new THREE.Mesh(
@@ -458,8 +505,8 @@ function startWebGL() {
     const width = Math.max(1, stage.clientWidth);
     const height = Math.max(1, stage.clientHeight);
     camera.aspect = width / height;
-    camera.fov = width < 800 ? 34 : 28;
-    if (viewName === 'iso' && !openId && !glide) applyPose(viewPose(isoView(width < 800)));
+    camera.fov = width < 800 ? 32 : 28;
+    if (viewName === 'iso' && !openId && !glide) applyPose(viewPose(isoView(width < 800, false)));
     camera.updateProjectionMatrix();
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(width, height, false);
@@ -584,33 +631,16 @@ function stepGlide() {
 
 function frameOpen(base) {
   const phone = phoneLayout();
-  const fitted = isoView(phone);
-  const look = new THREE.Vector3(...fitted.target);
-  const cam = new THREE.Vector3(...fitted.position);
-  if (phone) cam.sub(look).multiplyScalar(1.22).add(look);
-  const probe = new THREE.PerspectiveCamera(phone ? 34 : 28, Math.max(0.2, stage.clientWidth / Math.max(1, stage.clientHeight)), 0.1, 80);
-  probe.position.copy(cam);
-  probe.up.set(0, 1, 0);
-  probe.lookAt(look);
-  probe.updateMatrixWorld();
-  const right = new THREE.Vector3().setFromMatrixColumn(probe.matrixWorld, 0);
-  const up = new THREE.Vector3().setFromMatrixColumn(probe.matrixWorld, 1);
-  const dist = cam.distanceTo(look);
-  const fov = probe.fov * Math.PI / 180;
-  const height = 2 * Math.tan(fov / 2) * dist;
-  const width = height * probe.aspect;
-  const ndcX = phone ? -0.04 : -0.4;
-  const ndcY = phone ? 0.32 : 0.02;
-  const shift = new THREE.Vector3()
-    .addScaledVector(right, -ndcX * width / 2)
-    .addScaledVector(up, -ndcY * height / 2);
-  look.add(shift);
-  cam.add(shift);
-  const ground = right.clone();
-  ground.y = 0;
-  if (ground.lengthSq() < 1e-6) ground.set(1, 0, 0);
-  ground.normalize().multiplyScalar(phone ? -0.12 : -0.2);
-  return { cam, target: look, rig: ground, yaw: base.yaw + (phone ? 0.06 : 0.08), auto: false, viewName: 'custom' };
+  const aspect = Math.max(0.2, stage.clientWidth / Math.max(1, stage.clientHeight));
+  const fitted = phone ? isoView(true, true) : shiftPose(isoView(false, false), -0.38, 0.02, 28, aspect);
+  return {
+    cam: new THREE.Vector3(...fitted.position),
+    target: new THREE.Vector3(...fitted.target),
+    rig: new THREE.Vector3(),
+    yaw: base.yaw,
+    auto: false,
+    viewName: 'custom',
+  };
 }
 
 const PHONE_PRE = {
@@ -637,7 +667,8 @@ function layoutLabels(camera, anchors, world, ndc, forward) {
   const shown = mode === 'pre' ? tags : readouts;
   for (const item of tags) item.el.hidden = mode !== 'pre';
   for (const item of readouts) item.el.hidden = mode !== 'tel';
-  const top = topLimit(rect);
+  const topL = topLimit(rect, 'left');
+  const topR = topLimit(rect, 'right');
   const bot = bottomLimit(rect);
   for (const item of shown) {
     item.w = item.el.offsetWidth || item.w;
@@ -648,18 +679,8 @@ function layoutLabels(camera, anchors, world, ndc, forward) {
     item.show = !(behind || ndc.z > 1);
     item.ax = (ndc.x * 0.5 + 0.5) * rect.width;
     item.ay = (-ndc.y * 0.5 + 0.5) * rect.height;
-    const fixed = phone ? (mode === 'tel' ? PHONE_TEL : PHONE_PRE)[item.partId] : null;
-    if (fixed) {
-      item.x = clamp(fixed.x * rect.width, 8 + item.w / 2, rect.width - 8 - item.w / 2);
-      item.y = clamp(fixed.y * rect.height, top + item.h / 2, bot - item.h / 2);
-    } else {
-      const left = LEFT_PARTS.has(item.partId);
-      item.x = left ? 12 + item.w / 2 : rect.width - 12 - item.w / 2;
-      item.y = clamp(item.ay, top + item.h / 2, bot - item.h / 2);
-    }
   }
-  resolveVertical(shown.filter((item) => item.show && item.x < rect.width / 2), top, bot);
-  resolveVertical(shown.filter((item) => item.show && item.x >= rect.width / 2), top, bot);
+  placeByAnchorSide(shown.filter((item) => item.show), rect, topL, topR, bot);
   for (const item of shown) {
     item.el.style.visibility = item.show ? 'visible' : 'hidden';
     if (!item.show) continue;
@@ -669,9 +690,36 @@ function layoutLabels(camera, anchors, world, ndc, forward) {
   drawLeaders(shown);
 }
 
-function topLimit(rect) {
-  const box = document.getElementById('crumb').getBoundingClientRect();
-  return Math.max(8, box.bottom - rect.top + 6);
+function placeByAnchorSide(list, rect, topL, topR, bot) {
+  const left = [];
+  const right = [];
+  for (const item of list) (item.ax < rect.width / 2 ? left : right).push(item);
+  stackSide(left, 8, false, topL, bot);
+  stackSide(right, rect.width - 8, true, topR, bot);
+}
+
+function stackSide(list, edge, fromRight, top, bot) {
+  list.sort((a, b) => a.ay - b.ay);
+  list.forEach((item, index) => {
+    const t = list.length === 1 ? 0.5 : index / (list.length - 1);
+    item.y = lerp(top + item.h / 2, bot - item.h / 2, t);
+    item.x = fromRight ? edge - item.w / 2 : edge + item.w / 2;
+  });
+}
+
+function lerp(a, b, t) {
+  return a + (b - a) * t;
+}
+
+function topLimit(rect, side) {
+  const crumb = document.getElementById('crumb').getBoundingClientRect();
+  let y = Math.max(8, crumb.bottom - rect.top + 6);
+  if (side === 'right') {
+    const cams = document.getElementById('cams').getBoundingClientRect();
+    const camTop = cams.top - rect.top;
+    if (camTop < rect.height * 0.45) y = Math.max(y, cams.bottom - rect.top + 8);
+  }
+  return y;
 }
 
 function bottomLimit(rect) {
@@ -702,7 +750,10 @@ function resolveVertical(list, top, bot) {
 }
 
 function clearLeaders() {
-  for (const line of leaderLines.values()) line.setAttribute('opacity', '0');
+  for (const mark of leaderLines.values()) {
+    mark.line.setAttribute('opacity', '0');
+    mark.dot.setAttribute('opacity', '0');
+  }
 }
 
 function obstacleRects(stageRect) {
@@ -776,9 +827,11 @@ function pushOutOfRect(item, rect) {
 function drawLeaders(items) {
   const segments = [];
   for (const item of items) {
-    const line = leaderLines.get(item);
+    const mark = leaderLines.get(item);
+    const { line, dot } = mark;
     if (!item.show) {
       line.setAttribute('opacity', '0');
+      dot.setAttribute('opacity', '0');
       continue;
     }
     const left = item.x - item.w / 2;
@@ -789,9 +842,10 @@ function drawLeaders(items) {
     const y = clamp(item.ay, top, bottom);
     if (Math.abs(x - item.ax) < 0.5 && Math.abs(y - item.ay) < 0.5) {
       line.setAttribute('opacity', '0');
+      dot.setAttribute('opacity', '0');
       continue;
     }
-    segments.push({ line, p: { x, y }, q: { x: item.ax, y: item.ay } });
+    segments.push({ line, dot, p: { x, y }, q: { x: item.ax, y: item.ay } });
   }
   const hide = new Set();
   for (let i = 0; i < segments.length; i += 1) {
@@ -806,7 +860,11 @@ function drawLeaders(items) {
     seg.line.setAttribute('y1', String(seg.p.y));
     seg.line.setAttribute('x2', String(seg.q.x));
     seg.line.setAttribute('y2', String(seg.q.y));
-    seg.line.setAttribute('opacity', hide.has(seg) ? '0' : '0.4');
+    const hidden = hide.has(seg);
+    seg.line.setAttribute('opacity', hidden ? '0' : '0.4');
+    seg.dot.setAttribute('cx', String(seg.q.x));
+    seg.dot.setAttribute('cy', String(seg.q.y));
+    seg.dot.setAttribute('opacity', hidden ? '0' : '0.4');
   }
 }
 
