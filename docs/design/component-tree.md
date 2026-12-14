@@ -60,9 +60,9 @@ A closure table can be added later as a cache. It must not become a second paren
 | `id` | Stable text id. Immutable. Never a catalog number. |
 | `vehicle_id` | Required. Nodes belong to one car. The parent must be the same vehicle. |
 | `parent_id` | Null only for a root. Same table. |
-| `stable_key` | Required. Unique per vehicle. Immutable after insert (trigger on update). The name the 3D view taps. Independent of `display_name`. |
+| `stable_key` | Required. Unique per vehicle. Immutable after insert (trigger on update). The name the 3D view taps. Independent of `display_name`. A pair uses two keys, `<key>.l` and `<key>.r`, lowercase. SAMPLE only: `SAMPLE-paired-item.l` and `SAMPLE-paired-item.r`. |
 | `kind` | `system`, `assembly`, `slot`, `fluid`, or `sealed_stud_set`. Immutable after insert. |
-| `position` | Null, or `LF`, `RF`, `LR`, `RR`. Not a stud index. `LF-1` style slots stay on installation history and are not nodes. |
+| `position` | Null, or one of `LF`, `RF`, `LR`, `RR`, `L`, `R`. Not a stud index. `LF-1` style slots stay on installation history and are not nodes. |
 | `display_name` | Editable label. Admin only. Audited. |
 | `category_id` | Optional link to today's `component_categories` row. |
 | `catalog_node_id` | Optional. The OEM catalog row this car's node refers to. Null on a part the catalog does not have. |
@@ -75,6 +75,29 @@ A closure table can be added later as a cache. It must not become a second paren
 | Tag | Not a column on the node. Section 9. A tag points at a physical component, kit, or stock unit. |
 
 There is no status column and no installed-part column. Both are read from existing rows so they cannot drift. `fitment` is stored. Tag counts sit beside the rollup and are not an input to it (section 10).
+
+`position` is enforced by a table CHECK, and the service repeats it before the write:
+
+```sql
+CHECK (position IS NULL OR position IN ('LF', 'RF', 'LR', 'RR', 'L', 'R'))
+```
+
+Hub, stud-set, and brake nodes require a corner code. They never use `L` or `R`. That is a second table CHECK. A hub or brake node is one whose `stable_key` matches `front-hub*`, `rear-hub*`, `front-brakes*`, or `rear-brakes*`. A stud set is `kind = 'sealed_stud_set'`.
+
+```sql
+CHECK (
+  NOT (
+    kind = 'sealed_stud_set'
+    OR stable_key GLOB 'front-hub*'
+    OR stable_key GLOB 'rear-hub*'
+    OR stable_key GLOB 'front-brakes*'
+    OR stable_key GLOB 'rear-brakes*'
+  )
+  OR position IN ('LF', 'RF', 'LR', 'RR')
+)
+```
+
+The service rejects the same rows with 400 before the statement, so the API does not depend on the trigger text alone.
 
 **Cycle and depth.** The service rejects a cycle, a cross-vehicle parent, and a too-deep subtree before it writes, and returns a 409. A `BEFORE INSERT` and `BEFORE UPDATE OF parent_id` trigger repeats the walk and aborts the statement. The client is not part of the check. Depth counts the moved node and its descendants, not only the node itself. **Recommended cap: 8.** `Suspension > LF > coilover > spring` is depth 4. The cap is a guard against a bad parent, not a claim about the car. Confirm the number before implementation.
 
@@ -172,6 +195,10 @@ The version 9 seed is the section 13 tree, including the other side of every L r
 | `LF-pads` | `front-brakes.l.pads` | `test/car.test.ts`, `test/component-status.test.ts`, `test/lifecycle.test.ts`, `test/catalog-approval.test.ts`, `test/checklist-close-defects.test.ts`. |
 | `RF-pads` | `front-brakes.r.pads` | `test/car.test.ts` (`position: 'RF-pads'`). |
 | `engine` | `engine.oil` | Only when the part's category is `engine-oil`. Oil service and top-up in `test/lifecycle.test.ts`, `test/component-status.test.ts`, `test/backup.test.ts`, `test/catalog-approval.test.ts`. Any other category at position `engine` aborts. |
+| `SAMPLE-paired-item.l` | node `SAMPLE-paired-item.l` | Not a master row. The install string for a non-corner node is that node's `stable_key`. SAMPLE only. |
+| `SAMPLE-paired-item.r` | node `SAMPLE-paired-item.r` | Same convention for the other side of the pair. SAMPLE only. |
+
+`installations.position` is free text today, with one active row per `(vehicle_id, position)` (`src/schema.sql:303` and the unique index at `src/schema.sql:319-320`). Two different non-corner items cannot both use the string `L`. A corner node keeps a corner code (`LF`, `RF`, `LR`, `RR`, or an existing string such as `LF-pads`). A non-corner node uses its `stable_key` as the install string. That string is unique per vehicle because `stable_key` is unique per vehicle, so the active-install index cannot put two nodes on one position. The SAMPLE rows above are the pattern. They are not loaded as this car.
 
 `LF-1` through `LF-5`, and the same slots on `RF`, `LR`, and `RR`, are the pre-version-7 stud pieces (`src/db.ts` matches `L[FR]-[1-5]` and `R[FR]-[1-5]`). They are not nodes. Version 9 aborts only when an **active** installation still uses one of those slots. A historical row stays. Its `vehicle_node_id` is null and `legacy_position` is 1. That flag is the record that the position was seen and left unlinked. It is not a silent null.
 
@@ -420,7 +447,7 @@ Which systems appear first, and which extra fields the page shows, wait on the o
 
 This is the serviceable tree, not a full catalog. Generic names only. No brand, no part number, and no statement of what is fitted on the car. Section 8 stays a fictional fitment drill. It is not this tree.
 
-The other side of each L row repeats with the matching position. Front side L is `LF` and front side R is `RF`. Rear side L is `LR` and rear side R is `RR`, the same corner codes as hubs and stud sets. A SAMPLE paired non-corner item carries `L` or `R`. The position check gains `L` and `R` for that case. Listing the pattern does not mean both are on the car.
+The other side of each L row repeats with the matching position. Front side L is `LF` and front side R is `RF`. Rear side L is `LR` and rear side R is `RR`, the same corner codes as hubs and stud sets. A SAMPLE paired non-corner item carries `L` or `R`, with stable keys `SAMPLE-paired-item.l` and `SAMPLE-paired-item.r`. Listing the pattern does not mean both are on the car. Hub, stud-set, and brake nodes use only `LF`, `RF`, `LR`, and `RR` (section 1).
 
 | Stable key | Parent | Position | Kind | Name |
 | --- | --- | --- | --- | --- |
@@ -499,7 +526,9 @@ An administrator can correct a mistyped reading. The correction is a new row wit
 
 **Breach.** Any single non-superseded reading in the current series at or below `min_usable_value` is `needs_action` immediately, including while the part is still collecting data and including when that reading is also stale. Breach wins over stale. The rate is used only for miles left. It is not required to call the failure. A computed percent at or below 0 is `needs_action` whenever `min_usable_value` is set.
 
-**Series.** A reading belongs to the series that started at the latest install event or unit-change event whose `seq` or time is at or before that reading. Membership is that event. It is not decided by whether the reading's unit equals some other unit. A unit change from a to b and back to a is three series. Limits and thresholds apply only inside the series they were entered on. A replacement is a new install and starts a new series. That boundary is intended. The part shows `no_data` until an administrator enters limits for the new part, or confirms that the previous limits carry over. Carry-over is one audited administrator action, `POST /api/cars/:id/components/:nodeId/measurement-limits/carry-over`. The server records the signed-in administrator and the time. It is never automatic. A race-day attempt is an audited 403 before the body is read.
+**Series.** A reading belongs to the series that started at the latest install event or unit-change event with `created_at` less than or equal to the reading's `created_at`. Both times are server-recorded. If two boundary events share `created_at`, the one with the smaller event id wins, compared ascending. `seq` orders readings only. It does not place a reading in a series. Membership is that boundary event. It is not decided by whether the reading's unit equals some other unit. A unit change from a to b and back to a is three series. Limits and thresholds apply only inside the series they were entered on. A replacement is a new install and starts a new series. That boundary is intended. The part shows `no_data` until an administrator enters limits for the new part, or confirms that the previous limits carry over. Carry-over is never automatic.
+
+Carry-over inserts new append-only `measurement_limits` and `measurement_thresholds` revisions in the new series. They copy the prior series' values and use the same unit as that prior series. The row records the signed-in administrator and server time. It is refused with 409, and writes nothing, after a unit change or when the prior series has no limits. A refused carry-over does not write a success audit. The success audit action is `measurement_limits_carried_over`. A race-day attempt stays `measurement_limit_carry_rejected`, an audited 403, before the body is read.
 
 **Collecting data.** Recommended **N = 2**: one reading is a level, and a rate needs two readings whose odometers differ. Until the current series has at least two fresh readings and the odometer span is greater than 0, the part shows "collecting data", except a breach, which is already `needs_action`. Collecting data is `no_data` in the rollup. It is not `ok`. No readings at all is "NO DATA", also `no_data`.
 
@@ -578,7 +607,7 @@ Pit and check still require a signed-in user before the body is parsed. A missin
 22. **Exhaust model.** Section 13 is one assembly node. What belongs under it is pending.
 23. **Measurement kinds.** Pad thickness, tread depth, and rotor thickness are examples, not a seeded list. Which kind belongs on which node is pending.
 24. **Wear thresholds.** Red and amber apply to a computed percent for `wear_type = measured`. They are administrator-set and audited. No number is seeded.
-25. **Torque citation.** Value unchanged at 80 ft-lb (108 N·m). The 2003 Nissan 350Z Owner's Manual p. 6-5 citation (80 ft-lb, 108 N·m) was approved by Colton Wiles on 2026-12-14. It is recorded by a separate follow-up PR: fresh databases seed it as revision 2, and an existing database receives it through `POST /api/spec-values/lug_nut_torque/revisions`. Citations change only through that admin route, with a real human approver. The car year is corrected to 2003 on master. This design does not write the citation. The page is a third-party copy, not a Nissan-hosted document.
+25. **Torque citation.** Value unchanged at 80 ft-lb (108 N·m). The 2003 Nissan 350Z Owner's Manual p. 6-5 citation (80 ft-lb, 108 N·m) was approved by Colton Wiles on 2026-12-14. It is recorded by follow-up PR #24, not yet merged: fresh databases seed it as revision 2, and an existing database receives it through `POST /api/spec-values/lug_nut_torque/revisions`. Citations change only through that admin route, with a real human approver. The car year is corrected to 2003 on master. This design does not write the citation. The page is a third-party copy, not a Nissan-hosted document.
 26. **Collecting-data count.** N = 2 is the proposal. Confirm it.
 27. **Mileage and inspection wear.** `wear_type` may be `mileage` or `inspection`. Replace-at miles and inspection checks for those types are future work. No routes or screens are specified for them. Which nodes leave `unset` is an administrator choice, not a seed.
 
@@ -604,7 +633,7 @@ Pit and check still require a signed-in user before the body is parsed. A missin
 - The part page's extra fields are not chosen. Section 12 is the minimum that already works. Section 13 adds wear and the measured count on top of that minimum.
 - Section 13 is a serviceable list, not the whole car. It omits manifolds, front axles, and diff bushings on purpose. It has no brands and no fitment for the real car.
 - No wear percentage and no red or amber number appear in this doc. A measurement with no threshold stays `no_data`. The average cannot hide a worse child. `mileage` and `inspection` are placeholders. They are not calculated here.
-- The car year is corrected to 2003 on master, in separate code PRs from this design. Value unchanged at 80 ft-lb (108 N·m). The 2003 Nissan 350Z Owner's Manual p. 6-5 citation (80 ft-lb, 108 N·m) was approved by Colton Wiles on 2026-12-14. A separate follow-up PR records it: fresh databases seed revision 2, and an existing database receives it through `POST /api/spec-values/lug_nut_torque/revisions`. Citations change only through that admin route, with a real human approver. The page is a third-party copy, not a Nissan-hosted document.
+- The car year is corrected to 2003 on master. Value unchanged at 80 ft-lb (108 N·m). The 2003 Nissan 350Z Owner's Manual p. 6-5 citation (80 ft-lb, 108 N·m) was approved by Colton Wiles on 2026-12-14. Follow-up PR #24, not yet merged, records it: fresh databases seed revision 2, and an existing database receives it through `POST /api/spec-values/lug_nut_torque/revisions`. Citations change only through that admin route, with a real human approver. The page is a third-party copy, not a Nissan-hosted document.
 - This design proposes no spec values and no intervals. Specs and intervals stay empty until they are collected with Colton in a later session. Tests use clearly labeled `SAMPLE` values only.
 - A version 8 backup does not restore onto version 9. Export a new backup after the upgrade. The `data/local/` ignore line is not in this commit. Do not add a real build file.
 - Section 6 and the bushing rows in section 8 are earlier sketches. Where they disagree with section 13, section 13 is the tree.
