@@ -309,7 +309,7 @@ OEM number rule, on the revision row and again in the service before the write: 
 
 **(a) Aftermarket in place of OEM.** The OEM vehicle node remains, with `fitment = replaced` and a link to the successor. The successor is its own node. A coilover that stands in for a strut and a spring is `added` (no single callout) and both OEM nodes point at it. A 1:1 bushing swap is the same shape: the OEM bushing node is `replaced`, and the aftermarket bushing is the successor. The catalog number on the OEM node is unchanged.
 
-**(b) No OEM equivalent.** `fitment = added`, `catalog_node_id` null, no OEM node points at it. An oil cooler is this case.
+**(b) No OEM equivalent.** `fitment = added`, `catalog_node_id` null, no OEM node points at it. A SAMPLE added accessory is this case.
 
 **(c) Removed or not fitted.** The group stays on the car's tree with that fitment. It is not a catalog delete.
 
@@ -328,7 +328,7 @@ This table is not the car. Every id starts with `SAMPLE`. Brands and numbers are
 | `SAMPLE-coilover-lf` | `added` | `aftermarket` | `SAMPLE-BRAND` | `verified_by_owner` | | `unknown` | Successor of the strut and the spring |
 | `SAMPLE-bush-oem` | `replaced` → `SAMPLE-bush-am` | `oem` | | | OEM `SAMPLE-OEM-002` | `unverified` | Same source |
 | `SAMPLE-bush-am` | on the car; fitment word open | `aftermarket` | `SAMPLE-BRAND-B` | `verified_by_catalog` | `SAMPLE-PN-000` | `unverified` | Brand checked, number not. OEM node stays `replaced` |
-| `SAMPLE-oil-cooler` | `added` | `aftermarket` | `SAMPLE-BRAND-C` | `unverified` | | `unknown` | No catalog node |
+| `SAMPLE-added-accessory` | `added` | `aftermarket` | `SAMPLE-BRAND-C` | `unverified` | | `unknown` | No catalog node |
 | `SAMPLE-interior` | `removed` | | | | | | Group stays. Excluded. Not `ok` |
 | `SAMPLE-floor-mats` | `not_fitted` | | | | | | Catalog item, never on this car. Excluded. Not `ok` |
 | `SAMPLE-pads-lf` | `unknown` | null | null | `unknown` | null | `unknown` | `SAMPLE: color only, yellow` |
@@ -344,7 +344,7 @@ Brand correction on `SAMPLE-coilover-lf`, both rows kept:
 
 The second row does not erase the first. Who and when on row 2 are the session user and server time, not fields in this file.
 
-The bushing successor is on the car and is not `oem_fitted`. Its OEM partner carries `replaced`. Case (b) is the oil cooler: `added`, and no `replaced` link. Open question: whether a 1:1 successor should use a fitment word of its own. This sample leaves that cell as "successor, on the car".
+The bushing successor is on the car and is not `oem_fitted`. Its OEM partner carries `replaced`. Case (b) is a SAMPLE added accessory: `added`, and no `replaced` link. Open question: whether a 1:1 successor should use a fitment word of its own. This sample leaves that cell as "successor, on the car".
 
 ## 9. Tag IDs
 
@@ -467,7 +467,7 @@ The other side of each L row repeats with the matching position. Front side L is
 | `fluids.brake-fluid` | `fluids` | | fluid | Brake fluid |
 | `fluids.coolant` | `fluids` | | fluid | Coolant |
 
-Engine oil and diff fluid are taggable nodes under Engine and Rear diff. Brake fluid and coolant are the Fluids nodes. Further routine engine items are added only when the owner names them. An oil cooler, if fitted, is an `added` child of Engine (section 8). It is not in the table.
+Engine oil and diff fluid are taggable nodes under Engine and Rear diff. Brake fluid and coolant are the Fluids nodes. Further routine engine items are added only when the owner names them. A SAMPLE added accessory, if fitted, is an `added` child of Engine (section 8). It is not in the table.
 
 Intake and exhaust manifolds are not nodes. Work on them is recorded on Engine. There is no front axle node. The tree does not track diff bushings. The owner stated that solid-mount bushings are never replaced. That is the owner's tree rule, not a factory spec. The coilover is one node (shock and spring), not a spring child and not a top mount. Exhaust is one assembly. What sits under it is open. The stud set on each hub stays one sealed set of five. It is not five stud nodes, and it is not a separate top-level system.
 
