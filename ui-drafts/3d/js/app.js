@@ -693,6 +693,7 @@ async function startWebGL() {
   controls.maxDistance = reach * 10;
 
   sceneBits = { camera, controls, rig, yaw, model, renderer, corners: model.corners, editAnchors, floor, shadow };
+  window.__triangles = model.triangles;
   applyPose(viewPose(isoView(stage.clientWidth < 800)));
   controls.update();
   paintCams();
@@ -1369,7 +1370,6 @@ function clampTags(list, rect) {
   const shown = list.filter((item) => item.show);
   uncrossLabels(shown, top, bot);
   window.__leaderCrossings = countLeaderCrossings(shown);
-  window.__cabinCrossings = countCabinCrossings(shown, rect);
 }
 
 function keepColumnGap(list, top, bot, rect) {
@@ -1492,62 +1492,6 @@ function pushOutOfRect(item, rect) {
   else item.y += item.y < rect.y + rect.h / 2 ? -overlapY : overlapY;
 }
 
-function cabinRect(rect) {
-  const car = projectSpan(sceneBits.camera, rect.width, rect.height);
-  return {
-    minX: car.minX + car.w * 0.2,
-    maxX: car.maxX - car.w * 0.2,
-    minY: car.minY + car.h * 0.16,
-    maxY: car.maxY - car.h * 0.16,
-  };
-}
-
-function insideCabin(point, cabin) {
-  return point.x > cabin.minX && point.x < cabin.maxX && point.y > cabin.minY && point.y < cabin.maxY;
-}
-
-function segmentHitsCabin(a, b, cabin) {
-  for (let i = 1; i <= 8; i += 1) {
-    const t = i / 9;
-    if (insideCabin({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }, cabin)) return true;
-  }
-  return false;
-}
-
-function routeAroundCabin(from, anchor, cabin) {
-  if (!segmentHitsCabin(from, anchor, cabin)) return { end: anchor, bend: null };
-  const midX = (cabin.minX + cabin.maxX) / 2;
-  const onLeft = from.x < midX;
-  const sideX = onLeft ? cabin.minX - 18 : cabin.maxX + 18;
-  const above = anchor.y < (cabin.minY + cabin.maxY) / 2;
-  const sideY = above ? cabin.minY - 18 : cabin.maxY + 18;
-  const elbow = { x: sideX, y: sideY };
-  const end = insideCabin(anchor, cabin)
-    ? { x: onLeft ? cabin.minX : cabin.maxX, y: clamp(anchor.y, cabin.minY, cabin.maxY) }
-    : anchor;
-  if (segmentHitsCabin(from, elbow, cabin) || segmentHitsCabin(elbow, end, cabin)) {
-    return { end, bend: null };
-  }
-  return { end, bend: elbow };
-}
-
-function countCabinCrossings(list, rect) {
-  const cabin = cabinRect(rect);
-  let count = 0;
-  for (const item of list) {
-    if (!item.show) continue;
-    const from = {
-      x: item.ax >= item.x ? item.x + item.w / 2 : item.x - item.w / 2,
-      y: item.y,
-    };
-    const routed = routeAroundCabin(from, { x: item.ax, y: item.ay }, cabin);
-    const end = routed.end;
-    if (routed.bend) {
-      if (segmentHitsCabin(from, routed.bend, cabin) || segmentHitsCabin(routed.bend, end, cabin)) count += 1;
-    } else if (segmentHitsCabin(from, end, cabin)) count += 1;
-  }
-  return count;
-}
 
 function drawLeaders(items) {
   const rect = stage.getBoundingClientRect();
@@ -1580,52 +1524,32 @@ function drawLeaders(items) {
       continue;
     }
     const anchor = { x: item.ax, y: item.ay };
-    const routed = routeAroundCabin({ x, y }, anchor, cabinRect(rect));
-    const end = routed.end;
-    const bend = routed.bend || occludedBend(sceneBits.camera, { x, y }, end, item.partId, item.anchorDist) || end;
     for (const node of [halo, line]) {
       node.setAttribute('x1', String(x));
       node.setAttribute('y1', String(y));
-      node.setAttribute('x2', String(end.x));
-      node.setAttribute('y2', String(end.y));
+      node.setAttribute('x2', String(anchor.x));
+      node.setAttribute('y2', String(anchor.y));
     }
     halo.setAttribute('opacity', '0.95');
     line.setAttribute('opacity', '0.9');
-    for (const node of [dashHalo, dash]) {
-      node.setAttribute('x1', String(bend.x));
-      node.setAttribute('y1', String(bend.y));
-      node.setAttribute('x2', String(end.x));
-      node.setAttribute('y2', String(end.y));
-    }
-    const occluded = bend !== end;
-    dashHalo.setAttribute('opacity', occluded ? '0.95' : '0');
-    dash.setAttribute('opacity', occluded ? '0.95' : '0');
-    ring.setAttribute('cx', String(end.x));
-    ring.setAttribute('cy', String(end.y));
+    dashHalo.setAttribute('opacity', '0');
+    dash.setAttribute('opacity', '0');
+    ring.setAttribute('cx', String(anchor.x));
+    ring.setAttribute('cy', String(anchor.y));
     ring.setAttribute('opacity', '1');
-    dot.setAttribute('cx', String(end.x));
-    dot.setAttribute('cy', String(end.y));
+    dot.setAttribute('cx', String(anchor.x));
+    dot.setAttribute('cy', String(anchor.y));
     dot.setAttribute('opacity', '1');
+    item.leader = [{ x, y }, anchor];
   }
+  window.__leaderPaths = items.filter((item) => item.show).map((item) => ({
+    part: item.partId,
+    pts: item.leader,
+    ax: item.ax,
+    ay: item.ay,
+  }));
 }
 
-function occludedBend(camera, from, to, partId, anchorDist) {
-  if (!camera || !sceneBits || !anchorDist) return null;
-  const rect = stage.getBoundingClientRect();
-  const pointer = new THREE.Vector2();
-  const steps = 10;
-  for (let i = 2; i <= steps; i += 1) {
-    const t = i / steps;
-    const x = from.x + (to.x - from.x) * t;
-    const y = from.y + (to.y - from.y) * t;
-    pointer.set((x / rect.width) * 2 - 1, -(y / rect.height) * 2 + 1);
-    leaderRay.setFromCamera(pointer, camera);
-    const hits = leaderRay.intersectObject(sceneBits.model.group, true);
-    const block = hits.find((hit) => hit.object.userData?.part !== partId && hit.distance < anchorDist - 0.08);
-    if (block) return { x, y };
-  }
-  return null;
-}
 
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));

@@ -87,29 +87,17 @@ function addOutline(THREE, mesh) {
 function tireProfile(THREE, overallRadius, sectionWidth) {
   const half = sectionWidth / 2;
   const rimR = 0.2286;
-  const y0 = -half;
-  const y1 = half;
-  const wall = 0.012;
-  const tread = overallRadius;
-  const pts = [
-    [rimR + 0.006, y0],
-    [rimR + 0.012, y0 + 0.003],
-    [tread - 0.001, y0 + wall],
-    [tread, y0 + wall + 0.001],
-  ];
-  const tread0 = y0 + wall + 0.001;
-  const tread1 = y1 - wall - 0.001;
-  pts.push([tread, tread0]);
-  for (let i = 1; i <= 4; i += 1) {
-    const y = tread0 + ((tread1 - tread0) * i) / 5;
-    pts.push([tread, y - 0.007], [tread - 0.014, y], [tread, y + 0.007]);
+  const pts = [];
+  const steps = 10;
+  for (let i = 0; i <= steps; i += 1) {
+    const t = i / steps;
+    const y = -half + half * 2 * t;
+    const bulge = Math.sin(t * Math.PI);
+    const r = rimR + 0.006 + (overallRadius - rimR - 0.004) * Math.pow(bulge, 0.55);
+    pts.push([r, y]);
   }
-  pts.push(
-    [tread, tread1],
-    [tread - 0.001, y1 - wall],
-    [rimR + 0.012, y1 - 0.003],
-    [rimR + 0.006, y1],
-  );
+  const mid = Math.floor(steps / 2);
+  pts[mid][0] -= 0.005;
   const geo = new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y)), 64);
   geo.rotateX(Math.PI / 2);
   return geo;
@@ -140,8 +128,15 @@ function castSpoke(THREE) {
   shape.lineTo(inner + 0.012, 0.01);
   shape.lineTo(inner, 0.004);
   shape.closePath();
-  const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.014, bevelEnabled: false, curveSegments: 1 });
-  geo.translate(0, 0, -0.007);
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.018,
+    bevelEnabled: true,
+    bevelThickness: 0.0025,
+    bevelSize: 0.0022,
+    bevelSegments: 3,
+    curveSegments: 2,
+  });
+  geo.translate(0, 0, -0.011);
   return geo;
 }
 
@@ -160,28 +155,40 @@ function addWheel(THREE, parent, part, position, materials, build) {
   const tire = new THREE.Mesh(tireProfile(THREE, overallRadius, sectionWidth), materials.tire);
   const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.198, 0.198, sectionWidth * 0.42, 24, 1, true), materials.wheel);
   barrel.rotation.x = Math.PI / 2;
-  // TorusGeometry already lies in XY, so the ring is the wheel face. Do not tip it onto XZ.
-  const lip = new THREE.Mesh(new THREE.TorusGeometry(0.206, 0.007, 6, 28), materials.wheel);
-  lip.position.z = face * 0.02;
+  const lip = new THREE.Mesh(new THREE.LatheGeometry([
+    new THREE.Vector2(0.188, -0.012),
+    new THREE.Vector2(0.204, -0.004),
+    new THREE.Vector2(0.21, 0.002),
+    new THREE.Vector2(0.2, 0.01),
+    new THREE.Vector2(0.186, 0.014),
+  ], 28), materials.wheel);
+  lip.rotation.x = Math.PI / 2;
+  lip.position.z = face * 0.072;
   const spokeGeo = castSpoke(THREE);
   for (let i = 0; i < 10; i += 1) {
     const spoke = new THREE.Mesh(spokeGeo, materials.wheel);
-    spoke.rotation.order = 'ZXY';
+    spoke.rotation.order = 'ZYX';
     spoke.rotation.z = (i / 10) * Math.PI * 2 + 0.04;
-    spoke.rotation.x = face * 0.26;
-    spoke.position.z = face * 0.02;
+    spoke.rotation.y = face * 0.2;
+    spoke.position.z = face * 0.05;
     markPart(spoke, part, materials.wheel, materials.hot);
     spin.add(spoke);
   }
-  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.016, 16), materials.wheel);
+  const hub = new THREE.Mesh(new THREE.LatheGeometry([
+    new THREE.Vector2(0.01, -0.006),
+    new THREE.Vector2(0.034, -0.004),
+    new THREE.Vector2(0.036, 0.002),
+    new THREE.Vector2(0.028, 0.008),
+    new THREE.Vector2(0.012, 0.01),
+  ], 20), materials.wheel);
   hub.rotation.x = Math.PI / 2;
-  hub.position.z = face * 0.034;
+  hub.position.z = face * 0.058;
   const holeGeo = new THREE.CylinderGeometry(0.0065, 0.0065, 0.008, 8);
   for (let i = 0; i < 5; i += 1) {
     const hole = new THREE.Mesh(holeGeo, materials.rim);
     const angle = (i / 5) * Math.PI * 2 - Math.PI / 2;
     hole.rotation.x = Math.PI / 2;
-    hole.position.set(Math.cos(angle) * 0.018, Math.sin(angle) * 0.018, face * 0.04);
+    hole.position.set(Math.cos(angle) * 0.018, Math.sin(angle) * 0.018, face * 0.066);
     markPart(hole, part, materials.rim, materials.hot);
     spin.add(hole);
   }
@@ -202,13 +209,13 @@ function addWheel(THREE, parent, part, position, materials, build) {
     vane.rotation.z = angle;
     rotor.add(vane);
   }
-  rotor.position.z = face * 0.012;
+  rotor.position.z = face * 0.004;
   group.add(rotor);
   const caliper = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.038, 0.036), materials.caliper);
-  caliper.position.set(-rotorRadius * 0.55, rotorRadius * 0.45, face * 0.016);
+  caliper.position.set(rotorRadius * 0.72, 0, face * 0.01);
   const padMat = partVariant(build, 'pads') === 'aftermarket' ? materials.pad : materials.brake;
-  const pad = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.055, 0.012), padMat);
-  pad.position.set(-rotorRadius * 0.55, rotorRadius * 0.45, face * 0.01);
+  const pad = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.028, 0.012), padMat);
+  pad.position.set(rotorRadius * 0.72, 0, face * 0.006);
   group.add(caliper, pad);
   for (const mesh of [tire, barrel, lip, hub, caliper, pad, ...rotor.children]) {
     markPart(mesh, part, mesh.material, materials.hot);
@@ -218,32 +225,77 @@ function addWheel(THREE, parent, part, position, materials, build) {
   return group;
 }
 
+function roundedRect(THREE, length, width, radius) {
+  const shape = new THREE.Shape();
+  const x = -length / 2;
+  const y = -width / 2;
+  const r = Math.min(radius, length / 2 - 0.001, width / 2 - 0.001);
+  shape.moveTo(x + r, y);
+  shape.lineTo(x + length - r, y);
+  shape.absarc(x + length - r, y + r, r, -Math.PI / 2, 0, false);
+  shape.lineTo(x + length, y + width - r);
+  shape.absarc(x + length - r, y + width - r, r, 0, Math.PI / 2, false);
+  shape.lineTo(x + r, y + width);
+  shape.absarc(x + r, y + width - r, r, Math.PI / 2, Math.PI, false);
+  shape.lineTo(x, y + r);
+  shape.absarc(x + r, y + r, r, Math.PI, Math.PI * 1.5, false);
+  return shape;
+}
+
+function beveledPlate(THREE, length, width, depth, radius, bevel) {
+  const geo = new THREE.ExtrudeGeometry(roundedRect(THREE, length, width, radius), {
+    depth,
+    bevelEnabled: true,
+    bevelThickness: bevel,
+    bevelSize: bevel * 0.65,
+    bevelSegments: 2,
+    curveSegments: 3,
+  });
+  geo.translate(0, 0, -depth / 2);
+  return geo;
+}
+
 function helixGeometry(THREE, radius, wire, turns, length) {
   const curve = new THREE.Curve();
+  const dead = 0.7;
   curve.getPoint = (t, target = new THREE.Vector3()) => {
     const angle = t * turns * Math.PI * 2;
-    return target.set(Math.cos(angle) * radius, (t - 0.5) * length, Math.sin(angle) * radius);
+    const deadAngle = dead * Math.PI * 2;
+    const live = Math.max(0.2, (turns - dead * 2) * Math.PI * 2);
+    let y;
+    if (angle <= deadAngle) y = -length / 2;
+    else if (angle >= deadAngle + live) y = length / 2;
+    else y = -length / 2 + ((angle - deadAngle) / live) * length;
+    return target.set(Math.cos(angle) * radius, y, Math.sin(angle) * radius);
   };
-  return new THREE.TubeGeometry(curve, Math.max(12, Math.round(turns * 6)), wire, 5, false);
+  return new THREE.TubeGeometry(curve, Math.round(turns * 12), wire, 32, false);
 }
 
 function forgedArm(THREE, a, b, material) {
   const dir = new THREE.Vector3().subVectors(b, a);
   const length = Math.max(0.04, dir.length());
   const shape = new THREE.Shape();
-  const neck = 0.009;
-  const belly = 0.02;
+  const neck = 0.008;
+  const belly = 0.022;
   shape.moveTo(0, -neck);
-  shape.lineTo(length * 0.18, -belly);
-  shape.lineTo(length * 0.72, -belly * 0.65);
-  shape.lineTo(length, -neck);
-  shape.lineTo(length, neck);
-  shape.lineTo(length * 0.72, belly * 0.65);
-  shape.lineTo(length * 0.18, belly);
+  shape.lineTo(length * 0.16, -belly);
+  shape.lineTo(length * 0.7, -belly * 0.55);
+  shape.lineTo(length, -neck * 0.7);
+  shape.lineTo(length, neck * 0.7);
+  shape.lineTo(length * 0.7, belly * 0.55);
+  shape.lineTo(length * 0.16, belly);
   shape.lineTo(0, neck);
   shape.closePath();
-  const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.008, bevelEnabled: false, curveSegments: 1 });
-  geo.translate(-length / 2, 0, -0.004);
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.012,
+    bevelEnabled: true,
+    bevelThickness: 0.0016,
+    bevelSize: 0.0014,
+    bevelSegments: 2,
+    curveSegments: 1,
+  });
+  geo.rotateX(-Math.PI / 2);
+  geo.translate(-length / 2, -0.006, 0);
   const mesh = new THREE.Mesh(geo, material);
   mesh.position.copy(a).add(b).multiplyScalar(0.5);
   mesh.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), dir.normalize());
@@ -404,71 +456,135 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
   const engine = new THREE.Group();
   engine.name = 'part-engine';
   engine.position.set(frontX - 0.26, 0.36, 0);
-  const crankcase = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.1, 0.2), materials.engine);
+  const blockGeo = beveledPlate(THREE, 0.46, 0.24, 0.15, 0.02, 0.006);
+  blockGeo.rotateX(-Math.PI / 2);
+  const crankcase = new THREE.Mesh(blockGeo, materials.engine);
   engine.add(crankcase);
+  const coverGeo = beveledPlate(THREE, 0.36, 0.09, 0.028, 0.012, 0.003);
+  coverGeo.rotateX(-Math.PI / 2);
+  const packGeo = beveledPlate(THREE, 0.048, 0.026, 0.01, 0.004, 0.0014);
+  packGeo.rotateX(-Math.PI / 2);
   const addBank = (sign) => {
     const bank = new THREE.Group();
-    bank.rotation.x = sign * 0.5;
-    bank.position.set(0, 0.08, sign * 0.1);
-    const head = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.046, 0.38, 10), materials.engine);
-    head.rotation.z = Math.PI / 2;
-    const v6Cover = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.038, 0.34, 12), materials.alloy);
-    v6Cover.rotation.z = Math.PI / 2;
-    v6Cover.position.y = 0.05;
+    bank.rotation.x = sign * (Math.PI / 6);
+    bank.position.set(0, 0.09, sign * 0.07);
+    const head = new THREE.Mesh(beveledPlate(THREE, 0.38, 0.07, 0.04, 0.01, 0.003), materials.engine);
+    head.geometry.rotateX(-Math.PI / 2);
+    head.position.y = 0.02;
+    const v6Cover = new THREE.Mesh(coverGeo, materials.alloy);
+    v6Cover.position.y = 0.055;
     bank.add(head, v6Cover);
+    for (const x of [-0.12, -0.04, 0.04, 0.12]) {
+      const rib = new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.006, 0.062), materials.alloy);
+      rib.position.set(x, 0.078, 0);
+      bank.add(rib);
+    }
     for (const x of [-0.1, 0, 0.1]) {
-      const coilPack = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.028, 0.03), materials.rim);
-      coilPack.position.set(x, 0.09, 0);
+      const coilPack = new THREE.Mesh(packGeo, materials.engine);
+      coilPack.position.set(x, 0.09, sign * 0.01);
       bank.add(coilPack);
     }
     engine.add(bank);
   };
   addBank(-1);
   addBank(1);
-  const v6Plenum = new THREE.Mesh(new THREE.SphereGeometry(0.09, 12, 8), materials.alloy);
-  v6Plenum.scale.set(1.7, 0.55, 0.7);
-  v6Plenum.position.set(-0.02, 0.28, 0);
-  const v6Throttle = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.036, 0.08, 10), materials.engine);
+  const plenumGeo = beveledPlate(THREE, 0.32, 0.1, 0.06, 0.012, 0.004);
+  const plenumPos = plenumGeo.attributes.position;
+  for (let i = 0; i < plenumPos.count; i += 1) {
+    const taper = 1 - 0.22 * (plenumPos.getX(i) / 0.16);
+    plenumPos.setY(i, plenumPos.getY(i) * taper);
+    plenumPos.setZ(i, plenumPos.getZ(i) * taper);
+  }
+  plenumPos.needsUpdate = true;
+  plenumGeo.computeVertexNormals();
+  plenumGeo.rotateX(-Math.PI / 2);
+  const v6Plenum = new THREE.Mesh(plenumGeo, materials.alloy);
+  v6Plenum.position.set(0.01, 0.28, 0);
+  const v6Throttle = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.06, 16), materials.engine);
   v6Throttle.rotation.z = Math.PI / 2;
-  v6Throttle.position.set(0.2, 0.27, 0);
-  engine.add(v6Plenum, v6Throttle);
+  v6Throttle.position.set(0.22, 0.27, 0);
+  const v6Flange = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.008, 16), materials.alloy);
+  v6Flange.rotation.z = Math.PI / 2;
+  v6Flange.position.set(0.248, 0.27, 0);
+  engine.add(v6Plenum, v6Throttle, v6Flange);
   for (const sign of [-1, 1]) {
-    for (const x of [-0.09, 0.01, 0.1]) {
+    for (const x of [-0.08, 0.01, 0.1]) {
       const v6Runner = new THREE.Mesh(
         new THREE.TubeGeometry(new THREE.CatmullRomCurve3([
-          new THREE.Vector3(x, 0.24, sign * 0.03),
-          new THREE.Vector3(x, 0.18, sign * 0.08),
-          new THREE.Vector3(x, 0.13, sign * 0.14),
-        ]), 6, 0.011, 5, false),
-        materials.engine,
+          new THREE.Vector3(x * 0.55, 0.255, sign * 0.01),
+          new THREE.Vector3(x, 0.2, sign * 0.07),
+          new THREE.Vector3(x, 0.125, sign * 0.125),
+        ]), 14, 0.009, 8, false),
+        materials.alloy,
       );
       engine.add(v6Runner);
     }
   }
   const drive = new THREE.Group();
-  drive.position.set(0.3, 0.02, 0);
+  drive.position.set(0.3, 0.0, 0);
   const pulleys = [
-    ['v6CrankPulley', 0.0, 0, 0.062],
-    ['v6Alternator', 0.13, 0.09, 0.04],
-    ['v6SteeringPump', 0.12, -0.08, 0.036],
-    ['v6Compressor', 0.02, 0.1, 0.042],
-    ['v6Idler', 0.06, -0.05, 0.022],
-    ['v6Tensioner', 0.08, 0.02, 0.026],
+    ['v6CrankPulley', -0.05, 0, 0.055],
+    ['v6Alternator', 0.11, 0.06, 0.036],
+    ['v6SteeringPump', 0.1, -0.065, 0.032],
+    ['v6Compressor', 0.0, 0.085, 0.04],
+    ['v6Idler', 0.02, -0.04, 0.018],
+    ['v6Tensioner', 0.055, 0.012, 0.022],
   ];
   const beltPoints = [];
+  let beltY = 0;
+  let beltZ = 0;
+  for (const [, y, z] of pulleys) {
+    beltY += y;
+    beltZ += z;
+  }
+  beltY /= pulleys.length;
+  beltZ /= pulleys.length;
   for (const [name, y, z, radius] of pulleys) {
-    const pulley = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, 0.016, 12), materials.rim);
+    const profile = [
+      new THREE.Vector2(radius * 0.45, -0.008),
+      new THREE.Vector2(radius, -0.007),
+      new THREE.Vector2(radius * 0.9, -0.002),
+      new THREE.Vector2(radius, 0.002),
+      new THREE.Vector2(radius * 0.9, 0.006),
+      new THREE.Vector2(radius, 0.008),
+      new THREE.Vector2(radius * 0.45, 0.009),
+    ];
+    const pulley = new THREE.Mesh(new THREE.LatheGeometry(profile, 16), materials.alloy);
     pulley.name = name;
     pulley.rotation.z = Math.PI / 2;
     pulley.position.set(0, y, z);
     drive.add(pulley);
-    beltPoints.push(new THREE.Vector3(0.012, y, z));
+    const outY = y - beltY;
+    const outZ = z - beltZ;
+    const outLen = Math.hypot(outY, outZ) || 1;
+    beltPoints.push(new THREE.Vector3(0, y + (outY / outLen) * radius, z + (outZ / outLen) * radius));
   }
-  beltPoints.sort((a, b) => Math.atan2(a.z, a.y - 0.04) - Math.atan2(b.z, b.y - 0.04));
-  const v6Belt = new THREE.Mesh(
-    new THREE.TubeGeometry(new THREE.CatmullRomCurve3(beltPoints, true), 28, 0.004, 4, true),
-    materials.tire,
-  );
+  const compressor = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.055, 0.05), materials.engine);
+  compressor.position.set(-0.03, 0.0, 0.085);
+  drive.add(compressor);
+  beltPoints.sort((a, b) => Math.atan2(a.z - beltZ, a.y - beltY) - Math.atan2(b.z - beltZ, b.y - beltY));
+  const beltCurve = new THREE.CatmullRomCurve3(beltPoints, true);
+  const beltN = 56;
+  const beltPos = [];
+  const beltIdx = [];
+  const halfW = 0.005;
+  for (let i = 0; i <= beltN; i += 1) {
+    const p = beltCurve.getPoint(i / beltN);
+    const tan = beltCurve.getTangent(i / beltN);
+    const side = new THREE.Vector3(-tan.z, 0, tan.y);
+    if (side.lengthSq() < 1e-8) side.set(0, 1, 0);
+    side.normalize().multiplyScalar(halfW);
+    beltPos.push(p.x, p.y + side.y, p.z + side.z, p.x, p.y - side.y, p.z - side.z);
+  }
+  for (let i = 0; i < beltN; i += 1) {
+    const o = i * 2;
+    beltIdx.push(o, o + 1, o + 2, o + 1, o + 3, o + 2, o, o + 2, o + 1, o + 1, o + 2, o + 3);
+  }
+  const beltGeo = new THREE.BufferGeometry();
+  beltGeo.setAttribute('position', new THREE.Float32BufferAttribute(beltPos, 3));
+  beltGeo.setIndex(beltIdx);
+  beltGeo.computeVertexNormals();
+  const v6Belt = new THREE.Mesh(beltGeo, materials.tire);
   drive.add(v6Belt);
   engine.add(drive);
   engine.traverse((mesh) => {
@@ -507,16 +623,31 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
     markPart(mesh, 'suspension', mesh.material, materials.hot);
     suspension.add(mesh);
   };
+  const bushGeo = new THREE.LatheGeometry([
+    new THREE.Vector2(0.005, -0.012),
+    new THREE.Vector2(0.013, -0.008),
+    new THREE.Vector2(0.014, 0.008),
+    new THREE.Vector2(0.005, 0.012),
+  ], 10);
+  const bootGeo = new THREE.LatheGeometry([
+    new THREE.Vector2(0.005, 0),
+    new THREE.Vector2(0.014, 0.01),
+    new THREE.Vector2(0.007, 0.02),
+  ], 8);
   const addLink = (a, b) => {
     const arm = forgedArm(THREE, a, b, strutMat);
     markPart(arm, 'suspension', strutMat, materials.hot);
-    const bush = new THREE.Mesh(new THREE.SphereGeometry(0.014, 6, 5), strutMat);
+    const bush = new THREE.Mesh(bushGeo, materials.tire);
     bush.position.copy(b);
-    markPart(bush, 'suspension', strutMat, materials.hot);
-    const joint = new THREE.Mesh(new THREE.SphereGeometry(0.012, 6, 5), materials.rim);
+    markPart(bush, 'suspension', materials.tire, materials.hot);
+    const joint = new THREE.Mesh(new THREE.SphereGeometry(0.011, 10, 8), materials.rim);
     joint.position.copy(a);
     markPart(joint, 'suspension', materials.rim, materials.hot);
-    suspension.add(arm, bush, joint);
+    const boot = new THREE.Mesh(bootGeo, materials.tire);
+    boot.position.copy(a);
+    boot.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3().subVectors(b, a).normalize());
+    markPart(boot, 'suspension', materials.tire, materials.hot);
+    suspension.add(arm, bush, joint, boot);
   };
   for (const hub of [lf, rf, lr, rr]) {
     const front = hub.x > 0;
@@ -538,27 +669,51 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
       addLink(new THREE.Vector3(hub.x - 0.03, hub.y, hub.z * 0.9), new THREE.Vector3(hub.x - 0.14, hub.y + 0.02, inboard));
     }
     const spanLen = tower.distanceTo(knuckleTop);
+    const springR = 0.07;
+    const springLen = spanLen * 0.42;
     if (coilover) {
-      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, spanLen * 0.55, 10), strutMat);
-      placeOnStrut(body, knuckleTop, tower, 0.48, false);
-      for (let i = 0; i < 5; i += 1) {
-        const thread = new THREE.Mesh(new THREE.TorusGeometry(0.018, 0.0018, 4, 8), materials.rim);
-        placeOnStrut(thread, knuckleTop, tower, 0.28 + i * 0.06, true);
+      const teeth = [];
+      const bodyR = 0.018;
+      const bodyLen = spanLen * 0.62;
+      for (let i = 0; i <= 18; i += 1) {
+        const y = -bodyLen / 2 + (i / 18) * bodyLen;
+        teeth.push(new THREE.Vector2(bodyR, y));
+        teeth.push(new THREE.Vector2(bodyR * 1.14, y + bodyLen / 18 * 0.4));
       }
-      const perch = new THREE.Mesh(new THREE.TorusGeometry(0.028, 0.004, 5, 10), materials.rim);
-      placeOnStrut(perch, knuckleTop, tower, 0.3, true);
-      const lock = new THREE.Mesh(new THREE.TorusGeometry(0.02, 0.0025, 4, 8), materials.rim);
-      placeOnStrut(lock, knuckleTop, tower, 0.26, true);
-      const spring = new THREE.Mesh(helixGeometry(THREE, 0.024, 0.0036, 6, spanLen * 0.34), strutMat);
+      const body = new THREE.Mesh(new THREE.LatheGeometry(teeth, 12), strutMat);
+      placeOnStrut(body, knuckleTop, tower, 0.48, false);
+      const perch = new THREE.Mesh(new THREE.LatheGeometry([
+        new THREE.Vector2(0.02, -0.006),
+        new THREE.Vector2(springR + 0.008, -0.005),
+        new THREE.Vector2(springR + 0.004, 0),
+        new THREE.Vector2(springR + 0.008, 0.004),
+        new THREE.Vector2(0.02, 0.006),
+      ], 16), materials.alloy);
+      placeOnStrut(perch, knuckleTop, tower, 0.3, false);
+      const lock = new THREE.Mesh(new THREE.LatheGeometry([
+        new THREE.Vector2(0.016, -0.004),
+        new THREE.Vector2(0.028, -0.003),
+        new THREE.Vector2(0.022, 0),
+        new THREE.Vector2(0.028, 0.003),
+        new THREE.Vector2(0.016, 0.004),
+      ], 14), materials.alloy);
+      placeOnStrut(lock, knuckleTop, tower, 0.24, false);
+      const spring = new THREE.Mesh(helixGeometry(THREE, springR, 0.0065, 6, springLen), strutMat);
       placeOnStrut(spring, knuckleTop, tower, 0.5, false);
-      const hat = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.02, 0.012, 8), materials.rim);
-      placeOnStrut(hat, knuckleTop, tower, 0.7, false);
-      const ball = new THREE.Mesh(new THREE.SphereGeometry(0.014, 7, 5), materials.rim);
+      const hat = new THREE.Mesh(new THREE.LatheGeometry([
+        new THREE.Vector2(0.016, -0.008),
+        new THREE.Vector2(0.055, -0.004),
+        new THREE.Vector2(0.06, 0.004),
+        new THREE.Vector2(0.02, 0.012),
+        new THREE.Vector2(0.012, 0.02),
+      ], 16), materials.alloy);
+      placeOnStrut(hat, knuckleTop, tower, 0.74, false);
+      const ball = new THREE.Mesh(new THREE.SphereGeometry(0.014, 10, 8), materials.alloy);
       placeOnStrut(ball, knuckleTop, tower, 0.9, false);
     } else {
-      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, spanLen * 0.4, 8), strutMat);
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, spanLen * 0.4, 12), strutMat);
       placeOnStrut(body, knuckleTop, tower, 0.5, false);
-      const spring = new THREE.Mesh(helixGeometry(THREE, 0.03, 0.0035, 5, spanLen * 0.28), strutMat);
+      const spring = new THREE.Mesh(helixGeometry(THREE, 0.045, 0.005, 5, spanLen * 0.3), strutMat);
       placeOnStrut(spring, knuckleTop, tower, 0.48, false);
     }
   }
