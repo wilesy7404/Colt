@@ -113,6 +113,7 @@ CREATE TABLE maintenance_rules (
   )),
   policy_text TEXT NOT NULL DEFAULT '',
   life_requirement TEXT NOT NULL DEFAULT 'not stated' CHECK (life_requirement IN ('not stated', 'none required')),
+  rule_kind TEXT NOT NULL DEFAULT 'vehicle' CHECK (rule_kind IN ('vehicle', 'sealed_stud_set')),
   safety_critical INTEGER NOT NULL DEFAULT 0 CHECK (safety_critical IN (0, 1)),
   rule_status TEXT NOT NULL DEFAULT 'draft' CHECK (rule_status IN ('draft', 'active', 'retired')),
   illustrative_draft INTEGER NOT NULL DEFAULT 0 CHECK (illustrative_draft IN (0, 1)),
@@ -341,4 +342,4 @@ CREATE INDEX idx_baselines_rule_vehicle ON service_baselines(rule_id, vehicle_id
 CREATE INDEX idx_audit_entity ON audit_records(entity_type, entity_id);
 CREATE INDEX idx_inspections_rule ON inspections(rule_id, vehicle_id);
 
-INSERT INTO schema_meta (key, value) VALUES ('schema_version', '4');
+INSERT INTO schema_meta (key, value) VALUES ('schema_version', '5');
