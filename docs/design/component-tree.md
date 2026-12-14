@@ -61,7 +61,7 @@ A closure table can be added later as a cache. It must not become a second paren
 | `vehicle_id` | Required. Nodes belong to one car. The parent must be the same vehicle. |
 | `parent_id` | Null only for a root. Same table. |
 | `stable_key` | Required. Unique per vehicle. Immutable after insert (trigger on update). The name the 3D view taps. Independent of `display_name`. A pair uses two keys, `<key>.l` and `<key>.r`, lowercase. SAMPLE only: `SAMPLE-paired-item.l` and `SAMPLE-paired-item.r`. |
-| `kind` | `system`, `assembly`, `slot`, `fluid`, or `sealed_stud_set`. Immutable after insert. |
+| `kind` | Required on insert. Exactly one of `system`, `assembly`, `slot`, `fluid`, `hub`, `brake`, `sealed_stud_set`, `other`. Set when the node is created. Only an administrator can change it, through `POST /api/cars/:id/components/:nodeId/kind`. |
 | `position` | Null, or one of `LF`, `RF`, `LR`, `RR`, `L`, `R`. Not a stud index. `LF-1` style slots stay on installation history and are not nodes. |
 | `display_name` | Editable label. Admin only. Audited. |
 | `category_id` | Optional link to today's `component_categories` row. |
@@ -82,22 +82,25 @@ There is no status column and no installed-part column. Both are read from exist
 CHECK (position IS NULL OR position IN ('LF', 'RF', 'LR', 'RR', 'L', 'R'))
 ```
 
-Hub, stud-set, and brake nodes require a corner code. They never use `L` or `R`. That is a second table CHECK. A hub or brake node is one whose `stable_key` matches `front-hub*`, `rear-hub*`, `front-brakes*`, or `rear-brakes*`. A stud set is `kind = 'sealed_stud_set'`.
+`kind` drives the corner rule. A node with `kind` in `hub`, `sealed_stud_set`, or `brake` requires a corner code and never uses `L` or `R`. That is a table CHECK:
 
 ```sql
 CHECK (
-  NOT (
-    kind = 'sealed_stud_set'
-    OR stable_key GLOB 'front-hub*'
-    OR stable_key GLOB 'rear-hub*'
-    OR stable_key GLOB 'front-brakes*'
-    OR stable_key GLOB 'rear-brakes*'
-  )
+  kind NOT IN ('hub', 'sealed_stud_set', 'brake')
   OR position IN ('LF', 'RF', 'LR', 'RR')
 )
 ```
 
-The service rejects the same rows with 400 before the statement, so the API does not depend on the trigger text alone.
+A key suffix is also a table CHECK. `substr(stable_key, -2)` is case-sensitive. SQLite `LIKE` is case-insensitive for ASCII, so this does not use `LIKE`. `GLOB '*.l'` is the case-exact alternative; the CHECK uses `substr`.
+
+```sql
+CHECK (substr(stable_key, -2) != '.l' OR position = 'L')
+CHECK (substr(stable_key, -2) != '.r' OR position = 'R')
+CHECK (position != 'L' OR substr(stable_key, -2) = '.l')
+CHECK (position != 'R' OR substr(stable_key, -2) = '.r')
+```
+
+A key ending in `.l` requires position `L`. A key ending in `.r` requires position `R`. Position `L` or `R` is allowed only on the matching suffix. The service repeats these CHECKs before the write and returns 400, so the API does not depend on the CHECK text alone. A kind change that would fail the position CHECK is refused with 400, and it writes nothing. Success is audited as `vehicle_node_kind_changed`, with before and after. A race-day attempt is `vehicle_node_kind_rejected`, an audited 403, entity `params.nodeId`. Both are in the section 14 access table.
 
 **Cycle and depth.** The service rejects a cycle, a cross-vehicle parent, and a too-deep subtree before it writes, and returns a 409. A `BEFORE INSERT` and `BEFORE UPDATE OF parent_id` trigger repeats the walk and aborts the statement. The client is not part of the check. Depth counts the moved node and its descendants, not only the node itself. **Recommended cap: 8.** `Suspension > LF > coilover > spring` is depth 4. The cap is a guard against a bad parent, not a claim about the car. Confirm the number before implementation.
 
@@ -188,12 +191,12 @@ The version 9 seed is the section 13 tree, including the other side of every L r
 
 | Position | Node | Where master uses it |
 | --- | --- | --- |
-| `LF` | `front-hub.l.stud-set` | Stud install and baseline. `test/transactions.test.ts`, `test/migration.test.ts` (`position = 'LF'`), `src/maintenance.ts` wheel `LF`. |
-| `RF` | `front-hub.r.stud-set` | `test/backup.test.ts` baseline `position: 'RF'`. Corner constant `RF`. |
-| `LR` | `rear-hub.l.stud-set` | Corner constant `LR` in `src/assessment.ts` and `src/maintenance.ts`. |
-| `RR` | `rear-hub.r.stud-set` | Corner constant `RR`. |
-| `LF-pads` | `front-brakes.l.pads` | `test/car.test.ts`, `test/component-status.test.ts`, `test/lifecycle.test.ts`, `test/catalog-approval.test.ts`, `test/checklist-close-defects.test.ts`. |
-| `RF-pads` | `front-brakes.r.pads` | `test/car.test.ts` (`position: 'RF-pads'`). |
+| `LF` | `front-hub.lf.stud-set` | Stud install and baseline. `test/transactions.test.ts`, `test/migration.test.ts` (`position = 'LF'`), `src/maintenance.ts` wheel `LF`. |
+| `RF` | `front-hub.rf.stud-set` | `test/backup.test.ts` baseline `position: 'RF'`. Corner constant `RF`. |
+| `LR` | `rear-hub.lr.stud-set` | Corner constant `LR` in `src/assessment.ts` and `src/maintenance.ts`. |
+| `RR` | `rear-hub.rr.stud-set` | Corner constant `RR`. |
+| `LF-pads` | `front-brakes.lf.pads` | `test/car.test.ts`, `test/component-status.test.ts`, `test/lifecycle.test.ts`, `test/catalog-approval.test.ts`, `test/checklist-close-defects.test.ts`. |
+| `RF-pads` | `front-brakes.rf.pads` | `test/car.test.ts` (`position: 'RF-pads'`). |
 | `engine` | `engine.oil` | Only when the part's category is `engine-oil`. Oil service and top-up in `test/lifecycle.test.ts`, `test/component-status.test.ts`, `test/backup.test.ts`, `test/catalog-approval.test.ts`. Any other category at position `engine` aborts. |
 | `SAMPLE-paired-item.l` | node `SAMPLE-paired-item.l` | Not a master row. The install string for a non-corner node is that node's `stable_key`. SAMPLE only. |
 | `SAMPLE-paired-item.r` | node `SAMPLE-paired-item.r` | Same convention for the other side of the pair. SAMPLE only. |
@@ -212,7 +215,9 @@ The position map is data in the migration, not a guess. An active installation w
 
 Forced failure: copy the database file, throw from `failAt` inside the one transaction, and assert the file bytes equal the copy. Today's tests check version and rows (`test/migration.test.ts:547-550`), not bytes. The new test uses a rollback journal, not WAL (`openDatabase` sets WAL only for a normal file, `src/db.ts:63-65`). `openUnmigrated` does not. After the failed run the prior version is intact, then a clean migrate reaches version 9.
 
-The four stud-set nodes are the hub children in section 13 (`front-hub.l.stud-set` and the other three corners). They are not a separate `wheel-studs` root. No per-stud child is inserted. A kit is attached only when an active installation at that corner already has a `kit_id`.
+The four stud-set nodes are the hub children in section 13 (`front-hub.lf.stud-set` and the other three corners). They are not a separate `wheel-studs` root. No per-stud child is inserted. A kit is attached only when an active installation at that corner already has a `kit_id`.
+
+Version 9 sets `kind` from the section 13 seed list. It does not read display names. `front-hub.lf`, `front-hub.rf`, `rear-hub.lr`, and `rear-hub.rr` are `hub`. Each `front-brakes` and `rear-brakes` corner node, and its rotor, pads, and caliper children, is `brake`. Each stud-set node is `sealed_stud_set`. Every other row in that seed list keeps the kind written on that row (`system`, `assembly`, `slot`, or `fluid`). `other` is only for a later administrator create. A row that is not in the list, or that would fail a position CHECK, rolls the migration back.
 
 Version 9 does not append a `lug_nut_torque` revision and does not add `system_generated` to `spec_values`. The current row is the newest one, and master has no separate approval state that could keep a system-written row from becoming the live citation. Nothing else in this design writes a spec row without a person. The citation changes only through `POST /api/spec-values/:key/revisions`, which stores `created_by_user_id` (`src/provenance.ts:171-188`).
 
@@ -465,31 +470,31 @@ The other side of each L row repeats with the matching position. Front side L is
 | `rear-diff.unit` | `rear-diff` | | slot | Rear diff |
 | `rear-diff.fluid` | `rear-diff` | | fluid | Diff fluid |
 | `rear-axle` | | | system | Rear axle |
-| `rear-axle.l` | `rear-axle` | `LR` | slot | Rear axle L |
+| `rear-axle.lr` | `rear-axle` | `LR` | slot | Rear axle L |
 | `rear-hub` | | | system | Rear hub |
-| `rear-hub.l` | `rear-hub` | `LR` | assembly | Rear hub L |
-| `rear-hub.l.stud-set` | `rear-hub.l` | `LR` | sealed_stud_set | Rear hub L stud set |
+| `rear-hub.lr` | `rear-hub` | `LR` | hub | Rear hub L |
+| `rear-hub.lr.stud-set` | `rear-hub.lr` | `LR` | sealed_stud_set | Rear hub L stud set |
 | `rear-suspension` | | | system | Rear suspension |
-| `rear-suspension.l` | `rear-suspension` | `LR` | assembly | Rear suspension L |
-| `rear-suspension.l.arms` | `rear-suspension.l` | `LR` | slot | Arms |
-| `rear-suspension.l.coilover` | `rear-suspension.l` | `LR` | slot | Coilover |
+| `rear-suspension.lr` | `rear-suspension` | `LR` | assembly | Rear suspension L |
+| `rear-suspension.lr.arms` | `rear-suspension.lr` | `LR` | slot | Arms |
+| `rear-suspension.lr.coilover` | `rear-suspension.lr` | `LR` | slot | Coilover |
 | `rear-brakes` | | | system | Rear brakes |
-| `rear-brakes.l` | `rear-brakes` | `LR` | assembly | Rear brakes L |
-| `rear-brakes.l.rotor` | `rear-brakes.l` | `LR` | slot | Rotor |
-| `rear-brakes.l.pads` | `rear-brakes.l` | `LR` | slot | Pads |
-| `rear-brakes.l.caliper` | `rear-brakes.l` | `LR` | slot | Caliper |
+| `rear-brakes.lr` | `rear-brakes` | `LR` | brake | Rear brakes L |
+| `rear-brakes.lr.rotor` | `rear-brakes.lr` | `LR` | brake | Rotor |
+| `rear-brakes.lr.pads` | `rear-brakes.lr` | `LR` | brake | Pads |
+| `rear-brakes.lr.caliper` | `rear-brakes.lr` | `LR` | brake | Caliper |
 | `front-suspension` | | | system | Front suspension |
-| `front-suspension.l` | `front-suspension` | `LF` | assembly | Front suspension L |
-| `front-suspension.l.arms` | `front-suspension.l` | `LF` | slot | Arms |
-| `front-suspension.l.coilover` | `front-suspension.l` | `LF` | slot | Coilover |
+| `front-suspension.lf` | `front-suspension` | `LF` | assembly | Front suspension L |
+| `front-suspension.lf.arms` | `front-suspension.lf` | `LF` | slot | Arms |
+| `front-suspension.lf.coilover` | `front-suspension.lf` | `LF` | slot | Coilover |
 | `front-hub` | | | system | Front hub |
-| `front-hub.l` | `front-hub` | `LF` | assembly | Front hub L |
-| `front-hub.l.stud-set` | `front-hub.l` | `LF` | sealed_stud_set | Front hub L stud set |
+| `front-hub.lf` | `front-hub` | `LF` | hub | Front hub L |
+| `front-hub.lf.stud-set` | `front-hub.lf` | `LF` | sealed_stud_set | Front hub L stud set |
 | `front-brakes` | | | system | Front brakes |
-| `front-brakes.l` | `front-brakes` | `LF` | assembly | Front brakes L |
-| `front-brakes.l.rotor` | `front-brakes.l` | `LF` | slot | Rotor |
-| `front-brakes.l.pads` | `front-brakes.l` | `LF` | slot | Pads |
-| `front-brakes.l.caliper` | `front-brakes.l` | `LF` | slot | Caliper |
+| `front-brakes.lf` | `front-brakes` | `LF` | brake | Front brakes L |
+| `front-brakes.lf.rotor` | `front-brakes.lf` | `LF` | brake | Rotor |
+| `front-brakes.lf.pads` | `front-brakes.lf` | `LF` | brake | Pads |
+| `front-brakes.lf.caliper` | `front-brakes.lf` | `LF` | brake | Caliper |
 | `fluids` | | | system | Fluids |
 | `fluids.brake-fluid` | `fluids` | | fluid | Brake fluid |
 | `fluids.coolant` | `fluids` | | fluid | Coolant |
@@ -562,6 +567,7 @@ Fresh means not superseded and not stale. Older readings remain available for a 
 | `POST /api/cars/:id/components/:nodeId/identity` | `node_identity_rejected` | `vehicle_node` | `nodeId` | `params.nodeId` |
 | `POST /api/cars/:id/components/:nodeId/fitment` | `node_fitment_rejected` | `vehicle_node` | `nodeId` | `params.nodeId` |
 | `POST /api/cars/:id/components/:nodeId/wear-type` | `node_wear_type_rejected` | `vehicle_node` | `nodeId` | `params.nodeId` |
+| `POST /api/cars/:id/components/:nodeId/kind` | `vehicle_node_kind_rejected` | `vehicle_node` | `nodeId` | `params.nodeId` |
 | `POST /api/cars/:id/components/:nodeId/measurement-unit` | `measurement_unit_rejected` | `vehicle_node` | `nodeId` | `params.nodeId` |
 | `POST /api/cars/:id/components/:nodeId/measurement-limits` | `measurement_limit_rejected` | `vehicle_node` | `nodeId` | `params.nodeId` |
 | `POST /api/cars/:id/components/:nodeId/measurement-limits/carry-over` | `measurement_limit_carry_rejected` | `vehicle_node` | `nodeId` | `params.nodeId` |
@@ -574,6 +580,8 @@ Fresh means not superseded and not stale. Older readings remain available for a 
 | `GET /api/admin/tags/label-export.csv` | `tag_export_rejected` | `tag` | `tags` | the literal `tags` |
 | `POST /api/cars/:id/measurements/pit` | race-day allowed | | | |
 | `POST /api/cars/:id/measurements/check` | race-day allowed | | | |
+
+Success on the kind route is a separate audit, `vehicle_node_kind_changed`, with before and after, entity `params.nodeId`. It is written only when the CHECK allows the new kind.
 
 Pit and check still require a signed-in user before the body is parsed. A missing session is 401 and does not look up the node.
 
