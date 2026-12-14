@@ -10,7 +10,7 @@ Static phone-first mockups for a one-car team (2004 Nissan 350Z, NASA/SCCA). The
 
 Display type is Bebas Neue and the text is Josefin Sans. Both are OFL and sit under `fonts/`, so the preview works from disk with no network. If a font file is missing, the pages fall back to a condensed system face and a geometric sans.
 
-The team mark is a plain placeholder badge in `img/team-mark.svg`. Replace that one file when the final mark is ready. The pages do not draw a logo.
+The header mark is the DM Racing wordmark in `img/dm-racing-white.svg`. Team mark (DM Racing) supplied by Colton via Sarg, 2026-12-14. Do not modify. The wordmark text is Archivo converted to outlines, so no Archivo font file is bundled. The license is `fonts/OFL-archivo.txt`. See `img/LOGO-NOTICE.txt`.
 
 Open `index.html` in a browser. There is no build step.
 
@@ -26,7 +26,7 @@ The old prototype lives under `archive/prototype/`. These drafts do not modify i
 
 The index and the bottom nav lead with these five:
 
-1. Car overview — `overview.html`. The 2004 Nissan 350Z is the top of the screen, with one overall status chip. Brakes expands to pads, rotors, and fluid. Fluids and oils, tires, suspension, engine and drivetrain, and wheels and studs are separate sections. One chip per item. Missing data is Unknown. The team mark is the placeholder in `img/team-mark.svg`.
+1. Car overview — `overview.html`. The 2004 Nissan 350Z is the top of the screen, with one overall status chip. Brakes expands to pads, rotors, and fluid. Fluids and oils, tires, suspension, engine and drivetrain, and wheels and studs are separate sections. One chip per item. Missing data is Unknown. The header shows the DM Racing wordmark.
 2. Event prep — `event-prep.html`. Checklist. A critical defect blocks the screen.
 3. Session — `session-log.html`. Laps and engine hours are separate fields. A blank is not zero.
 4. Defects — `defects.html`. Report, triage, resolve. Only an admin can close a critical defect. Resolve still needs linked work or an inspection.
@@ -34,7 +34,7 @@ The index and the bottom nav lead with these five:
 
 ## Torque
 
-Lug nut torque is `80 ft-lb`, admin-editable on the stud rule. Source: `Owner's manual p. 6-6 · approved by Colton 2026-10-25`. The stud rule also shows `(2004 350Z owner's manual, third-party copy)`.
+Lug nut torque is `80 ft-lb`, admin-editable on the stud rule. Source: `Owner's manual p. 6-6 (third-party copy), Colton decision 2026-10-25 (relayed by Sarg)`.
 
 It appears on the event-prep lug-nut check, the maintenance log when Wheels is selected, the stud rule, and the stud sign-off. The stud-break log records the torque method in words and does not show this value.
 
@@ -68,7 +68,7 @@ Service rules are admin-editable and locked for race day. Restore is allowed onl
 - A measurement is none required, not stated, or an entered value. Not stated blocks commit.
 - Only an admin can close a critical defect.
 - Restore runs only into an empty system. A system that already has data is recovered from the command line, which archives the database first.
-- Lug nut torque is 80 ft-lb. Source: Owner's manual p. 6-6 · approved by Colton 2026-10-25. Admin can edit the value. Detail on the stud rule: (2004 350Z owner's manual, third-party copy).
+- Lug nut torque is 80 ft-lb. Source: Owner's manual p. 6-6 (third-party copy), Colton decision 2026-10-25 (relayed by Sarg). Admin can edit the value.
 - Wheel stud life: No calendar, lap or hour life. Managed by inspection plus failure data (owner decision 2026-10-25). Source: Colton decision 2026-10-25 (relayed by Sarg).
 - Any other rule or practice the owner has not approved shows as Proposed - not approved. No interval number is invented.
 
