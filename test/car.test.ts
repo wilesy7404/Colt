@@ -18,7 +18,18 @@ import {
   updateRule,
 } from '../src/maintenance.ts';
 import { actor, api, login, studFixture, tempDb, withServer } from './helpers.ts';
-import { createLooseComponent, linkPartCategory } from '../src/component-work.ts';
+import { createLooseComponent, linkPartCategory as setPartTracking } from '../src/component-work.ts';
+
+function linkPartCategory(
+  db: Parameters<typeof setPartTracking>[0],
+  actorUser: Parameters<typeof setPartTracking>[1],
+  partId: string,
+  input: Parameters<typeof setPartTracking>[3],
+) {
+  const linked = setPartTracking(db, actorUser, partId, input);
+  if (linked.catalogNumber) approveCatalogItem(db, actorUser, partId, 'Test fixture approval. Not a real source.');
+  return linked;
+}
 
 function createPart(db: Parameters<typeof insertPart>[0], actorUser: Parameters<typeof insertPart>[1], input: Parameters<typeof insertPart>[2]) {
   const part = insertPart(db, actorUser, input);
@@ -825,6 +836,7 @@ test('race-day routes: usage is idempotent, defects and checklists block readine
     const linked = await api(base, adminToken, 'POST', `/api/parts/${partId}/tracking`, { categoryId: 'brake-pads' });
     assert.equal(linked.status, 200);
     assert.equal(linked.body.part.trackingClass, 'counted');
+    approveCatalogItem(db, admin, partId, 'Test fixture approval. Not a real source.');
     assert.equal((await api(base, crewToken, 'POST', '/api/components', { partId })).status, 403);
     await api(base, adminToken, 'POST', '/api/stock-movements', { partId, movementType: 'receive', quantityDelta: 1 });
     const component = await api(base, adminToken, 'POST', '/api/components', { partId, physicalMark: 'A' });

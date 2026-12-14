@@ -76,8 +76,8 @@ function healthyPads(db: ReturnType<typeof tempDb>) {
     purchasingNotes: '',
     kitKind: 'none',
   });
-  approveCatalogItem(db, admin, part.id, 'Test fixture approval. Not a real source.');
   linkPartCategory(db, admin, part.id, { categoryId: 'brake-pads' });
+  approveCatalogItem(db, admin, part.id, 'Test fixture approval. Not a real source.');
   recordStockMovement(db, admin, {
     partId: part.id,
     movementType: 'receive',
@@ -370,8 +370,8 @@ test('a bulk top-up records quantity and unit, consumes stock only when committe
     purchasingNotes: '',
     kitKind: 'none',
   });
-  approveCatalogItem(db, admin, oil.id, 'Test fixture approval. Not a real source.');
   linkPartCategory(db, admin, oil.id, { categoryId: 'engine-oil' });
+  approveCatalogItem(db, admin, oil.id, 'Test fixture approval. Not a real source.');
   recordStockMovement(db, admin, {
     partId: oil.id,
     movementType: 'receive',
@@ -563,8 +563,8 @@ test('a bulk top-up records quantity and unit, consumes stock only when committe
     purchasingNotes: '',
     kitKind: 'none',
   });
-  approveCatalogItem(db, admin, pads.id, 'Test fixture approval. Not a real source.');
   linkPartCategory(db, admin, pads.id, { categoryId: 'brake-pads' });
+  approveCatalogItem(db, admin, pads.id, 'Test fixture approval. Not a real source.');
   const padRule = createRule(db, admin, ruleInput(pads.id, 'brake-pads', { name: 'Not a fluid' }));
   const counted = createDraftTransaction(db, admin, {
     idempotencyKey: 'counted-top',
@@ -626,11 +626,11 @@ test('tracking class cannot change once stock or movements exist', () => {
     purchasingNotes: '',
     kitKind: 'none',
   });
-  approveCatalogItem(db, admin, part.id, 'Test fixture approval. Not a real source.');
   const first = linkPartCategory(db, admin, part.id, { categoryId: 'suspension', trackingClass: 'counted' });
   assert.equal(first.trackingClass, 'counted');
   const changed = linkPartCategory(db, admin, part.id, { categoryId: 'suspension', trackingClass: 'serialized' });
   assert.equal(changed.trackingClass, 'serialized');
+  approveCatalogItem(db, admin, part.id, 'Test fixture approval. Not a real source.');
   recordStockMovement(db, admin, {
     partId: part.id,
     movementType: 'receive',

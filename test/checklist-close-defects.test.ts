@@ -41,8 +41,8 @@ function readyCar(db: ReturnType<typeof tempDb>) {
     purchasingNotes: '',
     kitKind: 'none',
   });
-  approveCatalogItem(db, admin, part.id, 'Test fixture approval. Not a real source.');
   linkPartCategory(db, admin, part.id, { categoryId: 'brake-pads' });
+  approveCatalogItem(db, admin, part.id, 'Test fixture approval. Not a real source.');
   recordStockMovement(db, admin, {
     partId: part.id,
     movementType: 'receive',

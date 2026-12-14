@@ -226,6 +226,7 @@ export function createKit(
   if (part.kit_kind !== 'sealed_stud_set' || part.sealed_set_size !== 5) {
     throw new AppError(400, 'Only sealed wheel-stud sets of five can be received as kits.', 'validation');
   }
+  assertCatalogApproved(db, part.id, 'received');
   const kitId = newId();
   const movementId = newId();
   const createdAt = nowIso();
@@ -262,18 +263,32 @@ export function setPartCatalogNumber(db: Store, actor: User, id: string, catalog
   const trimmed = catalogNumber.trim();
   if (!trimmed) throw new AppError(400, 'catalogNumber cannot be empty.', 'validation');
   const before = getPart(db, id);
+  const numberChanged = trimmed !== (before.catalog_number ?? '');
+  const resetApproval = numberChanged && before.catalog_status === 'approved';
+  const nextStatus = resetApproval ? 'draft' : before.catalog_status;
   const updatedAt = nowIso();
   try {
     withTransaction(db, () => {
-      const result = db.run('UPDATE parts SET catalog_number = ?, updated_at = ? WHERE id = ?', [trimmed, updatedAt, id]);
+      const result = db.run(
+        'UPDATE parts SET catalog_number = ?, catalog_status = ?, updated_at = ? WHERE id = ?',
+        [trimmed, nextStatus, updatedAt, id],
+      );
       if (Number(result.changes) !== 1) throw new AppError(404, 'Part was not found.', 'not_found');
       audit(db, {
         actorUserId: actor.id,
         action: 'part_updated',
         entityType: 'part',
         entityId: id,
-        before: { catalogNumber: before.catalog_number },
-        after: { catalogNumber: trimmed },
+        before: {
+          catalogNumber: before.catalog_number,
+          catalogStatus: before.catalog_status,
+          approvalSource: before.approval_source,
+        },
+        after: {
+          catalogNumber: trimmed,
+          catalogStatus: nextStatus,
+          approvalSource: before.approval_source,
+        },
       });
     });
   } catch (error) {
@@ -282,12 +297,16 @@ export function setPartCatalogNumber(db: Store, actor: User, id: string, catalog
   return mapPart(db, getPart(db, id));
 }
 
-/** Spec: only an approved catalog item may be consumed. Missing approval fails closed. */
-export function assertCatalogApprovedForConsume(db: Store, partId: string): void {
+/** Spec: only an approved catalog item may be received or consumed. Missing approval fails closed. */
+export function assertCatalogApproved(db: Store, partId: string, verb: 'consumed' | 'received'): void {
   const part = getPart(db, partId);
   if (part.catalog_status !== 'approved' || !part.catalog_number?.trim() || !part.approval_source?.trim()) {
-    throw new AppError(409, 'Only an approved catalog item can be consumed.', 'catalog_not_approved');
+    throw new AppError(409, `Only an approved catalog item can be ${verb}.`, 'catalog_not_approved');
   }
+}
+
+export function assertCatalogApprovedForConsume(db: Store, partId: string): void {
+  assertCatalogApproved(db, partId, 'consumed');
 }
 
 export function approveCatalogItem(db: Store, actor: User, id: string, approvalSource: string) {
@@ -305,6 +324,9 @@ export function approveCatalogItem(db: Store, actor: User, id: string, approvalS
   const source = approvalSource.trim();
   if (!source) throw new AppError(400, 'approvalSource is required.', 'validation');
   const part = getPart(db, id);
+  if (part.catalog_status === 'retired') {
+    throw new AppError(409, 'A retired catalog item cannot be approved.', 'catalog_retired');
+  }
   if (!part.catalog_number?.trim()) {
     throw new AppError(409, 'A catalog item needs a part number before it can be approved.', 'catalog_not_approved');
   }
@@ -319,7 +341,7 @@ export function approveCatalogItem(db: Store, actor: User, id: string, approvalS
       action: 'catalog_approved',
       entityType: 'part',
       entityId: id,
-      before: { catalogStatus: part.catalog_status },
+      before: { catalogStatus: part.catalog_status, approvalSource: part.approval_source },
       after: { catalogStatus: 'approved', approvalSource: source },
     });
   });
@@ -362,6 +384,7 @@ export function recordStockMovement(
   if (input.movementType === 'adjust' && !reason) {
     throw new AppError(400, 'An adjust movement requires a reason.', 'validation');
   }
+  if (input.movementType === 'receive') assertCatalogApproved(db, part.id, 'received');
   const id = newId();
   const createdAt = nowIso();
   try {

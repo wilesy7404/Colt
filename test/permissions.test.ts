@@ -232,7 +232,7 @@ test('negative stock is refused and a stud part number can be filled in later', 
 });
 
 test('a stud install is refused until an administrator approves the catalog item', async () => {
-  await withServer(async ({ base }) => {
+  await withServer(async ({ db, base }) => {
     const adminToken = await login(base, 'admin');
     const crewToken = await login(base, 'crew');
     const vehicleId = (await api(base, adminToken, 'GET', '/api/vehicles')).body.vehicles[0].id as string;
@@ -247,6 +247,15 @@ test('a stud install is refused until an administrator approves the catalog item
     const listed = await api(base, adminToken, 'GET', '/api/parts');
     const listedPart = listed.body.parts.find((part: { id: string }) => part.id === partId);
     assert.equal(listedPart.catalogStatus, 'draft');
+    const refusedKit = await api(base, adminToken, 'POST', '/api/kits', { partId, humanLabel: 'BAG-HTTP' });
+    assert.equal(refusedKit.status, 409);
+    assert.equal(refusedKit.body.error, 'catalog_not_approved');
+    const crewEmpty = await api(base, crewToken, 'POST', `/api/parts/${partId}/approve`, {});
+    assert.equal(crewEmpty.status, 403);
+    const approvedFirst = await api(base, adminToken, 'POST', `/api/parts/${partId}/approve`, {
+      approvalSource: 'Test fixture approval. Not a real source.',
+    });
+    assert.equal(approvedFirst.status, 200);
     const kit = await api(base, adminToken, 'POST', '/api/kits', { partId, humanLabel: 'BAG-HTTP' });
     assert.equal(kit.status, 201);
     const rule = await api(base, adminToken, 'POST', '/api/maintenance-rules', {
@@ -280,6 +289,7 @@ test('a stud install is refused until an administrator approves the catalog item
       },
     });
     assert.equal(draft.status, 201);
+    db.run(`UPDATE parts SET catalog_status = 'draft' WHERE id = ?`, [partId]);
     const blocked = await api(base, adminToken, 'POST', `/api/maintenance-transactions/${draft.body.transaction.id}/commit`);
     assert.equal(blocked.status, 409);
     assert.equal(blocked.body.error, 'catalog_not_approved');

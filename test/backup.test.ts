@@ -7,7 +7,7 @@ import { linkPartCategory } from '../src/component-work.ts';
 import { openDatabase } from '../src/db.ts';
 import { AppError } from '../src/errors.ts';
 import { createUser, login as loginUser, LOCAL_DEV_CREW_PASSWORD } from '../src/auth.ts';
-import { createKit, createPart, openKit, recordStockMovement } from '../src/inventory.ts';
+import { approveCatalogItem, createKit, createPart, recordStockMovement } from '../src/inventory.ts';
 import { receiveSerializedUnit } from '../src/ledger.ts';
 import {
   commitTransaction,
@@ -181,6 +181,7 @@ test('export and restore round-trip every table except the new restore audit row
     kitKind: 'none',
   });
   linkPartCategory(db, admin, oil.id, { categoryId: 'engine-oil' });
+  approveCatalogItem(db, admin, oil.id, 'Test fixture approval. Not a real source.');
   recordStockMovement(db, admin, {
     partId: oil.id,
     movementType: 'receive',
@@ -282,6 +283,7 @@ test('export and restore round-trip every table except the new restore audit row
     purchasingNotes: '',
     kitKind: 'none',
   });
+  approveCatalogItem(db, admin, counted.id, 'Test fixture approval. Not a real source.');
   db.run(
     `INSERT INTO components (id, part_id, kit_id, status, physical_mark, notes, created_at, updated_at)
      VALUES (?, ?, NULL, 'in_stock', '', '', ?, ?)`,

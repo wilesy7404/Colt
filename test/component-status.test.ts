@@ -39,8 +39,8 @@ test('component status is derived from installations, assessment, defects, and t
     purchasingNotes: '',
     kitKind: 'none',
   });
-  approveCatalogItem(db, admin, part.id, 'Test fixture approval. Not a real source.');
   linkPartCategory(db, admin, part.id, { categoryId: 'brake-pads' });
+  approveCatalogItem(db, admin, part.id, 'Test fixture approval. Not a real source.');
   recordStockMovement(db, admin, {
     partId: part.id,
     movementType: 'receive',
@@ -226,8 +226,8 @@ test('component status is derived from installations, assessment, defects, and t
     purchasingNotes: '',
     kitKind: 'none',
   });
-  approveCatalogItem(db, admin, oil.id, 'Test fixture approval. Not a real source.');
   linkPartCategory(db, admin, oil.id, { categoryId: 'engine-oil' });
+  approveCatalogItem(db, admin, oil.id, 'Test fixture approval. Not a real source.');
   recordStockMovement(db, admin, {
     partId: oil.id,
     movementType: 'receive',
@@ -349,8 +349,8 @@ test('a component with no matching rule stays unknown', () => {
     purchasingNotes: '',
     kitKind: 'none',
   });
-  approveCatalogItem(db, admin, part.id, 'Test fixture approval. Not a real source.');
   linkPartCategory(db, admin, part.id, { categoryId: 'brake-pads' });
+  approveCatalogItem(db, admin, part.id, 'Test fixture approval. Not a real source.');
   recordStockMovement(db, admin, {
     partId: part.id,
     movementType: 'receive',

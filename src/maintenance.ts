@@ -195,7 +195,11 @@ export function createRule(db: Store, actor: User, input: RuleWrite) {
   }
   assertAdmin(actor, 'Race-day users cannot create or change maintenance rules.');
   validateRuleWrite(db, input);
-  rejectVehicleRuleLinkedToStudPart(db, actor, input);
+  rejectVehicleRuleLinkedToStudPart(db, actor, input, {
+    action: 'rule_create_rejected',
+    entityType: 'part',
+    entityId: input.partId ?? 'none',
+  });
   const id = newId();
   const createdAt = nowIso();
   try {
@@ -281,6 +285,11 @@ export function updateRule(db: Store, actor: User, id: string, input: RuleWrite)
     }
   }
   validateRuleWrite(db, input);
+  rejectVehicleRuleLinkedToStudPart(db, actor, input, {
+    action: 'rule_update_rejected',
+    entityType: 'maintenance_rule',
+    entityId: id,
+  });
   const updatedAt = nowIso();
   try {
     withTransaction(db, () => {
@@ -333,16 +342,21 @@ export function updateRule(db: Store, actor: User, id: string, input: RuleWrite)
   return mapRule(getRule(db, id));
 }
 
-function rejectVehicleRuleLinkedToStudPart(db: Store, actor: User, input: RuleWrite): void {
+function rejectVehicleRuleLinkedToStudPart(
+  db: Store,
+  actor: User,
+  input: RuleWrite,
+  record: { action: string; entityType: string; entityId: string },
+): void {
   const kind = input.ruleKind === 'sealed_stud_set' ? 'sealed_stud_set' : 'vehicle';
   if (kind === 'sealed_stud_set' || !input.partId) return;
   const part = one<{ kit_kind: string }>(db, 'SELECT kit_kind FROM parts WHERE id = ?', [input.partId]);
   if (part?.kit_kind !== 'sealed_stud_set') return;
   audit(db, {
     actorUserId: actor.id,
-    action: 'rule_create_rejected',
-    entityType: 'part',
-    entityId: input.partId,
+    action: record.action,
+    entityType: record.entityType,
+    entityId: record.entityId,
     after: { status: 409, ruleKind: 'vehicle', reason: 'A vehicle rule cannot be linked to a sealed stud part.' },
   });
   throw new AppError(409, 'A vehicle rule cannot be linked to a sealed stud part.', 'stud_rule_link');
