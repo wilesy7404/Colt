@@ -1,6 +1,6 @@
 # Race Team Maintenance
 
-Phase 1 ledger for a one-car road-course team (2004 Nissan 350Z, NASA/SCCA). It is a local API and SQLite database with server-enforced roles, stable record IDs, sealed wheel-stud sets of five, all-or-nothing replacement commits, and a tested backup/restore path.
+Phase 1 ledger for a one-car road-course team (2003 Nissan 350Z, NASA/SCCA). It is a local API and SQLite database with server-enforced roles, stable record IDs, sealed wheel-stud sets of five, all-or-nothing replacement commits, and a tested backup/restore path.
 
 The old browser prototype is archived under `archive/prototype/` for reference. It is not the application, and the API does not serve that directory. `PROJECT_HANDOFF.md` is still the product requirements document.
 
@@ -32,7 +32,7 @@ Then open `http://localhost:8080`.
 
 The first launch creates `data/maintenance.sqlite`. It seeds:
 
-- The vehicle identity only (2004 Nissan 350Z). Lap and engine-hour totals stay empty until a session is recorded. There is no maintenance history.
+- The vehicle identity only (2003 Nissan 350Z). Lap and engine-hour totals stay empty until a session is recorded. There is no maintenance history.
 - Two local users, if the user table is empty.
 
 Default local passwords (DEV ONLY - not for real data or networks). The server log prints that label and a password only for an account that was actually created with the default on that launch:
