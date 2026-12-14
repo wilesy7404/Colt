@@ -9,7 +9,10 @@ import { AppError } from './errors.ts';
 
 const RESULTS = new Set(['pass', 'fail', 'not_checked']);
 
-export type ChecklistCloseOptions = { failAfterEffects?: boolean };
+/** Callbacks for the close transaction. HTTP handlers do not pass this. */
+export type ChecklistCloseHooks = {
+  afterEffects?: () => void;
+};
 
 export function createChecklistTemplate(db: Store, actor: User, input: { name: string; notes: string }) {
   assertAdmin(actor, 'Only an administrator can define checklist templates.');
@@ -204,11 +207,11 @@ export function recordChecklistResult(
   return one(db, 'SELECT * FROM checklist_run_items WHERE id = ?', [item.id]);
 }
 
-export function completeChecklistRun(db: Store, actor: User, runId: string, idempotencyKey?: string, options?: ChecklistCloseOptions) {
-  return closeChecklistRun(db, actor, runId, 'completed', idempotencyKey, options);
+export function completeChecklistRun(db: Store, actor: User, runId: string, idempotencyKey?: string, hooks: ChecklistCloseHooks = {}) {
+  return closeChecklistRun(db, actor, runId, 'completed', idempotencyKey, hooks);
 }
 
-export function abandonChecklistRun(db: Store, actor: User, runId: string, idempotencyKey?: string, options?: ChecklistCloseOptions) {
+export function abandonChecklistRun(db: Store, actor: User, runId: string, idempotencyKey?: string, hooks: ChecklistCloseHooks = {}) {
   const run = one<{ id: string; status: string }>(db, 'SELECT id, status FROM checklist_runs WHERE id = ?', [runId]);
   if (!run) throw new AppError(404, 'Checklist run was not found.', 'not_found');
   if (actor.role !== 'administrator') {
@@ -222,7 +225,7 @@ export function abandonChecklistRun(db: Store, actor: User, runId: string, idemp
     });
     throw new AppError(403, 'Only an administrator can abandon a checklist run.', 'forbidden');
   }
-  return closeChecklistRun(db, actor, runId, 'abandoned', idempotencyKey, options);
+  return closeChecklistRun(db, actor, runId, 'abandoned', idempotencyKey, hooks);
 }
 
 export function listChecklistRuns(db: Store) {
@@ -301,7 +304,7 @@ function closeChecklistRun(
   runId: string,
   next: 'completed' | 'abandoned',
   idempotencyKey: string | undefined,
-  options?: ChecklistCloseOptions,
+  hooks: ChecklistCloseHooks = {},
 ) {
   if (!actor?.id?.trim()) {
     throw new AppError(403, 'A checklist close must be attributed to the signed-in user.', 'forbidden');
@@ -370,7 +373,7 @@ function closeChecklistRun(
         closeEventId,
         includeIncomplete: next === 'abandoned',
       });
-      if (options?.failAfterEffects) throw new Error('close boom');
+      hooks.afterEffects?.();
       audit(db, {
         actorUserId: actor.id,
         action: next === 'completed' ? 'checklist_run_completed' : 'checklist_run_abandoned',
