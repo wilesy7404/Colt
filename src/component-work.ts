@@ -39,13 +39,8 @@ type RuleLike = {
   procedure_revision: string;
 };
 
-export function ruleUsesSealedStudSet(db: Store, rule: { part_id: string | null; rule_kind?: string }): boolean {
-  if (rule.rule_kind === 'sealed_stud_set') return true;
-  if (!rule.part_id) return false;
-  const part = one<{ kit_kind: string }>(db, 'SELECT kit_kind FROM parts WHERE id = ?', [rule.part_id]);
-  if (!part) return true;
-  if (part.kit_kind === 'none') return false;
-  return true;
+export function ruleUsesSealedStudSet(_db: Store, rule: { rule_kind?: string }): boolean {
+  return rule.rule_kind === 'sealed_stud_set';
 }
 
 export function linkPartCategory(

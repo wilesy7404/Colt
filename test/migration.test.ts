@@ -299,3 +299,112 @@ test('a forced failure during the version 7 upgrade leaves the database at versi
   assert.equal((db.one(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'stock_events'`) as { name: string }).name, 'stock_events');
   db.close();
 });
+
+function seedPerStudCorner(db: ReturnType<typeof v6Database>, mode: 'one' | 'split'): void {
+  const now = '2024-07-01T00:00:00.000Z';
+  db.run(
+    `INSERT INTO users (id, username, display_name, role, password_hash, active, created_at, updated_at)
+     VALUES ('user-slot', 'slot-admin', 'Admin', 'administrator', 'hash', 1, ?, ?)`,
+    [now, now],
+  );
+  db.run(
+    `INSERT INTO vehicles (
+      id, name, year, make, model, notes, laps_total, engine_hours_total, usage_tracking_started_at, created_at, updated_at
+    ) VALUES ('veh-slot', '350Z', 2004, 'Nissan', '350Z', '', NULL, NULL, NULL, ?, ?)`,
+    [now, now],
+  );
+  db.run(
+    `INSERT INTO parts (
+      id, catalog_number, description, unit_of_measure, category, kit_kind, sealed_set_size, created_at, updated_at
+    ) VALUES ('part-slot', 'SLOT-1', 'Wheel stud set', 'sealed set of 5', 'wheel-stud', 'sealed_stud_set', 5, ?, ?)`,
+    [now, now],
+  );
+  const kitFor = (index: number) => (mode === 'one' ? 'kit-slot' : index <= 3 ? 'kit-a' : 'kit-b');
+  for (const kitId of mode === 'one' ? ['kit-slot'] : ['kit-a', 'kit-b']) {
+    db.run(
+      `INSERT INTO kits (
+        id, human_label, part_id, status, location, notes, created_at, updated_at
+      ) VALUES (?, ?, 'part-slot', 'consumed', '', 'one bag', ?, ?)`,
+      [kitId, `BAG-${kitId}`, now, now],
+    );
+  }
+  db.run(
+    `INSERT INTO maintenance_transactions (
+      id, idempotency_key, vehicle_id, rule_id, kind, status, payload_json, recorded_signoffs_json,
+      created_by_user_id, created_at, committed_at, committed_by_user_id
+    ) VALUES ('txn-slot', 'txn-slot', 'veh-slot', NULL, 'initial_installation', 'committed', '{}', '[]', 'user-slot', ?, ?, 'user-slot')`,
+    [now, now],
+  );
+  db.run(
+    `INSERT INTO audit_records (id, actor_user_id, action, entity_type, entity_id, before_json, after_json, created_at)
+     VALUES ('audit-slot', 'user-slot', 'kept_history', 'installation', 'inst-slot-1', NULL, '{"kept":true}', ?)`,
+    [now],
+  );
+  for (let index = 1; index <= 5; index += 1) {
+    const componentId = `comp-slot-${index}`;
+    db.run(
+      `INSERT INTO components (id, part_id, kit_id, status, physical_mark, notes, created_at, updated_at)
+       VALUES (?, 'part-slot', ?, 'installed', '', 'stud note', ?, ?)`,
+      [componentId, kitFor(index), now, now],
+    );
+    db.run(
+      `INSERT INTO installations (
+        id, component_id, vehicle_id, position, installed_at, installed_by_user_id, lap_reading, engine_hours_reading,
+        measurements_json, procedure_source, procedure_revision, notes, status, maintenance_transaction_id, created_at
+      ) VALUES (?, ?, 'veh-slot', ?, ?, 'user-slot', NULL, NULL, '{}', 'old source', 'v6', 'hole notes', 'active', 'txn-slot', ?)`,
+      [`inst-slot-${index}`, componentId, `LF-${index}`, now, now],
+    );
+  }
+}
+
+test('a version 6 database converts agreeing LF-1 through LF-5 rows into one set and keeps the original rows', () => {
+  const db = v6Database();
+  seedPerStudCorner(db, 'one');
+  migrate(db);
+  assert.equal(schemaVersion(db), '7');
+  const originals = db.many(
+    `SELECT id, position, component_id, kit_id, notes, measurements_json, status
+     FROM installations WHERE id LIKE 'inst-slot-%' ORDER BY position`,
+  ) as { id: string; position: string; component_id: string; kit_id: string; notes: string; measurements_json: string; status: string }[];
+  assert.deepEqual(originals.map((row) => row.position), ['LF-1', 'LF-2', 'LF-3', 'LF-4', 'LF-5']);
+  assert.equal(originals.every((row) => row.kit_id === 'kit-slot' && row.notes === 'hole notes' && row.measurements_json === '{}' && row.status === 'superseded'), true);
+  assert.equal(originals[0].component_id, 'comp-slot-1');
+  const setRow = db.one(
+    `SELECT position, component_id, kit_id, notes, status FROM installations WHERE position = 'LF' AND kit_id = 'kit-slot'`,
+  ) as { position: string; component_id: string | null; kit_id: string; notes: string; status: string };
+  assert.equal(setRow.position, 'LF');
+  assert.equal(setRow.component_id, null);
+  assert.equal(setRow.notes, 'hole notes');
+  assert.equal(setRow.status, 'active');
+  assert.equal((db.one(`SELECT COUNT(*) AS c FROM components`) as { c: number }).c, 5);
+  assert.equal((db.one(`SELECT COUNT(*) AS c FROM stock_movements`) as { c: number }).c, 0);
+  const audit = db.one(
+    `SELECT before_json, after_json FROM audit_records WHERE action = 'per_stud_rows_converted'`,
+  ) as { before_json: string; after_json: string };
+  assert.match(audit.before_json, /LF-1/);
+  assert.match(audit.after_json, /kit-slot/);
+  assert.equal((db.one(`SELECT after_json FROM audit_records WHERE id = 'audit-slot'`) as { after_json: string }).after_json, '{"kept":true}');
+  db.close();
+});
+
+test('a version 6 database with per-stud rows that do not name one kit rolls back unchanged', () => {
+  const db = v6Database();
+  seedPerStudCorner(db, 'split');
+  assert.throws(
+    () => migrate(db),
+    /Refusing to migrate per-stud rows at LF/,
+  );
+  assert.equal(schemaVersion(db), '6');
+  assert.equal(userVersion(db), 6);
+  const columns = db.many(`PRAGMA table_info(installations)`) as { name: string }[];
+  assert.equal(columns.some((column) => column.name === 'kit_id'), false);
+  const rows = db.many(
+    `SELECT id, position, status, notes FROM installations ORDER BY position`,
+  ) as { id: string; position: string; status: string; notes: string }[];
+  assert.deepEqual(rows.map((row) => row.position), ['LF-1', 'LF-2', 'LF-3', 'LF-4', 'LF-5']);
+  assert.equal(rows.every((row) => row.status === 'active' && row.notes === 'hole notes'), true);
+  assert.equal((db.one(`SELECT COUNT(*) AS c FROM components`) as { c: number }).c, 5);
+  assert.equal((db.one(`SELECT COUNT(*) AS c FROM audit_records`) as { c: number }).c, 1);
+  assert.equal(db.one(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'stock_units'`), undefined);
+  db.close();
+});

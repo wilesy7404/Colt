@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { assessVehicle } from '../src/assessment.ts';
+import { ruleUsesSealedStudSet } from '../src/component-work.ts';
 import { createPart } from '../src/inventory.ts';
-import { createRule, listRules, recordInspection } from '../src/maintenance.ts';
+import { createRule, getRule, listRules, recordInspection } from '../src/maintenance.ts';
 import { actor, api, login, tempDb, withServer } from './helpers.ts';
 
 function blankLife(extra: Record<string, unknown> = {}) {
@@ -134,6 +135,7 @@ test('an engine-oil rule keeps a Colton-decision source and stays one car-level 
   const linkedItems = assessVehicle(db, vehicleId).items.filter((item) => item.ruleId === linked.id);
   assert.equal(linkedItems.length, 1);
   assert.equal(linkedItems[0].corner, null);
+  assert.equal(ruleUsesSealedStudSet(db, getRule(db, linked.id)), false);
   const marked = createRule(db, admin, {
     ...blankLife({ lapInterval: null }),
     name: 'Corner set',
@@ -141,6 +143,7 @@ test('an engine-oil rule keeps a Colton-decision source and stays one car-level 
     ruleKind: 'sealed_stud_set',
   });
   const markedItems = assessVehicle(db, vehicleId).items.filter((item) => item.ruleId === marked.id);
+  assert.equal(ruleUsesSealedStudSet(db, getRule(db, marked.id)), true);
   assert.deepEqual(markedItems.map((item) => item.corner), ['LF', 'RF', 'LR', 'RR']);
   assert.equal(markedItems.every((item) => item.status === 'unknown'), true);
   db.close();

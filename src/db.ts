@@ -830,8 +830,219 @@ function upgradeInventory(db: Store, options: MigrateOptions = {}): void {
   `);
   db.exec('DROP TABLE removals');
   db.exec('ALTER TABLE removals_v6 RENAME TO removals');
+  convertPerStudInstallations(db);
   dropTriggers(db);
   db.exec(triggersSql);
+}
+
+type PerStudInstallation = {
+  id: string;
+  component_id: string | null;
+  vehicle_id: string;
+  position: string;
+  installed_at: string;
+  installed_by_user_id: string;
+  lap_reading: number | null;
+  engine_hours_reading: number | null;
+  measurements_json: string;
+  procedure_source: string;
+  procedure_revision: string;
+  notes: string;
+  status: string;
+  maintenance_transaction_id: string;
+  created_at: string;
+  component_kit_id: string | null;
+};
+
+type PerStudRemoval = {
+  id: string;
+  installation_id: string;
+  removed_at: string;
+  removed_by_user_id: string;
+  lap_reading: number | null;
+  engine_hours_reading: number | null;
+  reason: string;
+  disposition: string;
+  failure_evidence_notes: string;
+  notes: string;
+  maintenance_transaction_id: string;
+  created_at: string;
+};
+
+/**
+ * Old installs stored five rows, LF-1 through LF-5. A set-level row is written only when those
+ * five already name one kit through their components and agree on the install facts. The original
+ * rows stay, with that known kit id. Anything else rolls the upgrade back.
+ */
+function convertPerStudInstallations(db: Store): void {
+  const slotRows = db.many<PerStudInstallation>(
+    `SELECT i.id, i.component_id, i.vehicle_id, i.position, i.installed_at, i.installed_by_user_id,
+            i.lap_reading, i.engine_hours_reading, i.measurements_json, i.procedure_source,
+            i.procedure_revision, i.notes, i.status, i.maintenance_transaction_id, i.created_at,
+            c.kit_id AS component_kit_id
+     FROM installations i
+     LEFT JOIN components c ON c.id = i.component_id
+     WHERE i.position GLOB 'L[FR]-[1-5]' OR i.position GLOB 'R[FR]-[1-5]'`,
+  );
+  if (slotRows.length === 0) return;
+  const groups = new Map<string, PerStudInstallation[]>();
+  for (const row of slotRows) {
+    const corner = row.position.slice(0, 2);
+    const key = `${row.vehicle_id}|${corner}|${row.maintenance_transaction_id}|${row.status}`;
+    const list = groups.get(key) ?? [];
+    list.push(row);
+    groups.set(key, list);
+  }
+  for (const rows of groups.values()) {
+    const corner = rows[0].position.slice(0, 2);
+    const indexes = rows.map((row) => row.position.slice(3)).sort().join(',');
+    const kitIds = new Set(rows.map((row) => row.component_kit_id));
+    const shared = (pick: (row: PerStudInstallation) => unknown) => rows.every((row) => pick(row) === pick(rows[0]));
+    const kitId = rows[0].component_kit_id;
+    if (
+      rows.length !== 5
+      || indexes !== '1,2,3,4,5'
+      || kitIds.size !== 1
+      || !kitId
+      || !shared((row) => row.installed_at)
+      || !shared((row) => row.installed_by_user_id)
+      || !shared((row) => row.lap_reading)
+      || !shared((row) => row.engine_hours_reading)
+      || !shared((row) => row.measurements_json)
+      || !shared((row) => row.procedure_source)
+      || !shared((row) => row.procedure_revision)
+      || !shared((row) => row.notes)
+    ) {
+      throw new Error(
+        `Refusing to migrate per-stud rows at ${corner}. Those rows do not share one known kit and the same install facts, so a set-level record would be a guess. The upgrade is rolled back and the rows are unchanged.`,
+      );
+    }
+    const ids = rows.map((row) => row.id);
+    const removals = db.many<PerStudRemoval>(
+      `SELECT id, installation_id, removed_at, removed_by_user_id, lap_reading, engine_hours_reading,
+              reason, disposition, failure_evidence_notes, notes, maintenance_transaction_id, created_at
+       FROM removals WHERE installation_id IN (${ids.map(() => '?').join(',')})`,
+      ids,
+    );
+    if (rows[0].status === 'active' && removals.length > 0) {
+      throw new Error(
+        `Refusing to migrate per-stud rows at ${corner}. Active stud rows already have removals, so a set-level record would drop or invent history. The upgrade is rolled back and the rows are unchanged.`,
+      );
+    }
+    if (rows[0].status !== 'active' && removals.length !== 5) {
+      throw new Error(
+        `Refusing to migrate per-stud rows at ${corner}. The five stud rows are not all still installed and do not all have a removal. The upgrade is rolled back and the rows are unchanged.`,
+      );
+    }
+    const removalShared = (pick: (row: PerStudRemoval) => unknown) =>
+      removals.every((row) => pick(row) === pick(removals[0]));
+    if (
+      removals.length === 5
+      && (
+        !removalShared((row) => row.removed_at)
+        || !removalShared((row) => row.removed_by_user_id)
+        || !removalShared((row) => row.lap_reading)
+        || !removalShared((row) => row.engine_hours_reading)
+        || !removalShared((row) => row.reason)
+        || !removalShared((row) => row.disposition)
+        || !removalShared((row) => row.failure_evidence_notes)
+        || !removalShared((row) => row.notes)
+        || !removalShared((row) => row.maintenance_transaction_id)
+      )
+    ) {
+      throw new Error(
+        `Refusing to migrate per-stud rows at ${corner}. The five removals do not agree, so one set-level removal would be a guess. The upgrade is rolled back and the rows are unchanged.`,
+      );
+    }
+    const already = db.one<{ id: string }>(
+      `SELECT id FROM installations WHERE vehicle_id = ? AND position = ? AND status = 'active'`,
+      [rows[0].vehicle_id, corner],
+    );
+    if (rows[0].status === 'active' && already) {
+      throw new Error(
+        `Refusing to migrate per-stud rows at ${corner}. That corner already has an active set-level installation. The upgrade is rolled back and the rows are unchanged.`,
+      );
+    }
+    const setId = newId();
+    const createdAt = [...rows.map((row) => row.created_at)].sort()[0];
+    for (const row of rows) {
+      db.run(`UPDATE installations SET kit_id = ?, status = ? WHERE id = ?`, [
+        kitId,
+        row.status === 'active' ? 'superseded' : row.status,
+        row.id,
+      ]);
+    }
+    db.run(
+      `INSERT INTO installations (
+        id, component_id, kit_id, vehicle_id, position, installed_at, installed_by_user_id, lap_reading,
+        engine_hours_reading, measurements_json, procedure_source, procedure_revision, notes, status,
+        maintenance_transaction_id, created_at
+      ) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        setId,
+        kitId,
+        rows[0].vehicle_id,
+        corner,
+        rows[0].installed_at,
+        rows[0].installed_by_user_id,
+        rows[0].lap_reading,
+        rows[0].engine_hours_reading,
+        rows[0].measurements_json,
+        rows[0].procedure_source,
+        rows[0].procedure_revision,
+        rows[0].notes,
+        rows[0].status === 'active' ? 'active' : rows[0].status,
+        rows[0].maintenance_transaction_id,
+        createdAt,
+      ],
+    );
+    if (removals.length === 5) {
+      for (const removal of removals) {
+        db.run(`UPDATE removals SET kit_id = ? WHERE id = ?`, [kitId, removal.id]);
+      }
+      db.run(
+        `INSERT INTO removals (
+          id, installation_id, component_id, kit_id, removed_at, removed_by_user_id, lap_reading,
+          engine_hours_reading, reason, disposition, failure_evidence_notes, notes,
+          maintenance_transaction_id, created_at
+        ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          newId(),
+          setId,
+          kitId,
+          removals[0].removed_at,
+          removals[0].removed_by_user_id,
+          removals[0].lap_reading,
+          removals[0].engine_hours_reading,
+          removals[0].reason,
+          removals[0].disposition,
+          removals[0].failure_evidence_notes,
+          removals[0].notes,
+          removals[0].maintenance_transaction_id,
+          [...removals.map((row) => row.created_at)].sort()[0],
+        ],
+      );
+    }
+    db.run(
+      `INSERT INTO audit_records (id, actor_user_id, action, entity_type, entity_id, before_json, after_json, created_at)
+       VALUES (?, ?, 'per_stud_rows_converted', 'installation', ?, ?, ?, ?)`,
+      [
+        newId(),
+        rows[0].installed_by_user_id,
+        setId,
+        JSON.stringify(rows.map((row) => ({
+          id: row.id,
+          position: row.position,
+          componentId: row.component_id,
+          notes: row.notes,
+          measurementsJson: row.measurements_json,
+          status: row.status,
+        }))),
+        JSON.stringify({ id: setId, position: corner, kitId, componentId: null }),
+        nowIso(),
+      ],
+    );
+  }
 }
 
 export function nowIso(): string {
