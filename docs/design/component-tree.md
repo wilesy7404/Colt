@@ -65,10 +65,15 @@ A closure table can be added later as a cache. It must not become a second paren
 | `position` | Null, or `LF`, `RF`, `LR`, `RR`. Not a stud index. `LF-1` style slots stay on installation history and are not nodes. |
 | `display_name` | Editable label. Admin only. Audited. |
 | `category_id` | Optional link to today's `component_categories` row. |
+| `catalog_node_id` | Optional. The OEM catalog row this car's node refers to. Null on a part the catalog does not have. |
+| `fitment` | `oem_fitted`, `replaced`, `added`, `removed`, `not_fitted`, or `unknown`. Default `unknown`. Section 8. |
+| `replaced_by_node_id` | Required when `fitment` is `replaced`. The node now on the car. |
 | `retired_at` | Null while the node is live. |
 | `created_at` | Server time. |
+| Identity revisions | Section 7. Brand, part number, and OEM number are append-only. A stored OEM number has a source. |
+| Tag | Not a column on the node. Section 9. A tag points at a physical component, kit, or stock unit. |
 
-There is no status column and no installed-part column. Both are read from existing rows so they cannot drift.
+There is no status column and no installed-part column. Both are read from existing rows so they cannot drift. `fitment` is stored. Tag counts sit beside the rollup and are not an input to it (section 10).
 
 **Cycle and depth.** The service rejects a cycle, a cross-vehicle parent, and a too-deep subtree before it writes, and returns a 409. A `BEFORE INSERT` and `BEFORE UPDATE OF parent_id` trigger repeats the walk and aborts the statement. The client is not part of the check. Depth counts the moved node and its descendants, not only the node itself. **Recommended cap: 8.** `Suspension > LF > coilover > spring` is depth 4. The cap is a guard against a bad parent, not a claim about the car. Confirm the number before implementation.
 
@@ -99,6 +104,8 @@ Own status is the worst linked fact. Rollup is the worst of the node's own statu
 `needs_action` > `watch` > `no_data` > `ok`
 
 `no_data` is never shown as `ok`. A parent that is fine on its own and has a child with no data rolls up to `no_data`. A node with no linked facts is `no_data`.
+
+Nodes with fitment `removed`, `not_fitted`, or `replaced` are left out of that worst-of walk and out of the tag counts. The API still returns them, labeled with that fitment. Their status word is never `ok` (section 8).
 
 Recommended map from today's records. This map is a decision until it is confirmed:
 
@@ -157,7 +164,7 @@ New nullable `vehicle_node_id` values are filled only when one node matches (the
 
 **Open on this step:** whether the upgrade also inserts four `sealed_stud_set` nodes (`lf-stud-set` and the other corners) under a `wheel-studs` root. The app already assesses those four corners. The alternative is to wait until the sample tree below is approved. Either way, zero stud children, and no kit is attached unless an active installation already has that corner's `kit_id`.
 
-The sample tree in section 6 is not inserted by the migration.
+The sample tree in section 6 is not inserted by the migration. Category nodes created here get `fitment = unknown`. The upgrade does not mark them `oem_fitted`. It does not read `data/local/`.
 
 ## 5. API
 
@@ -165,7 +172,7 @@ Reads require a signed-in user, same as component-status. Writes that change the
 
 | Method | Path | Who |
 | --- | --- | --- |
-| `GET` | `/api/cars/:id/components?depth=` | Any signed-in user. `depth` defaults to 1. Larger than the cap is a 400. Retired nodes are omitted unless `includeRetired=1`. Each node includes own status, rollup, and the installed part, component, kit, or stock unit when one exists. |
+| `GET` | `/api/cars/:id/components?depth=` | Any signed-in user. `depth` defaults to 1. Larger than the cap is a 400. Retired nodes are omitted unless `includeRetired=1`. Each node includes own status, rollup, tagged and untagged counts, and the installed part, component, kit, or stock unit when one exists. |
 | `GET` | `/api/cars/:id/components/:nodeId` | The node, its rollup, and its children. |
 | `GET` | `/api/cars/:id/components/:nodeId/history` | The union in section 3. |
 | `GET` | `/api/defects?vehicleNodeId=` | Existing defect list, filtered. `GET` on the node returns the same rows. |
@@ -173,6 +180,14 @@ Reads require a signed-in user, same as component-status. Writes that change the
 | `POST` | `/api/cars/:id/components` | Admin. Create. Same `stable_key` and same payload returns the original row. A different payload for that key is a 409. |
 | `POST` | `/api/cars/:id/components/:nodeId/reparent` | Admin. Body is the new parent id. |
 | `POST` | `/api/cars/:id/components/:nodeId/retire` | Admin. |
+| `GET` | `/api/tags/:tagId` | Any signed-in user. Lookup by the printed id. Unknown id is a 404. |
+| `POST` | `/api/tags` | Admin. Server allocates the next id. The client does not choose it. |
+| `POST` | `/api/tags/:tagId/assign` | Admin. First placement on one component, kit, or stock unit. |
+| `POST` | `/api/tags/:tagId/move` | Admin. |
+| `POST` | `/api/tags/:tagId/retire` | Admin. The id stays reserved. |
+| `GET` | `/api/tags/label-export.csv` | Admin. The Brady file in section 9. |
+| `POST` | `/api/cars/:id/components/:nodeId/identity` | Admin. Inserts one identity revision (section 7). |
+| `POST` | `/api/cars/:id/components/:nodeId/fitment` | Admin. Sets fitment. `replaced` requires the successor id. |
 
 The response includes the existing assessment readiness object and `certifiesSafety: false`.
 
@@ -180,7 +195,7 @@ Race-day users keep the actions they have now: sessions, inspections, defects, c
 
 ## 6. Sample tree
 
-Every row below is an example for Colton to approve. The label on every row is `SAMPLE`. Nothing here is an installed part, a date, an interval, a torque, a part number, or a history line. It is not inserted by the migration. It does not say the car has coilovers, a particular spring, or the electrical and body layout below. Those branches exist so the nesting shape can be approved or crossed out.
+Every row below is an example for Colton to approve. The label on every row is `SAMPLE`. Nothing here is an installed part, a date, an interval, a torque, a real part number, or a history line. This tree is not inserted by the migration. It does not say the car has coilovers, a particular spring, or the electrical and body layout below. Those branches exist so the nesting shape can be approved or crossed out. Section 8 is a separate fictional build that exercises fitment. It is not this car.
 
 Existing category keys are marked so a reviewer can see which sample rows match section 4.
 
@@ -213,6 +228,157 @@ Existing category keys are marked so a reviewer can see which sample rows match 
 
 The other three corners repeat the LF rows with `RF`, `LR`, and `RR`. They are the same kind of sample. Electrical, safety, and body have no children in this draft. Adding a child is an approval, not a guess. Brake fluid sits under brakes because that is its `group_key` today. Moving it under fluids is a re-parent after approval, not a second parent.
 
+## 7. Identity, OEM numbers, and verification
+
+OEM catalogs are three levels. They map onto node kinds:
+
+| Catalog level | Node `kind` | Part number |
+| --- | --- | --- |
+| System | `system` | None. The service rejects an OEM number on a system. |
+| Diagram group | `assembly` | None unless that group is sold as one assembly. |
+| Component callout | `slot`, `fluid`, or `sealed_stud_set` | The OEM number, when a source is stored with it. |
+
+`catalog_nodes` holds that structure. Rows are not per car. They have no VIN, no fitment, and no tag. A catalog row is not deleted and its number is not overwritten when this car uses a different part. `vehicle_nodes.catalog_node_id` points at it.
+
+`parts.catalog_number` stays the team stock number. It is a different column from the OEM number.
+
+Identity is append-only in `node_identity_revisions`. The current brand, part number, origin, and OEM number are the latest row for that attribute. A correction inserts a new row. `BEFORE UPDATE` and `BEFORE DELETE` on that table abort. The same transaction writes `audit_records` with the previous value and the new value. The old brand stays on the earlier row.
+
+Attributes are separate. A brand can be verified while the model or part number is still unverified.
+
+| Attribute | What it holds |
+| --- | --- |
+| `origin` | `oem`, `aftermarket`, `fabricated`, or null. Null means the origin is unknown. |
+| `brand` | Aftermarket or fabricator brand. Null when unknown. |
+| `part_number` | Model or part number for an aftermarket or fabricated part. Null when unknown. |
+| `oem_part_number` | Catalog callout. Null until a source is stored with it. |
+
+Verification is stored separately on `brand`, on `part_number`, and on `oem_part_number`:
+
+`unknown` | `unverified` | `verified_by_catalog` | `verified_by_physical_part` | `verified_by_owner`
+
+`unknown` stores a null value. `unverified` stores a value that nobody has confirmed. The three `verified_by_*` values require a non-null value. An optional `owner_note` can sit on any revision. The note is not a brand and not a part number. A sentence such as "probably brand X" stays in the note. The service does not copy it into `brand` or `part_number`, and it does not infer `origin`.
+
+`verified_by_owner` records who and when on the server. `recorded_by_user_id` is the signed-in user. `recorded_at` is server time. The service drops a client-supplied user id or timestamp. The CHECK requires `recorded_by_user_id` when verification is `verified_by_owner`. Catalog and physical verification also store the signed-in user, the same way. A file load cannot set any `verified_by_*` value (section 11).
+
+OEM number rule, on the revision row and again in the service before the write: a non-null `oem_part_number` requires `oem_source_catalog`, `oem_source_url`, and `oem_retrieved_at`, all non-blank. `oem_retrieved_at` is the server time of that save. The catalog's own edition date is a different fact and stays null until someone enters it. Placeholders only: number `SAMPLE-OEM-000`, catalog name `SAMPLE catalog`, URL `https://example.invalid/sample-catalog`.
+
+`origin = aftermarket` does not require a brand or a part number. Either one may be unknown. `origin = oem` leaves brand and aftermarket part number null. `origin = fabricated` leaves the OEM number null.
+
+## 8. Fitment on this car
+
+`fitment` is per vehicle node. It is not a delete of the catalog.
+
+| Value | Meaning |
+| --- | --- |
+| `oem_fitted` | That catalog callout is on the car as the OEM part. `origin` is `oem`. |
+| `replaced` | The catalog callout stays. It is not the part on the car. `replaced_by_node_id` points at the successor. |
+| `added` | On the car, and there is no catalog callout. `catalog_node_id` is null. |
+| `removed` | It was on this car and is off now. The catalog row stays. |
+| `not_fitted` | A catalog item this car's trim never had. `catalog_node_id` is set. |
+| `unknown` | Fitment is not confirmed. This is the default. |
+
+`removed` and `not_fitted` are different. Stripping a fitted interior is `removed`. A part the trim never included is `not_fitted`. Neither one deletes the catalog group.
+
+**(a) Aftermarket in place of OEM.** The OEM vehicle node remains, with `fitment = replaced` and a link to the successor. The successor is its own node. A coilover that stands in for a strut and a spring is `added` (no single callout) and both OEM nodes point at it. A 1:1 bushing swap is the same shape: the OEM bushing node is `replaced`, and the aftermarket bushing is the successor. The catalog number on the OEM node is unchanged.
+
+**(b) No OEM equivalent.** `fitment = added`, `catalog_node_id` null, no OEM node points at it. An oil cooler is this case.
+
+**(c) Removed or not fitted.** The group stays on the car's tree with that fitment. It is not a catalog delete.
+
+**(d) Unknown brand, number, or origin.** `origin` null, `brand` null, `part_number` null, verification `unknown`, note optional. Pads known by color, or rotors whose OEM-versus-aftermarket origin is not confirmed, use the note. The value columns stay null.
+
+**Rollup and counts.** A node with fitment `removed`, `not_fitted`, or `replaced` is omitted from the worst-of walk and from tagged and untagged counts. The payload still includes it, with `excludedFromRollup: true` and the fitment word. `rollupStatus` for that node is null. It is never `ok`. A parent does not become `ok` because those children were omitted. If nothing live remains, the parent is `no_data` unless its own evidence is worse. `unknown` fitment stays in the walk. A tag on a part that came off the car still exists; it is just not in that system's counts.
+
+### Fictional SAMPLE build
+
+This table is not the car. Every id starts with `SAMPLE`. Brands and numbers are placeholders. No VIN, no date, no torque. `verified_by_owner` names no person here; the server would store the signed-in user and server time.
+
+| Node | Fitment | Origin | Brand | Brand check | Part number | Number check | Note |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `SAMPLE-strut-lf` | `replaced` → `SAMPLE-coilover-lf` | `oem` | | | OEM `SAMPLE-OEM-000` | `unverified` | Source `SAMPLE catalog`, `https://example.invalid/sample-catalog` |
+| `SAMPLE-spring-lf` | `replaced` → `SAMPLE-coilover-lf` | `oem` | | | OEM `SAMPLE-OEM-001` | `unverified` | Same source |
+| `SAMPLE-coilover-lf` | `added` | `aftermarket` | `SAMPLE-BRAND` | `verified_by_owner` | | `unknown` | Successor of the strut and the spring |
+| `SAMPLE-bush-oem` | `replaced` → `SAMPLE-bush-am` | `oem` | | | OEM `SAMPLE-OEM-002` | `unverified` | Same source |
+| `SAMPLE-bush-am` | on the car; fitment word open | `aftermarket` | `SAMPLE-BRAND-B` | `verified_by_catalog` | `SAMPLE-PN-000` | `unverified` | Brand checked, number not. OEM node stays `replaced` |
+| `SAMPLE-oil-cooler` | `added` | `aftermarket` | `SAMPLE-BRAND-C` | `unverified` | | `unknown` | No catalog node |
+| `SAMPLE-interior` | `removed` | | | | | | Group stays. Excluded. Not `ok` |
+| `SAMPLE-floor-mats` | `not_fitted` | | | | | | Catalog item, never on this car. Excluded. Not `ok` |
+| `SAMPLE-pads-lf` | `unknown` | null | null | `unknown` | null | `unknown` | `SAMPLE: color only, yellow` |
+| `SAMPLE-rotors-lf` | `unknown` | null | null | `unknown` | null | `unknown` | `SAMPLE: OEM or aftermarket not confirmed` |
+| `SAMPLE-guess-brand` | `unknown` | null | null | `unknown` | null | `unknown` | `SAMPLE: probably brand X` |
+
+Brand correction on `SAMPLE-coilover-lf`, both rows kept:
+
+| Order | Attribute | Value | Verification |
+| --- | --- | --- | --- |
+| 1 | `brand` | `SAMPLE-BRAND-OLD` | `unverified` |
+| 2 | `brand` | `SAMPLE-BRAND` | `verified_by_owner` |
+
+The second row does not erase the first. Who and when on row 2 are the session user and server time, not fields in this file.
+
+The bushing successor is on the car and is not `oem_fitted`. Its OEM partner carries `replaced`. Case (b) is the oil cooler: `added`, and no `replaced` link. Open question: whether a 1:1 successor should use a fitment word of its own. This sample leaves that cell as "successor, on the car".
+
+## 9. Tag IDs
+
+A tag is our id, printed as a code on a Brady M211. The QR payload is that id and nothing else. No URL, because hosting is not chosen. The symbology is chosen in the Brady template. The payload is the same ASCII id either way.
+
+**Format.** `DM-` plus six digits, `DM-000123`. The server allocates the next integer in one transaction. The client does not send an id. `DM-000000` is never issued. A retired id is not issued again. A rolled-back allocate rolls the counter back. A committed id that is spoiled is retired, not deleted. CHECK `^DM-[0-9]{6}$`. **No check digit in this design.** The code is scanned, unknown ids are a 404, and the issued set will stay small next to a million values. A check digit can be a longer new form later. Old ids stay valid and are not reused. Confirm that choice.
+
+`tags`: `id`, current subject (`component_id`, `kit_id`, or `stock_unit_id`, at most one), `retired_at`, `label_exported_at`. Unassigned tags have all three subjects null. Delete is refused. `id` cannot change.
+
+One active tag per physical subject, in the database:
+
+```sql
+CREATE UNIQUE INDEX idx_tags_one_active_component
+ON tags(component_id) WHERE component_id IS NOT NULL AND retired_at IS NULL;
+```
+
+The same partial unique index for `kit_id` and for `stock_unit_id`. A sealed stud bag is one kit, so one tag, not five. A move onto a subject that already has an active tag is a 409. The service does not retire the old tag by itself.
+
+`tag_events` is append-only: `assigned`, `moved`, `retired`. No update and no delete. `assigned` has one destination and no source. `moved` has a source and a different destination. `retired` has a source and no destination. The tag row and the event are written in one transaction, with `audit_records`.
+
+**Brady CSV.** Generated from the database. It is not a file in git. Columns: `tag_id` (QR payload and the human line), `human_text` (the same id), `caption` (the node's display name, which may be blank). Default filter: `retired_at` is null and `label_exported_at` is null. `?reprint=1` includes tags already exported. Retired tags are omitted. Writing `label_exported_at` is an audit on the tag, not a fourth event kind. The admin confirms the export before that timestamp is set, so a failed download does not skip the tag next time.
+
+Untagged is a normal state. It is not `needs_action`, `watch`, `no_data`, or `ok`. It does not change readiness. Doc placeholders use `SAMPLE-DM-000001`, which fails the production pattern, so a sample id cannot be loaded as a printed tag.
+
+Assign, move, retire, and the CSV are administrator actions. A race-day user may `GET /api/tags/:tagId`. Whether race-day may assign a pre-printed tag during a job is open.
+
+## 10. Counts beside the rollup
+
+Each node returns `taggedCount` and `untaggedCount`, computed on read, same as status.
+
+The count is over physical subjects installed on live nodes in the subtree: `components`, sealed `kits`, and `stock_units`. A node with no physical subject is neither tagged nor untagged. Tagged means an active tag (`retired_at` null). Untagged means a subject with no active tag.
+
+Fitment `removed`, `not_fitted`, and `replaced` is skipped, same as the status walk. A parent sum adds its own subject, if it has one, to the children's counts. The sum is not a status. A system can be `ok` with many untagged parts, or `needs_action` with every part tagged.
+
+Status rollup is unchanged: worst of the node's own evidence and each included child, `needs_action` > `watch` > `no_data` > `ok`. `no_data` is never shown as `ok`.
+
+## 11. What is committed, and the local build file
+
+Public catalog numbers may be committed when each number has its source URL, catalog name, and retrieved time. That file is a catalog. It has no VIN, no tag id, no fitment, and no statement that a number is on this car. Research notes that already cite a published number with a source stay research. They are not seeds.
+
+The database holds this car. `*.sqlite*` is already gitignored. Also never committed, in seeds, fixtures, tests, or docs:
+
+- VIN, trim, and build month, once the owner enters them
+- Tag assignments and printed `DM-` ids
+- Installations, removals, defects, sessions, and other history of the real car
+- `verified_by_physical_part` and `verified_by_owner` results for the real car
+- The brand and part number actually fitted
+
+`docs/specs/inventory.md` already says the VIN is UNKNOWN. The `vehicles` table has year, make, and model, and no VIN column. Do not invent a VIN, a trim, or a build month. Catalog mapping depends on those three, and they are pending (open questions).
+
+**Generic SAMPLE build.** The only build in git is section 8. Every row is `SAMPLE`. Fixtures and tests, when they are written, use those placeholders and `https://example.invalid/sample-catalog`. A fixture tag id uses the `SAMPLE-DM-` prefix.
+
+**Local build.** The real sheet stays outside git.
+
+- Path: `data/local/*.json`. Proposed `.gitignore` line: `data/local/`. This branch does not add that line. `data/archive/` and `data/pre-restore/` are already ignored.
+- `prepareDatabase` in `src/bootstrap.ts` already seeds users, the vehicle identity, categories, and the stud rule. After that, the seeder looks for `data/local/*.json`. No file means it stops. It does not copy section 8 onto the car.
+- One transaction. Match on `stable_key`. The same file a second time does not insert a second revision when the latest value already matches. A changed brand inserts a new revision and leaves the old one.
+- The loader accepts `unknown` and `unverified` only. It rejects `verified_by_owner`, `verified_by_catalog`, and `verified_by_physical_part`. Those are API writes by a signed-in user.
+- The loader rejects a payload whose path is not under `data/local/`. It does not log the VIN or the file body.
+- Actor is null and the audit JSON says `systemGenerated: true`, the same shape as the version 8 migration abandon. It is not attributed to a user.
+
 ## Open questions / decisions needed
 
 1. **Container step.** Is "v9" a schema version, service code on today's `stock_units`, or a skip? Nothing in the repo names it.
@@ -229,13 +395,20 @@ The other three corners repeat the LF rows with `RF`, `LR`, and `RR`. They are t
 12. **`component-status` stays** as its own route. Say if it should become a tree projection instead.
 13. **Counted jobs with no component id.** The history shows part and quantity and an unknown serial. Confirm that is enough.
 14. **Single parent.** A shared part (brake fluid, a hub that is both suspension and a stud carrier) has one parent. The other view is a filter, not a second `parent_id`.
+15. **VIN, trim, and build month are pending.** The inventory spec leaves the VIN UNKNOWN. Trim and build month are not columns. Catalog mapping depends on all three. They stay empty until the owner enters them, and they belong in the database or `data/local/`, not in git.
+16. **1:1 successor fitment.** The sample leaves the aftermarket bushing as "on the car" and puts `replaced` on the OEM node. Confirm whether that successor needs its own fitment word.
+17. **Check digit.** This design prints `DM-` plus six digits and no check digit. Confirm before labels are ordered.
+18. **Race-day tag assign.** Lookup is allowed. Assign, move, and retire are admin. Confirm if a pre-printed tag may be stuck on during a race-day job.
+19. **`data/local/` gitignore.** The line is proposed. This branch does not add it.
 
 ## Limitations
 
-- This branch is a design note. Schema version 8 is unchanged.
-- Rollup `ok` and a green parent are not a statement that the car is safe to race.
-- The sample tree is not the car's build and must not be loaded as if it were.
-- No interval, torque, capacity, part number, brand, or maintenance date is in the sample. The seeded stud rule and lug-nut spec value stay where they are. This design does not add another.
+- This branch is a design note. Schema version 8 is unchanged. `data/local/` is not gitignored by this commit.
+- Rollup `ok` and a green parent are not a statement that the car is safe to race. `removed`, `not_fitted`, and `replaced` are never shown as `ok`.
+- The sample tree and the section 8 build are fictional. They must not be loaded as this car.
+- Part numbers and brands in this file are placeholders (`SAMPLE-OEM-000`, `SAMPLE-BRAND`, `SAMPLE-PN-000`). No interval, torque, capacity, or maintenance date is in the sample. The seeded stud rule and lug-nut spec value stay where they are.
+- A note that says "probably brand X" is not a brand. The service does not fill one in.
+- Brand history is the revision row. A later edit does not remove the earlier brand.
 - Bulk containers are specified and not implemented. Until that work lands, a fluid node has no container id.
 - Adjacency cannot put one node under two parents. The chosen parent is a product decision.
 - A parent stays `no_data` until every live child has real evidence. That is the rollup order, and it means a large branch will show `no_data` for a long time. That is honest, and it is a poor "all clear" lamp.
@@ -244,3 +417,6 @@ The other three corners repeat the LF rows with `RF`, `LR`, and `RR`. They are t
 - Race-day users cannot correct a wrong parent at the event. They can still record the work they can record today.
 - There is no offline queue, no mesh map, and no Postgres migration in this design. The cycle trigger would need a PL/pgSQL equivalent later, as `docs/migration-postgres.md` already says for the current triggers.
 - Ambiguous history is not backfilled. Those links stay null until a person attaches them.
+- Untagged parts do not change status. Tag counts are a separate pair of numbers.
+- The local build file is not implemented. Until `data/local/` is ignored, a real sheet placed there could be committed by mistake. Do not add that file.
+- VIN, trim, and build month are unknown. The OEM map in section 7 is a shape, not a catalog for a confirmed car.
