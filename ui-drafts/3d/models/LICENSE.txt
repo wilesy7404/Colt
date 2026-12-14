@@ -1,0 +1,20 @@
+350z.glb - placeholder Nissan 350Z (Z33, 2003) model
+=====================================================
+
+Model: "Nissan 350Z" (2003), glTF/GLB export
+Source repo:  https://github.com/vevalabs/openx-assets
+Source file:  src/vehicles/nissan_350z_2003/nissan_350z_2003.blend  (converted to GLB with Blender 5.3, no geometry changes)
+Asset licence (per the .xoma file): MPL-2.0 AND CC-BY-4.0
+
+Credits:
+  (c) 2026 Dogan Ulus <dogan.ulus@bogazici.edu.tr> - cleanup, rigging/part separation, asset packaging (vevalabs/openx-assets)
+  (c) 2023 Blue3D (https://sketchfab.com/Blueberry12) - original model "Nissan 350Z",
+      https://sketchfab.com/3d-models/nissan-350z-0b6b898a28364c389b0ac82e9b476f1a
+      licensed under Creative Commons Attribution 4.0 (https://creativecommons.org/licenses/by/4.0/)
+
+Required attribution (CC BY 4.0): "Nissan 350Z" by Blue3D (Sketchfab), adapted by Dogan Ulus (vevalabs/openx-assets),
+licensed CC BY 4.0 and MPL-2.0. Changes made: converted from .blend to .glb.
+MPL-2.0 text: https://www.mozilla.org/MPL/2.0/
+
+Notes: the model shows Nissan badges and a "VEVALABS" license-plate texture. Nissan and 350Z are trademarks of their owners;
+this is a stand-in model, not an endorsement.

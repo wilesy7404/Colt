@@ -86,11 +86,11 @@ function projectSpan(cam, vw, vh) {
 function safeFrame(phone, open) {
   const vw = Math.max(1, stage.clientWidth);
   const vh = Math.max(1, stage.clientHeight);
-  const top = phone ? 64 : 48;
+  const top = phone ? (open ? 96 : 108) : 48;
   let bottom = phone ? vh - 148 : vh - 20;
   let left = phone ? 8 : 16;
   let right = vw - (phone ? 8 : 16);
-  if (open && phone) bottom = vh * 0.44;
+  if (open && phone) bottom = vh * 0.46;
   if (open && !phone) right = vw * 0.56;
   return { vw, vh, top, bottom, left, right };
 }
@@ -99,8 +99,11 @@ function fitOrbit(azimuth, elevation, phone, open) {
   const frame = safeFrame(phone, open);
   const fov = phone ? 30 : 26;
   const aspect = frame.vw / frame.vh;
-  const maxW = Math.max(40, (frame.right - frame.left) * (phone ? 0.92 : 0.96));
-  const maxH = Math.max(40, (frame.bottom - frame.top) * 0.92);
+  const wide = phone ? 0.92 : 0.7;
+  let tall = phone && !open ? 0.72 : 0.94;
+  if (phone && !open && mode === 'tel') tall = 0.48;
+  const maxW = Math.max(40, (frame.right - frame.left) * wide);
+  const maxH = Math.max(40, (frame.bottom - frame.top) * tall);
   const aimX = (frame.left + frame.right) / 2;
   const aimY = (frame.top + frame.bottom) / 2;
   let dist = 8;
@@ -190,17 +193,28 @@ const tags = PARTS.map((part) => makeTag(part));
 const readouts = PARTS.filter((part) => part.corner).map((part) => makeReadout(part));
 const leaderLines = new Map();
 for (const item of [...tags, ...readouts]) {
+  const halo = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+  halo.setAttribute('stroke', '#ffffff');
+  halo.setAttribute('stroke-width', '4');
+  halo.setAttribute('stroke-linecap', 'round');
+  halo.setAttribute('vector-effect', 'non-scaling-stroke');
+  halo.setAttribute('opacity', '0');
   const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
   line.setAttribute('stroke', '#111111');
-  line.setAttribute('stroke-width', '1');
+  line.setAttribute('stroke-width', '1.25');
+  line.setAttribute('stroke-linecap', 'round');
   line.setAttribute('vector-effect', 'non-scaling-stroke');
   line.setAttribute('opacity', '0');
+  const ring = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+  ring.setAttribute('r', '4.5');
+  ring.setAttribute('fill', '#ffffff');
+  ring.setAttribute('opacity', '0');
   const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-  dot.setAttribute('r', '2.5');
+  dot.setAttribute('r', '2.4');
   dot.setAttribute('fill', '#111111');
   dot.setAttribute('opacity', '0');
-  leaders.append(line, dot);
-  leaderLines.set(item, { line, dot });
+  leaders.append(halo, line, ring, dot);
+  leaderLines.set(item, { halo, line, ring, dot });
 }
 
 tabPre.addEventListener('click', () => setMode('pre'));
@@ -208,6 +222,8 @@ tabTel.addEventListener('click', () => setMode('tel'));
 backBtn.addEventListener('click', () => closePart());
 panel.addEventListener('keydown', onPanelKey);
 document.getElementById('cams').addEventListener('click', onCameraClick);
+document.getElementById('about-open').addEventListener('click', () => document.getElementById('about').showModal());
+document.getElementById('about-close').addEventListener('click', () => document.getElementById('about').close());
 document.body.dataset.mode = 'pre';
 
 if (!glAvailable()) {
@@ -328,6 +344,7 @@ function setMode(next) {
   tabTel.setAttribute('aria-selected', String(telemetry));
   modeNote.textContent = telemetry ? 'SAMPLE DATA - NOT LIVE' : 'EXAMPLE DATA';
   if (openId) closePart();
+  if (sceneBits && viewName === 'iso' && !openId) glideTo(viewPose(isoView(phoneLayout(), false)));
 }
 
 function onCameraClick(event) {
@@ -402,6 +419,11 @@ function showPanel(part) {
       panelRows.append(heading);
     }
     for (const item of group.rows) panelRows.append(renderRow(item));
+  }
+  if (part.groups.every((group) => group.rows.length === 0)) {
+    const note = document.createElement('p');
+    note.textContent = 'No checklist items are defined yet.';
+    panelRows.append(note);
   }
   panel.classList.add('open');
   panel.setAttribute('aria-hidden', 'false');
@@ -485,11 +507,13 @@ async function startWebGL() {
   renderer.setClearColor(0xffffff, 1);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.NoToneMapping;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.15;
   renderer.shadowMap.enabled = false;
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0xffffff);
+  scene.background = null;
+  renderer.setClearColor(0xffffff, 1);
   const camera = new THREE.PerspectiveCamera(30, 1, 0.02, 200);
   const controls = new OrbitControls(camera, canvas);
   controls.enableDamping = true;
@@ -504,7 +528,7 @@ async function startWebGL() {
 
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-  scene.environmentIntensity = 0.2;
+  scene.environmentIntensity = 1.05;
   pmrem.dispose();
   scene.add(new THREE.HemisphereLight(0xfff8f2, 0x6e6e68, 0.85));
   const key = new THREE.DirectionalLight(0xfff1e4, 2.05);
@@ -516,7 +540,7 @@ async function startWebGL() {
 
   const floor = new THREE.Mesh(
     new THREE.PlaneGeometry(80, 80),
-    new THREE.MeshBasicMaterial({ color: 0xffffff }),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }),
   );
   floor.rotation.x = -Math.PI / 2;
   floor.raycast = () => {};
@@ -615,10 +639,15 @@ async function startWebGL() {
     if (mode === 'tel') paintSamples(sampleT);
     frames += 1;
     if (frames === 3) window.__ready = true;
+    placeModelNote();
   }
   requestAnimationFrame(frame);
   window.__open = openPart;
   window.__close = closePart;
+  window.__pose = (azimuth, elevation, distance) => {
+    const pose = orbitPose(distance || 7.2, azimuth, elevation, [0, 0.55, 0]);
+    applyPose(viewPose(pose));
+  };
 }
 
 
@@ -757,14 +786,46 @@ function layoutLabels(camera, anchors, world, ndc, forward) {
   drawLeaders(shown);
 }
 
+function placeModelNote() {
+  const note = document.getElementById('model-note');
+  if (!note || note.hidden) return;
+  const stageBox = stage.getBoundingClientRect();
+  const crumbBox = crumb.getBoundingClientRect();
+  note.style.left = '12px';
+  note.style.top = `${crumbBox.bottom - stageBox.top + 10}px`;
+}
+
 function placeByAnchorSide(list, rect, topL, topR, bot) {
   const cam = sceneBits.camera;
   const car = projectPoints(cam, currentCorners(), rect.width, rect.height);
+  const phone = rect.width < 800;
+  if (phone && mode === 'tel') {
+    placePhoneTelemetry(list, rect, Math.max(topL, topR), bot, car);
+    return;
+  }
   const left = [];
   const right = [];
   for (const item of list) (item.ax < car.cx ? left : right).push(item);
   seatColumn(left, false, topL, bot, car, rect);
   seatColumn(right, true, topR, bot, car, rect);
+}
+
+function placePhoneTelemetry(list, rect, top, bot, car) {
+  const above = list.filter((item) => item.partId === 'lr' || item.partId === 'rr');
+  const below = list.filter((item) => item.partId === 'lf' || item.partId === 'rf');
+  const row = (items, y) => {
+    for (const item of items) {
+      const onLeft = item.partId === 'lf' || item.partId === 'lr';
+      item.x = onLeft ? 8 + item.w / 2 : rect.width - 8 - item.w / 2;
+      item.y = y;
+    }
+  };
+  const aboveH = above.reduce((max, item) => Math.max(max, item.h), 44);
+  const belowH = below.reduce((max, item) => Math.max(max, item.h), 44);
+  const yAbove = clamp(car.minY - 10 - aboveH / 2, top + aboveH / 2, bot - aboveH / 2);
+  const yBelow = clamp(car.maxY + 10 + belowH / 2, top + belowH / 2, bot - belowH / 2);
+  row(above, yAbove);
+  row(below, yBelow);
 }
 
 function overlapsCar(item, car) {
@@ -778,45 +839,32 @@ function overlapsCar(item, car) {
 function seatColumn(list, fromRight, top, bot, car, rect) {
   list.sort((a, b) => a.ay - b.ay);
   const edge = fromRight ? rect.width - 8 : 8;
+  const phone = rect.width < 800;
   for (const item of list) {
-    item.y = item.ay;
-    const beside = fromRight ? car.maxX + 10 + item.w / 2 : car.minX - 10 - item.w / 2;
-    const pinned = fromRight ? edge - item.w / 2 : edge + item.w / 2;
-    item.x = fromRight ? Math.min(beside, pinned) : Math.max(beside, pinned);
-    item.x = clamp(item.x, 8 + item.w / 2, rect.width - 8 - item.w / 2);
+    item.x = fromRight ? edge - item.w / 2 : edge + item.w / 2;
+    if (phone && overlapsCar({ ...item, y: item.ay }, car)) {
+      item.y = item.ay < car.cy ? car.minY - 8 - item.h / 2 : car.maxY + 8 + item.h / 2;
+    } else {
+      item.y = item.ay;
+    }
   }
-  separateY(list, top, bot);
-  for (const item of list) {
-    if (!overlapsCar(item, car)) continue;
-    const above = car.minY - 8 - item.h / 2;
-    const below = car.maxY + 8 + item.h / 2;
-    item.y = Math.abs(item.ay - above) <= Math.abs(item.ay - below) ? above : below;
-    item.x = fromRight ? rect.width - 8 - item.w / 2 : 8 + item.w / 2;
-  }
-  separateY(list, top, bot);
+  const above = list.filter((item) => item.y < car.cy);
+  const below = list.filter((item) => item.y >= car.cy);
+  packDown(above, top, Math.min(bot, car.minY - 6));
+  packDown(below, Math.max(top, car.maxY + 6), bot);
 }
 
-function separateY(list, top, bot) {
-  list.sort((a, b) => a.y - b.y || a.ay - b.ay);
+function packDown(list, top, bot) {
+  list.sort((a, b) => a.ay - b.ay);
   let cursor = top;
   for (const item of list) {
-    item.y = Math.max(item.y, cursor + item.h / 2);
+    item.y = Math.max(cursor + item.h / 2, Math.min(item.y, bot - item.h / 2));
     cursor = item.y + item.h / 2 + 6;
   }
   const last = list[list.length - 1];
-  if (last) {
-    const overflow = last.y + last.h / 2 - bot;
-    if (overflow > 0) {
-      for (const item of list) item.y -= overflow;
-    }
-  }
-  const first = list[0];
-  if (first && first.y < top + first.h / 2) {
-    let y = top;
-    for (const item of list) {
-      item.y = y + item.h / 2;
-      y = item.y + item.h / 2 + 6;
-    }
+  if (last && last.y + last.h / 2 > bot) {
+    const shift = last.y + last.h / 2 - bot;
+    for (const item of list) item.y -= shift;
   }
 }
 
@@ -826,7 +874,12 @@ function lerp(a, b, t) {
 
 function topLimit(rect, side) {
   const crumb = document.getElementById('crumb').getBoundingClientRect();
+  const note = document.getElementById('model-note');
   let y = Math.max(8, crumb.bottom - rect.top + 6);
+  if (note && !note.hidden) {
+    const box = note.getBoundingClientRect();
+    y = Math.max(y, box.bottom - rect.top + 8);
+  }
   if (side === 'right') {
     const cams = document.getElementById('cams').getBoundingClientRect();
     const camTop = cams.top - rect.top;
@@ -864,7 +917,9 @@ function resolveVertical(list, top, bot) {
 
 function clearLeaders() {
   for (const mark of leaderLines.values()) {
+    mark.halo.setAttribute('opacity', '0');
     mark.line.setAttribute('opacity', '0');
+    mark.ring.setAttribute('opacity', '0');
     mark.dot.setAttribute('opacity', '0');
   }
 }
@@ -941,9 +996,11 @@ function drawLeaders(items) {
   const segments = [];
   for (const item of items) {
     const mark = leaderLines.get(item);
-    const { line, dot } = mark;
+    const { halo, line, ring, dot } = mark;
     if (!item.show) {
+      halo.setAttribute('opacity', '0');
       line.setAttribute('opacity', '0');
+      ring.setAttribute('opacity', '0');
       dot.setAttribute('opacity', '0');
       continue;
     }
@@ -954,11 +1011,13 @@ function drawLeaders(items) {
     const x = clamp(item.ax, left, right);
     const y = clamp(item.ay, top, bottom);
     if (Math.abs(x - item.ax) < 0.5 && Math.abs(y - item.ay) < 0.5) {
+      halo.setAttribute('opacity', '0');
       line.setAttribute('opacity', '0');
+      ring.setAttribute('opacity', '0');
       dot.setAttribute('opacity', '0');
       continue;
     }
-    segments.push({ line, dot, p: { x, y }, q: { x: item.ax, y: item.ay } });
+    segments.push({ halo, line, ring, dot, p: { x, y }, q: { x: item.ax, y: item.ay } });
   }
   const hide = new Set();
   for (let i = 0; i < segments.length; i += 1) {
@@ -969,15 +1028,21 @@ function drawLeaders(items) {
     }
   }
   for (const seg of segments) {
-    seg.line.setAttribute('x1', String(seg.p.x));
-    seg.line.setAttribute('y1', String(seg.p.y));
-    seg.line.setAttribute('x2', String(seg.q.x));
-    seg.line.setAttribute('y2', String(seg.q.y));
+    for (const node of [seg.halo, seg.line]) {
+      node.setAttribute('x1', String(seg.p.x));
+      node.setAttribute('y1', String(seg.p.y));
+      node.setAttribute('x2', String(seg.q.x));
+      node.setAttribute('y2', String(seg.q.y));
+    }
     const hidden = hide.has(seg);
-    seg.line.setAttribute('opacity', hidden ? '0' : '0.4');
+    seg.halo.setAttribute('opacity', hidden ? '0' : '0.95');
+    seg.line.setAttribute('opacity', hidden ? '0' : '0.9');
+    seg.ring.setAttribute('cx', String(seg.q.x));
+    seg.ring.setAttribute('cy', String(seg.q.y));
+    seg.ring.setAttribute('opacity', hidden ? '0' : '1');
     seg.dot.setAttribute('cx', String(seg.q.x));
     seg.dot.setAttribute('cy', String(seg.q.y));
-    seg.dot.setAttribute('opacity', hidden ? '0' : '0.4');
+    seg.dot.setAttribute('opacity', hidden ? '0' : '1');
   }
 }
 

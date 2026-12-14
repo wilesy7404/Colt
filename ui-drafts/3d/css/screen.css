@@ -127,6 +127,23 @@ canvas {
   font-weight: 500;
 }
 .tag small { white-space: nowrap; }
+.about-link {
+  margin: 6px 0 0;
+  min-height: 44px;
+  color: var(--muted);
+  font-size: 12px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.about {
+  max-width: 36rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  color: var(--ink);
+}
+.about p { margin: 0 0 10px; font-size: 14px; }
+.about a { color: var(--ink); }
 .model-note {
   position: absolute;
   top: 8px;

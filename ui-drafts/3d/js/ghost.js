@@ -1,0 +1,489 @@
+// Ghost shell over a solid inner frame. The shell fresnel is #111 so the
+// silhouette reads on a white page. Red is kept for the selected part.
+
+const SHELL_OPACITY = 0.34;
+
+export function makeShellMaterial(THREE, variant) {
+  const silver = variant === 'silver';
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uColor: { value: new THREE.Color(silver ? 0x8e949b : 0x1a1a1a) },
+      uRim: { value: new THREE.Color(0x111111) },
+      uOpacity: { value: silver ? 0.3 : SHELL_OPACITY },
+    },
+    vertexShader: `
+      varying vec3 vNormal;
+      varying vec3 vWorld;
+      void main() {
+        vec4 world = modelMatrix * vec4(position, 1.0);
+        vWorld = world.xyz;
+        vNormal = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * world;
+      }
+    `,
+    fragmentShader: `
+      varying vec3 vNormal;
+      varying vec3 vWorld;
+      uniform vec3 uColor;
+      uniform vec3 uRim;
+      uniform float uOpacity;
+      void main() {
+        vec3 viewDir = normalize(cameraPosition - vWorld);
+        float fresnel = pow(1.0 - abs(dot(normalize(vNormal), viewDir)), 2.4);
+        float alpha = mix(uOpacity, 0.9, fresnel);
+        vec3 color = mix(uColor, uRim, fresnel);
+        gl_FragColor = vec4(color, alpha);
+      }
+    `,
+  });
+}
+
+function solidMaterial(THREE, color, metalness, roughness) {
+  return new THREE.MeshStandardMaterial({ color, metalness, roughness });
+}
+
+function hotMaterial(THREE, color) {
+  return new THREE.MeshStandardMaterial({
+    color,
+    metalness: 0.15,
+    roughness: 0.4,
+    emissive: 0xe10600,
+    emissiveIntensity: 0.55,
+  });
+}
+
+function findNamed(root, pattern) {
+  const re = new RegExp(pattern, 'i');
+  let found = null;
+  root.traverse((obj) => {
+    if (!found && obj.name && re.test(obj.name)) found = obj;
+  });
+  return found;
+}
+
+function toLocal(THREE, root, obj) {
+  const world = new THREE.Vector3();
+  obj.getWorldPosition(world);
+  return root.worldToLocal(world.clone());
+}
+
+function addOutline(THREE, mesh) {
+  const edges = new THREE.LineSegments(
+    new THREE.EdgesGeometry(mesh.geometry, 28),
+    new THREE.LineBasicMaterial({ color: 0xe10600 }),
+  );
+  edges.name = 'focus-ring';
+  edges.userData.part = mesh.userData.part;
+  edges.visible = false;
+  edges.raycast = () => {};
+  mesh.add(edges);
+}
+
+function addWheel(THREE, parent, part, position, materials) {
+  const group = new THREE.Group();
+  group.name = `inner_${part}`;
+  group.position.copy(position);
+  const tire = new THREE.Mesh(new THREE.TorusGeometry(0.34, 0.07, 10, 28), materials.tire);
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.02, 8, 24), materials.rim);
+  const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.02, 20), materials.brake);
+  disc.rotation.x = Math.PI / 2;
+  const caliper = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.12, 0.05), materials.brake);
+  caliper.position.set(0.12, 0.08, 0.06 * (position.z >= 0 ? 1 : -1));
+  for (const mesh of [tire, rim, disc, caliper]) {
+    mesh.userData.inner = true;
+    mesh.userData.part = part;
+    mesh.userData.solidMat = mesh.material;
+    mesh.userData.hotMat = materials.hot;
+    addOutline(THREE, mesh);
+    group.add(mesh);
+  }
+  parent.add(group);
+  return group;
+}
+
+function tubeBetween(THREE, a, b, radius, material, part) {
+  const direction = new THREE.Vector3().subVectors(b, a);
+  const length = direction.length();
+  const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, length, 8), material);
+  mesh.position.copy(a).add(b).multiplyScalar(0.5);
+  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction.normalize());
+  mesh.userData.inner = true;
+  mesh.userData.part = part;
+  mesh.userData.solidMat = material;
+  mesh.userData.hotMat = null;
+  parentAdd(mesh);
+  return mesh;
+}
+
+let parentAdd = () => {};
+
+function canvasTexture(THREE, draw) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 256;
+  draw(canvas.getContext('2d'), canvas);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+function decal(THREE, parent, texture, width, height, position, rotation, opacity) {
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(width, height),
+    new THREE.MeshBasicMaterial({
+      map: texture,
+      transparent: true,
+      opacity,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  mesh.position.copy(position);
+  mesh.rotation.set(rotation[0], rotation[1], rotation[2]);
+  mesh.raycast = () => {};
+  mesh.renderOrder = 3;
+  parent.add(mesh);
+}
+
+function makeLexanMaterial(THREE) {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uColor: { value: new THREE.Color(0xf7f7f7) },
+      uRim: { value: new THREE.Color(0x111111) },
+      uOpacity: { value: 0.05 },
+    },
+    vertexShader: `
+      varying vec3 vNormal;
+      varying vec3 vWorld;
+      void main() {
+        vec4 world = modelMatrix * vec4(position, 1.0);
+        vWorld = world.xyz;
+        vNormal = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * world;
+      }
+    `,
+    fragmentShader: `
+      varying vec3 vNormal;
+      varying vec3 vWorld;
+      uniform vec3 uColor;
+      uniform vec3 uRim;
+      uniform float uOpacity;
+      void main() {
+        vec3 viewDir = normalize(cameraPosition - vWorld);
+        float fresnel = pow(1.0 - abs(dot(normalize(vNormal), viewDir)), 3.0);
+        float alpha = mix(uOpacity, 0.45, fresnel);
+        gl_FragColor = vec4(mix(uColor, uRim, fresnel), alpha);
+      }
+    `,
+  });
+}
+
+export function dressGhost(THREE, root, anchorDoc, options = {}) {
+  const shell = makeShellMaterial(THREE, options.shell === 'black' ? 'black' : 'silver');
+  const lexan = makeLexanMaterial(THREE);
+  const ghostInner = new THREE.MeshStandardMaterial({
+    color: 0x222222,
+    transparent: true,
+    opacity: 0.16,
+    depthWrite: false,
+  });
+  const materials = {
+    tire: solidMaterial(THREE, 0x161616, 0.02, 0.9),
+    rim: solidMaterial(THREE, 0xd0d0ce, 0.55, 0.32),
+    brake: solidMaterial(THREE, 0x3c3c3c, 0.35, 0.45),
+    engine: solidMaterial(THREE, 0x2c2c2c, 0.25, 0.5),
+    fluid: solidMaterial(THREE, 0x163848, 0.08, 0.35),
+    strut: solidMaterial(THREE, 0x555552, 0.45, 0.4),
+    cage: solidMaterial(THREE, 0xf4f4f2, 0.05, 0.45),
+    hot: hotMaterial(THREE, 0x1a1a1a),
+  };
+
+  root.traverse((obj) => {
+    if (!obj.isMesh) return;
+    const label = `${obj.name} ${[].concat(obj.material).map((m) => (m && m.name) || '').join(' ')}`;
+    if (/wheel_|brake_|tire|rim|caliper|disc/i.test(label)) {
+      obj.visible = false;
+      return;
+    }
+    if (/interior/i.test(label)) {
+      obj.visible = false;
+      return;
+    }
+    const lexanWindow = /door_rear/i.test(obj.name) && /glass/i.test(label);
+    obj.material = lexanWindow ? lexan : shell;
+    obj.renderOrder = 2;
+  });
+
+  const inner = new THREE.Group();
+  inner.name = 'inner-frame';
+  root.add(inner);
+  parentAdd = (mesh) => inner.add(mesh);
+
+  const hubs = {};
+  // +X nose, +Y up. Facing the nose, +Z is on the viewer's left, which is the car's right.
+  const patterns = { lf: '^Wheel_0_1$', rf: '^Wheel_0_0$', lr: '^Wheel_1_1$', rr: '^Wheel_1_0$' };
+  for (const [part, pattern] of Object.entries(patterns)) {
+    const node = findNamed(root, pattern);
+    if (!node) continue;
+    hubs[part] = toLocal(THREE, root, node);
+    addWheel(THREE, inner, part, hubs[part], materials);
+  }
+
+  const lf = hubs.lf || new THREE.Vector3(1.33, 0.37, 0.78);
+  const rf = hubs.rf || new THREE.Vector3(1.33, 0.37, -0.78);
+  const lr = hubs.lr || new THREE.Vector3(-1.3, 0.37, 0.78);
+  const rr = hubs.rr || new THREE.Vector3(-1.3, 0.37, -0.78);
+  const frontX = (lf.x + rf.x) / 2;
+  const rearX = (lr.x + rr.x) / 2;
+
+  const enginePos = new THREE.Vector3(frontX + 0.15, 0.52, 0);
+  const engine = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.32, 0.42), materials.engine);
+  engine.position.copy(enginePos);
+  engine.userData.inner = true;
+  engine.userData.part = 'engine';
+  engine.userData.solidMat = materials.engine;
+  engine.userData.hotMat = materials.hot;
+  addOutline(THREE, engine);
+  inner.add(engine);
+
+  const fluidMat = materials.fluid;
+  const fluids = new THREE.Group();
+  fluids.position.set(frontX + 0.42, 0.62, 0);
+  for (const [x, z, h] of [[0, 0.16, 0.16], [0.08, -0.14, 0.12]]) {
+    const bottle = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, h, 12), fluidMat);
+    bottle.position.set(x, 0, z);
+    bottle.userData.inner = true;
+    bottle.userData.part = 'fluids';
+    bottle.userData.solidMat = fluidMat;
+    bottle.userData.hotMat = materials.hot;
+    addOutline(THREE, bottle);
+    fluids.add(bottle);
+  }
+  inner.add(fluids);
+
+  const strutMat = materials.strut;
+  for (const hub of [lf, rf, lr, rr]) {
+    const top = new THREE.Vector3(hub.x, hub.y + 0.38, hub.z * 0.45);
+    const mesh = tubeBetween(THREE, top, hub, 0.018, strutMat, 'suspension');
+    mesh.userData.hotMat = materials.hot;
+    addOutline(THREE, mesh);
+  }
+
+  const cageMat = materials.cage;
+  const hoopX = rearX + 0.45;
+  const roofY = 1.12;
+  const cageZ = 0.42;
+  const cagePoints = [
+    [new THREE.Vector3(hoopX, 0.45, -cageZ), new THREE.Vector3(hoopX, roofY, -cageZ * 0.4), new THREE.Vector3(hoopX, roofY, cageZ * 0.4), new THREE.Vector3(hoopX, 0.45, cageZ)],
+    [new THREE.Vector3(frontX - 0.7, 0.7, -0.38), new THREE.Vector3(frontX - 0.85, roofY - 0.05, -0.2), new THREE.Vector3(frontX - 0.85, roofY - 0.05, 0.2), new THREE.Vector3(frontX - 0.7, 0.7, 0.38)],
+  ];
+  for (const chain of cagePoints) {
+    for (let i = 0; i < chain.length - 1; i += 1) {
+      const mesh = tubeBetween(THREE, chain[i], chain[i + 1], 0.02, cageMat, 'suspension');
+      mesh.userData.part = 'suspension';
+      mesh.userData.hotMat = materials.hot;
+    }
+  }
+  tubeBetween(THREE, new THREE.Vector3(hoopX, roofY, 0), new THREE.Vector3(frontX - 0.85, roofY - 0.05, 0), 0.016, cageMat, 'suspension');
+
+  const wingMat = solidMaterial(THREE, 0x4a4a48, 0.4, 0.45);
+  const wingX = rearX - 0.45;
+  for (const z of [0.32, -0.32]) {
+    const upright = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.28, 0.015), wingMat);
+    upright.position.set(wingX, 1.02, z);
+    upright.raycast = () => {};
+    inner.add(upright);
+  }
+  const wing = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.015, 1.15), wingMat);
+  wing.position.set(wingX - 0.02, 1.16, 0);
+  wing.raycast = () => {};
+  inner.add(wing);
+  const lip = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.03, 1.05), wingMat);
+  lip.position.set(wingX + 0.28, 0.95, 0);
+  lip.raycast = () => {};
+  inner.add(lip);
+  for (const z of [0.28, -0.28]) {
+    const exhaust = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.16, 12), wingMat);
+    exhaust.rotation.z = Math.PI / 2;
+    exhaust.position.set(rearX - 0.72, 0.28, z);
+    exhaust.raycast = () => {};
+    inner.add(exhaust);
+    const lamp = new THREE.Mesh(
+      new THREE.BoxGeometry(0.04, 0.08, 0.28),
+      new THREE.MeshStandardMaterial({ color: 0x2a0505, roughness: 0.2, transparent: true, opacity: 0.72 }),
+    );
+    lamp.position.set(rearX - 0.48, 0.78, z < 0 ? -0.62 : 0.62);
+    lamp.raycast = () => {};
+    inner.add(lamp);
+  }
+  const hoodVent = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.04, 0.18), wingMat);
+  hoodVent.position.set(frontX + 0.35, 0.86, 0);
+  hoodVent.raycast = () => {};
+  inner.add(hoodVent);
+  for (const z of [0.78, -0.78]) {
+    const vent = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.05, 0.02), wingMat);
+    vent.position.set(frontX - 0.15, 0.62, z);
+    vent.raycast = () => {};
+    inner.add(vent);
+    const lexanPane = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.55, 0.28),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false }),
+    );
+    lexanPane.position.set(rearX + 0.55, 1.02, z < 0 ? -0.78 : 0.78);
+    lexanPane.rotation.y = z < 0 ? -Math.PI / 2 : Math.PI / 2;
+    lexanPane.raycast = () => {};
+    inner.add(lexanPane);
+  }
+  const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.012, 8, 20), materials.cage);
+  wheel.position.set(frontX - 0.95, 0.78, -0.28);
+  wheel.raycast = () => {};
+  inner.add(wheel);
+  const dash = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.08, 0.7), materials.cage);
+  dash.position.set(frontX - 0.85, 0.72, 0);
+  dash.raycast = () => {};
+  inner.add(dash);
+  const seat = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.4, 0.32), materials.cage);
+  seat.position.set(rearX + 0.7, 0.55, -0.22);
+  seat.raycast = () => {};
+  inner.add(seat);
+
+  const killPos = new THREE.Vector3(rearX - 0.55, 0.72, -0.55);
+  const firePos = new THREE.Vector3(rearX - 0.55, 0.6, -0.38);
+  for (const [part, pos, color] of [['kill', killPos, 0xc41212], ['fire', firePos, 0xe10600]]) {
+    const marker = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.02, 12), solidMaterial(THREE, color, 0.1, 0.4));
+    marker.rotation.x = Math.PI / 2;
+    marker.position.copy(pos);
+    marker.userData.inner = true;
+    marker.userData.part = part;
+    marker.userData.solidMat = marker.material;
+    marker.userData.hotMat = materials.hot;
+    addOutline(THREE, marker);
+    inner.add(marker);
+  }
+
+  if (options.pack) applyLiveryPack(THREE, inner, options.pack);
+
+  const tags = {};
+  const zones = [];
+  const place = (part, position, radius, tag) => {
+    const node = new THREE.Object3D();
+    node.name = `anchor_${part}`;
+    node.position.copy(position);
+    node.userData.part = part;
+    node.userData.radius = radius;
+    root.add(node);
+    zones.push({ name: node.name, part, position: position.clone(), radius });
+    if (tag) tags[part] = node;
+  };
+  place('lf', lf, 0.45, true);
+  place('rf', rf, 0.45, true);
+  place('lr', lr, 0.45, true);
+  place('rr', rr, 0.45, true);
+  place('engine', enginePos, 0.5, true);
+  place('fluids', fluids.position, 0.35, true);
+  place('suspension', new THREE.Vector3(frontX - 0.15, lf.y + 0.28, lf.z * 0.7), 0.45, true);
+  place('kill', killPos, 0.22, true);
+  place('fire', firePos, 0.22, true);
+  place('tow-front', new THREE.Vector3(frontX + 0.7, 0.32, 0), 0.28, true);
+  place('tow-rear', new THREE.Vector3(rearX - 0.7, 0.32, 0.62), 0.28, true);
+
+  if (anchorDoc && Array.isArray(anchorDoc.anchors)) {
+    for (const def of anchorDoc.anchors) {
+      if (!def.override) continue;
+      const zone = zones.find((item) => item.part === def.part && item.name.endsWith(def.part));
+      if (!zone) continue;
+      zone.position.fromArray(def.position);
+      if (tags[def.part]) tags[def.part].position.fromArray(def.position);
+    }
+  }
+
+  return {
+    tags,
+    zones,
+    ghostInner,
+    setFocus(partId) {
+      root.traverse((obj) => {
+        if (obj.name === 'focus-ring') obj.visible = Boolean(partId) && obj.userData.part === partId;
+        if (!obj.userData || !obj.userData.inner) return;
+        const on = Boolean(partId) && obj.userData.part === partId;
+        if (!partId) obj.material = obj.userData.solidMat;
+        else obj.material = on ? (obj.userData.hotMat || obj.userData.solidMat) : ghostInner;
+        obj.material.transparent = obj.material.opacity < 0.999;
+      });
+    },
+  };
+}
+
+export async function loadLiveryPack(force) {
+  const order = force === 'sample'
+    ? ['livery/sample/']
+    : force === 'local'
+      ? ['models/local/livery/', 'livery/sample/']
+      : ['models/local/livery/', 'livery/sample/'];
+  for (const base of order) {
+    try {
+      const response = await fetch(`${base}livery.json`);
+      if (!response.ok) continue;
+      const pack = await response.json();
+      return { base, pack };
+    } catch {
+      // try the next pack
+    }
+  }
+  return null;
+}
+
+function applyLiveryPack(THREE, parent, loaded) {
+  const decals = loaded.pack.decals || [];
+  for (const decalDef of decals) {
+    const texture = decalTexture(THREE, loaded.base, decalDef);
+    const position = new THREE.Vector3(...decalDef.position);
+    const rotation = decalDef.rotation || [0, 0, 0];
+    const size = decalDef.size || [0.3, 0.12];
+    decal(THREE, parent, texture, size[0], size[1], position, rotation, decalDef.opacity ?? 0.4);
+    if (decalDef.mirror) {
+      const mirrored = position.clone();
+      mirrored.z *= -1;
+      const rot = rotation.slice();
+      rot[1] = -rot[1];
+      decal(THREE, parent, texture, size[0], size[1], mirrored, rot, decalDef.opacity ?? 0.4);
+    }
+  }
+}
+
+function decalTexture(THREE, base, def) {
+  if (def.src) {
+    const texture = new THREE.TextureLoader().load(base + def.src);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    return texture;
+  }
+  return canvasTexture(THREE, (ctx, canvas) => {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = def.fill || '#111111';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    if (def.shape === 'bar') {
+      ctx.fillRect(0, canvas.height * 0.4, canvas.width, canvas.height * 0.2);
+      return;
+    }
+    if (def.shape === 'circle') {
+      ctx.lineWidth = 14;
+      ctx.strokeStyle = def.fill || '#c41212';
+      ctx.beginPath();
+      ctx.arc(canvas.width / 2, canvas.height / 2, 90, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.font = `${def.weight || 700} ${def.fontSize || 72}px sans-serif`;
+    ctx.fillText(def.text || '', canvas.width / 2, canvas.height / 2);
+    if (def.sub) {
+      ctx.font = `600 ${Math.round((def.fontSize || 72) * 0.4)}px sans-serif`;
+      ctx.fillText(def.sub, canvas.width / 2, canvas.height * 0.78);
+    }
+  });
+}

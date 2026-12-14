@@ -34,19 +34,21 @@ Telemetry numbers are a short demo loop. Each card says SAMPLE, and the header s
 
 ## The car
 
-The page loads a GLB. `model-config.js` points at `models/local/car.glb` first. That folder is gitignored so a real scan is never committed. If the file is missing, the page loads `models/placeholder-350z.glb` and shows PLACEHOLDER MODEL. If that file also fails, it builds the same coupe in code and shows a note.
+The page loads a GLB. `model-config.js` points at `models/local/car.glb` first. That folder is gitignored. A later Sketchfab file may live only there and must never be committed. If it is missing, the page loads `models/placeholder-350z.glb` and shows PLACEHOLDER MODEL. If that file also fails, it builds a coupe in code and shows a note.
 
-On load the model is normalized: the configured forward axis is turned to +X, up is turned to +Y, the length is scaled to 4.3 m, the car is centered on x and z, and the lowest point is placed on y = 0. Defaults are `forwardAxis: '-z'` and `upAxis: 'y'`, which match glTF and a Polycam scan that was exported Y-up. If a scan faces another way, change `forwardAxis` in `model-config.js` to `+x`, `-x`, `+z`, or `-z`.
+The placeholder is a processed copy of the vevalabs 350Z. The body is a ghost shell: about 34% opacity with a dark `#111` fresnel rim so the silhouette reads on white. Red `#E10600` is reserved for the selected part. Inside the shell are a tube frame, solid wheels and brakes, an engine, fluid reservoirs, and struts. A faint SAMPLE livery uses the black DM Racing mark. See `LIVERY-NEEDED.md` for the real stickers.
 
-The placeholder is a solid lofted coupe: long hood, fastback roof, wide haunches, about 4.3 m long, 1.81 m wide and 1.28 m tall. Wheelbase is 2.65 m. Front track is 1.535 m and rear track is 1.545 m. Tire radius is 0.318 m, so the tires sit on the ground. It is not a scanned Nissan. There are no logos or edge lines.
+On load the model is normalized: the configured forward axis is turned to +X, up is turned to +Y, the length is scaled to 4.3 m, the car is centered on x and z, and the lowest point is placed on y = 0. The placeholder faces +X. `model-config.js` holds a per-file name map for materials and anchors. Defaults match `Body`, `Glass`, `Tire`, `Rim`, `Wheel_*`, and `Brake_Caliper_*`, and tolerate extra prefixes. Facing the nose, +Z is on the viewer's left, which is the car's right. The car's left is -Z. `Wheel_0_1` is the left front.
 
-Regenerate the placeholder from the repo root:
+Rebuild the placeholder from the repo root, passing the original GLB, which stays outside the repo:
 
 ```
-node ui-drafts/3d/scripts/export-placeholder.mjs
+node ui-drafts/3d/scripts/process-placeholder.mjs /path/to/350z_black.glb
 ```
 
-The script uses the vendored GLTFExporter. Keep the result under 150,000 triangles. A loaded model over that budget logs a console warning. `devicePixelRatio` stays capped at 2, and the only shadow is the soft contact blob.
+The script uses the vendored Three.js exporter. Keep the result under 150,000 triangles. A loaded model over that budget logs a console warning. `devicePixelRatio` stays capped at 2, and the only shadow is the soft contact blob.
+
+Credits: "Nissan 350Z" by Blue3D (Sketchfab), adapted by Dogan Ulus (vevalabs/openx-assets), licensed [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) and [MPL-2.0](https://www.mozilla.org/MPL/2.0/). Modified: badges and plate removed, shown as a ghost shell. Nissan and 350Z are trademarks of their owners; not an endorsement. See `models/LICENSE.txt` and `models/CHANGES.md`.
 
 ## Anchors
 

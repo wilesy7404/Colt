@@ -7,6 +7,7 @@ data/pre-restore/
 *.backup.json
 node_modules/
 
-# Real car scans stay off this public repo. The page reads models/local/car.glb when present.
-ui-drafts/3d/models/local/*
+# Real scans and the real livery stay off this public repo.
+ui-drafts/3d/models/local/**
 !ui-drafts/3d/models/local/.gitkeep
+!ui-drafts/3d/models/local/README.md

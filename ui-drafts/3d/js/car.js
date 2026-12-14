@@ -97,13 +97,13 @@ function fenderHump(x) {
 }
 
 function glassDip(x) {
-  if (x < 0.14 && x > -0.24) {
-    const t = (x + 0.24) / 0.38;
-    return Math.sin(t * Math.PI) * 0.05;
+  if (x < 0.16 && x > -0.28) {
+    const t = (x + 0.28) / 0.44;
+    return Math.sin(t * Math.PI) * 0.09;
   }
-  if (x < -0.78 && x > -1.28) {
-    const t = (x + 1.28) / 0.5;
-    return Math.sin(Math.min(1, Math.max(0, t)) * Math.PI) * 0.035;
+  if (x < -0.7 && x > -1.25) {
+    const t = (x + 1.25) / 0.55;
+    return Math.sin(Math.min(1, Math.max(0, t)) * Math.PI) * 0.05;
   }
   return 0;
 }
@@ -188,7 +188,7 @@ function curvedGlass(THREE, parent, material, x0, x1, width0, width1) {
       const u = c / cols;
       const z = lerp(-half, half, u);
       const edge = Math.abs(u * 2 - 1);
-      const y = base + (1 - edge * edge) * 0.012 + edge * 0.02;
+      const y = base + edge * edge * 0.035;
       positions.push(x, y, z);
     }
     if (i === 0) continue;
@@ -204,6 +204,31 @@ function curvedGlass(THREE, parent, material, x0, x1, width0, width1) {
   geo.setIndex(index);
   geo.computeVertexNormals();
   parent.add(new THREE.Mesh(geo, material));
+}
+
+function sideWindows(THREE, parent, material) {
+  for (const sign of [1, -1]) {
+    const xs = [];
+    for (let i = 0; i <= 12; i += 1) xs.push(lerp(0.02, -1.05, i / 12));
+    const positions = [];
+    const index = [];
+    xs.forEach((x) => {
+      const cab = sample(CABIN, x);
+      const z = sign * Math.max(0.28, cab * 0.92);
+      const roof = sample(CROWN, x) - 0.06;
+      const belt = Math.min(roof - 0.08, lerp(0.86, 0.78, (0.02 - x) / 1.07));
+      positions.push(x, roof, z, x, belt, z);
+    });
+    for (let i = 0; i < xs.length - 1; i += 1) {
+      const a = i * 2;
+      index.push(a, a + 1, a + 3, a, a + 3, a + 2);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setIndex(index);
+    geo.computeVertexNormals();
+    parent.add(new THREE.Mesh(geo, material));
+  }
 }
 
 function makeWheel(THREE, parent, x, z, part) {
@@ -237,6 +262,14 @@ function makeWheel(THREE, parent, x, z, part) {
     spoke.rotation.z = angle - Math.PI / 2;
     spin.add(spoke);
   }
+  const ring = new THREE.Mesh(
+    new THREE.TorusGeometry(TIRE_R + 0.015, 0.012, 8, 28),
+    new THREE.MeshBasicMaterial({ color: 0xe10600 }),
+  );
+  ring.name = 'focus-ring';
+  ring.visible = false;
+  ring.raycast = () => {};
+  spin.add(ring);
   parent.add(spin);
   return spin;
 }
@@ -252,13 +285,13 @@ export function createCar(THREE) {
   });
   const glassMat = new THREE.MeshPhysicalMaterial({
     color: 0x1a2430,
-    roughness: 0.08,
-    metalness: 0.15,
-    transmission: 0.55,
-    thickness: 0.12,
+    roughness: 0.04,
+    metalness: 0.2,
+    transmission: 0.72,
+    thickness: 0.08,
     transparent: true,
-    opacity: 0.82,
-    envMapIntensity: 0.9,
+    opacity: 0.78,
+    envMapIntensity: 1.35,
     side: THREE.DoubleSide,
   });
   const lampMat = new THREE.MeshPhysicalMaterial({
@@ -284,8 +317,9 @@ export function createCar(THREE) {
   body.name = 'body';
   group.add(body);
 
-  curvedGlass(THREE, group, glassMat, 0.1, -0.2, 0.62, 0.5);
-  curvedGlass(THREE, group, glassMat, -0.82, -1.18, 0.42, 0.1);
+  curvedGlass(THREE, group, glassMat, 0.12, -0.22, 0.7, 0.5);
+  curvedGlass(THREE, group, glassMat, -0.78, -1.16, 0.46, 0.12);
+  sideWindows(THREE, group, glassMat);
 
   const intake = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.12, 0.72), intakeMat);
   intake.position.set(2.08, 0.32, 0);
@@ -315,6 +349,13 @@ export function createCar(THREE) {
   return { group };
 }
 
+export const WHEEL_HUBS = {
+  lf: [FRONT, WHEEL_Y, FRONT_Z],
+  rf: [FRONT, WHEEL_Y, -FRONT_Z],
+  lr: [REAR, WHEEL_Y, REAR_Z],
+  rr: [REAR, WHEEL_Y, -REAR_Z],
+};
+
 export function createContactShadow(THREE) {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
@@ -332,6 +373,7 @@ export function createContactShadow(THREE) {
       map: new THREE.CanvasTexture(canvas),
       transparent: true,
       depthWrite: false,
+      toneMapped: false,
     }),
   );
   mesh.rotation.x = -Math.PI / 2;

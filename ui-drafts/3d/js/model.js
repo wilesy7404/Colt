@@ -1,6 +1,7 @@
 import { GLTFLoader } from '../vendor/addons/loaders/GLTFLoader.js';
-import { modelConfig } from '../model-config.js';
+import { modelConfig, profileFor } from '../model-config.js';
 import { createCar } from './car.js';
+import { dressGhost, loadLiveryPack } from './ghost.js';
 import { normalizeRoot } from './normalize.js';
 
 const BUDGET = modelConfig.triangleBudget || 150000;
@@ -39,18 +40,27 @@ function rememberMaterials(root) {
   });
 }
 
-function setFocus(root, partId) {
+function setFocus(THREE, root, partId) {
+  const white = new THREE.Color(0xffffff);
   root.traverse((obj) => {
+    if (obj.name === 'focus-ring') {
+      const wheel = obj.parent && obj.parent.name;
+      obj.visible = Boolean(partId) && wheel === `wheel_${partId}`;
+      return;
+    }
     if (!obj.isMesh) return;
     const wheel = obj.parent && String(obj.parent.name || '').startsWith('wheel_') ? obj.parent.name : '';
     const on = Boolean(partId) && wheel === `wheel_${partId}`;
     const mats = [].concat(obj.material);
     for (const mat of mats) {
-      if (!mat) continue;
-      const base = mat.userData.baseOpacity ?? 1;
-      mat.opacity = !partId || on ? base : 0.34;
-      mat.transparent = mat.opacity < 0.999;
-      if (mat.emissive) mat.emissive.set(on ? 0x6a1a14 : 0x000000);
+      if (!mat || !mat.color) continue;
+      if (!mat.userData.baseColor) mat.userData.baseColor = mat.color.clone();
+      const baseOpacity = mat.userData.baseOpacity ?? mat.opacity;
+      mat.color.copy(mat.userData.baseColor);
+      if (partId && !on) mat.color.lerp(white, 0.42);
+      mat.opacity = baseOpacity;
+      mat.transparent = baseOpacity < 0.999;
+      if (mat.emissive) mat.emissive.set(0x000000);
       mat.needsUpdate = true;
     }
   });
@@ -120,25 +130,47 @@ export async function loadRaceCar(THREE, anchorDoc, edit) {
   let group = null;
   let placeholder = false;
   let procedural = false;
+  let fileName = '';
   const file = await fetchGltf(modelConfig.modelPath);
   if (file) {
     group = file.scene;
+    fileName = 'car.glb';
   } else {
     const fallback = await fetchGltf(modelConfig.fallbackPath);
     if (fallback) {
       group = fallback.scene;
       placeholder = true;
+      fileName = 'placeholder-350z.glb';
     }
   }
   if (!group) {
     group = createCar(THREE).group;
     procedural = true;
   }
+  const profile = profileFor(fileName);
   const axes = procedural
     ? { forwardAxis: '+x', upAxis: '+y' }
-    : { forwardAxis: modelConfig.forwardAxis, upAxis: modelConfig.upAxis };
+    : { forwardAxis: profile.forwardAxis, upAxis: profile.upAxis };
   normalizeRoot(THREE, group, { ...axes, targetLength: modelConfig.targetLength });
-  const bound = bindAnchors(THREE, group, anchorDoc, edit);
+  const matte = typeof location !== 'undefined' && new URLSearchParams(location.search).get('matte') === '1';
+  let bound;
+  let focus = (partId) => setFocus(THREE, group, partId);
+  if (!procedural && matte) {
+    const gray = new THREE.MeshStandardMaterial({ color: 0xdedede, roughness: 0.7, metalness: 0 });
+    group.traverse((obj) => {
+      if (obj.isMesh) obj.material = gray;
+    });
+    bound = bindAnchors(THREE, group, anchorDoc, edit);
+  } else if (!procedural) {
+    const params = typeof location !== 'undefined' ? new URLSearchParams(location.search) : new URLSearchParams();
+    const shell = params.get('shell') === 'black' ? 'black' : 'silver';
+    const pack = await loadLiveryPack(params.get('livery'));
+    const dressed = dressGhost(THREE, group, anchorDoc, { shell, pack });
+    bound = dressed;
+    focus = dressed.setFocus;
+  } else {
+    bound = bindAnchors(THREE, group, anchorDoc, edit);
+  }
   rememberMaterials(group);
   const triangles = triangleCount(group);
   if (triangles > BUDGET) {
@@ -146,7 +178,7 @@ export async function loadRaceCar(THREE, anchorDoc, edit) {
   }
   const wheels = [];
   group.traverse((obj) => {
-    if (obj.name && obj.name.startsWith('wheel_')) wheels.push(obj);
+    if (obj.name && (obj.name.startsWith('wheel_') || obj.name.startsWith('inner_'))) wheels.push(obj);
   });
   return {
     group,
@@ -157,9 +189,7 @@ export async function loadRaceCar(THREE, anchorDoc, edit) {
     procedural,
     triangles,
     corners: restCorners(THREE, group),
-    setFocus(partId) {
-      setFocus(group, partId);
-    },
+    setFocus: focus,
   };
 }
 

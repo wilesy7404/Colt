@@ -6,6 +6,14 @@ import { EXAMPLE_STATUS } from './example-status.js';
 // field. It is the one approved line from the first brief.
 
 export const TORQUE_SOURCE = "2004 Nissan 350Z owner's manual p. 6-6 (third-party copy on carmanualsonline.info, not Nissan-hosted), 80 ft-lb (108 N·m); value approved by Colton Wiles on 2026-10-25";
+// spec_values.approved_by and spec_values.approved_on, seeded from src/provenance.ts.
+export const TORQUE_APPROVED_BY = 'Colton Wiles';
+export const TORQUE_APPROVED_ON = '2026-10-25';
+
+export function torqueApprovalLine() {
+  if (!TORQUE_APPROVED_BY || !TORQUE_APPROVED_ON) return '';
+  return `Approved by ${TORQUE_APPROVED_BY} on ${TORQUE_APPROVED_ON}`;
+}
 
 export const DOT = {
   unknown: { key: 'nodata', label: 'No data' },
@@ -89,6 +97,46 @@ const PART_META = [
     crumb: 'Engine',
     description: 'Engine and drivetrain.',
   },
+  {
+    id: 'kill',
+    name: 'Kill switch',
+    tag: 'Kill switch',
+    line: null,
+    title: 'Kill switch',
+    crumb: 'Kill switch',
+    description: 'Driver-side kill switch. No checklist is defined yet.',
+    empty: true,
+  },
+  {
+    id: 'fire',
+    name: 'Fire pull',
+    tag: 'Fire pull',
+    line: null,
+    title: 'Fire pull',
+    crumb: 'Fire pull',
+    description: 'Driver-side fire pull. No checklist is defined yet.',
+    empty: true,
+  },
+  {
+    id: 'tow-front',
+    name: 'Tow front',
+    tag: 'Tow front',
+    line: null,
+    title: 'Tow front',
+    crumb: 'Tow front',
+    description: 'Front tow point. No checklist is defined yet.',
+    empty: true,
+  },
+  {
+    id: 'tow-rear',
+    name: 'Tow rear',
+    tag: 'Tow rear',
+    line: null,
+    title: 'Tow rear',
+    crumb: 'Tow rear',
+    description: 'Right-rear tow hook. No checklist is defined yet.',
+    empty: true,
+  },
 ];
 
 function allEntries() {
@@ -118,6 +166,7 @@ function row(title, sub, status, extra, note) {
 }
 
 function groupsFor(meta, entries) {
+  if (meta.empty) return [];
   if (!meta.corner) {
     const entry = entries[0];
     const status = entry ? entry.status : 'unknown';
@@ -187,6 +236,6 @@ export function openItemsLine() {
 }
 
 export const PANEL_FOOTER = [
-  'Proposed - not approved',
+  torqueApprovalLine(),
   EXAMPLE_STATUS.readiness.disclaimer,
-];
+].filter(Boolean);
