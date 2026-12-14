@@ -286,6 +286,62 @@ Corners in these cases are LF, RF, LR, and RR. Intervals and inspections are jud
 - LR and RR are unchanged.
 - The LF failure is still the same record. RF's pass did not edit it.
 
+### CORNER-04 — A fail stays on the set that failed
+
+- **Priority:** P0
+- **Mode:** Automatable
+- **Why it matters:** The inspection belongs to the set installed at that corner. A new bag is not guilty of the old bag's fail, and it is not innocent because the old bag passed.
+
+**Preconditions:** `TEST-KIT-001` (set A) is the installed stud set at LF. `TEST-KIT-002` (set B) is sealed on the shelf. The approved rule requires an inspection. No limits or interval numbers are used.
+
+**Steps**
+
+1. Record a fail inspection for set A at LF.
+2. Replace set A with set B at LF in one complete job.
+3. Read the inspection on A, the inspection status of B at LF, and the lamp.
+
+**Expected result**
+
+- The fail stays on set A at LF. It does not move onto set B.
+- Set B starts UNKNOWN. It does not start as pass, and it does not start as the fail from A.
+- The lamp stays off while B's required inspection is UNKNOWN.
+
+### CORNER-05 — A pass on the old set does not clear the new set
+
+- **Priority:** P0
+- **Mode:** Automatable
+
+**Preconditions:** Same sets and the same rule as CORNER-04. Set A at LF has a pass inspection. Set B is not yet installed.
+
+**Steps**
+
+1. Replace set A with set B at LF.
+2. Read set A, set B at LF, and the lamp.
+
+**Expected result:** Set A's pass stays on set A. Set B is UNKNOWN, not pass. The lamp stays off. A's pass did not clear B.
+
+### CORNER-06 — A stud inspection with no component
+
+- **Priority:** P0
+- **Mode:** Automatable
+
+**Preconditions:** Stud sets are in scope at LF, RF, LR, and RR. No named-set inspection has been recorded yet. Each inspection in this case names no component. The component is null.
+
+**Steps**
+
+1. Record a pass inspection with no component.
+2. Read all four corners.
+3. Record a fail inspection with no component.
+4. Read all four corners again.
+5. Record a second pass inspection with no component.
+6. Read all four corners again.
+
+**Expected result**
+
+- The null pass in step 1 clears nothing. No corner becomes pass.
+- The null fail applies to all four corners. LF, RF, LR, and RR show failed.
+- The later null pass clears nothing. All four corners stay failed.
+
 ### CORNER-02 — Service on one corner leaves another corner overdue
 
 - **Priority:** P0

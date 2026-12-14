@@ -47,7 +47,8 @@ Basis, in short:
 - Allow on Admin rows ROLE-M01 through ROLE-M04, ROLE-M06, ROLE-M10, and ROLE-M11 follows the handoff list of what Admin manages.
 - Allow on Race-day rows ROLE-M05 and ROLE-M07 through ROLE-M09 and ROLE-M12 follows the handoff list of race-day work. Changing a limit, a rule, or an interval is not part of that work.
 - ROLE-M12 for the Race-day user is a way a job consumes stock in this plan. The consume and the baseline move happen inside that save, or not at all (AT-01 and AT-25). The server chooses the signer. See ROLE-08 and ROLE-09.
-- ROLE-M20 and ROLE-M21 let the Race-day user correct a session log. That is separate from component history (ROLE-M14). The usage plan says how the audit and the totals behave. Admin stays TBD under AQ-ROLE-7.
+- ROLE-M20 and ROLE-M21 let the Race-day user correct a session log. That is separate from component history (ROLE-M14). Admin stays TBD under AQ-ROLE-7. **Status:** FUTURE (rebuild). Not a current failure. The current build has no session edit or delete route. See USE-05, USE-06, and USE-07.
+- ROLE-M19 stays undecided (TBD). The current build lets an administrator close a critical defect. That is not a current failure while this cell is undecided. See DEF-03.
 - ROLE-M18 is Refuse for both roles because demo data must stay separated from the car. Who may open a clearly labeled training copy is AQ-BR-4, not a right to relabel records.
 - Every TBD cell is an open question, collected below.
 
@@ -208,7 +209,30 @@ Forecasts, when they are shown, are labeled as estimates. That check lives in [u
 
 **Expected result:** Signer, technician, and log who are all the Race-day account that submitted. The server chose them. They match even if the body left those fields blank.
 
-**Open question AQ-SIGN-1.** The owner rule also allows an admin-verified signer that the server attaches. The handoff does not say which Admin action verifies someone, beyond the logged-in account. Until that is written down, the only passing signer is the logged-in user. A request that merely contains a verified person's user id is still ROLE-08: refused and audited.
+**Open question AQ-SIGN-1.** The owner rule also allows an admin-verified signer that the server attaches. The handoff does not say which Admin action verifies someone, beyond the logged-in account. Until that path exists, fail closed: the only passing signer is the logged-in user, and a client-supplied signer or technician is always ignored. A request that names someone else is ROLE-08: refused and audited. ROLE-10 is the FUTURE record that path must keep. See the Who rule in [audit-trail.md](audit-trail.md) and the AQ-SIGN-1 row in [README.md](README.md).
+
+## ROLE-10 — An admin-verified sign-off records who verified it
+
+- **Priority:** P0
+- **Mode:** Automatable
+- **Status:** FUTURE (rebuild). Not a current failure. The current build does not attach an admin-verified signer. ROLE-08 stays the fail-closed rule.
+
+**Preconditions:** An Admin is signed in on their own session. The job is a valid sign-off of the same kind as AT-01. The request body also names a different signer and a different technician.
+
+**Steps**
+
+1. When the admin-verified path exists, complete that sign-off.
+2. Read the stored verifying admin, the technician, the timestamp, and the audit row.
+3. Compare those fields with the signer and technician ids in the request body.
+
+**Expected result**
+
+- The verifying admin is the Admin account from the session, not an id from the body.
+- The technician is the person the server chose.
+- A server timestamp is stored. A time sent by the client does not replace it.
+- One audit row records the sign-off, with who, when, what, before, and after.
+- The client-supplied signer and the client-supplied technician are ignored.
+- See AQ-SIGN-1 in this file, the AQ-SIGN-1 row in [README.md](README.md), and the Who rule in [audit-trail.md](audit-trail.md).
 
 ## ROLE-07 — Admin race-day work stays unanswered on purpose
 

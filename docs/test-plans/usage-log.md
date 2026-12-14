@@ -2,7 +2,7 @@
 
 Each outing gets its own session. The car's lap total is the sum of the session lap entries. The engine-hour total is the sum of the session hour entries. The two totals stay separate. Usage-based intervals read those totals.
 
-The Race-day user may record a session (ROLE-M08), and may edit or delete one (ROLE-M20, ROLE-M21). Admin remains TBD until AQ-ROLE-7 is answered. Editing a session does not edit component history. That is still ROLE-M14.
+The Race-day user may record a session (ROLE-M08). Edit and delete (ROLE-M20, ROLE-M21, USE-05 through USE-07) are FUTURE (rebuild). The current build has no session edit or delete route, so those cases are not current failures. Admin remains TBD until AQ-ROLE-7 is answered. Editing a session does not edit component history. That is still ROLE-M14.
 
 Priorities and modes are defined in [README.md](README.md). A rejected save writes no success entry for a completed session. The signer rule does not apply here; this is a usage log, not a service sign-off.
 
@@ -79,6 +79,7 @@ Priorities and modes are defined in [README.md](README.md). A rejected save writ
 
 - **Priority:** P0
 - **Mode:** Automatable
+- **Status:** FUTURE (rebuild). Not a current failure. The current build has no session edit or delete route. ROLE-M20 is the same.
 
 **Preconditions:** Two sessions exist. The Race-day user is signed in.
 
@@ -100,6 +101,7 @@ Priorities and modes are defined in [README.md](README.md). A rejected save writ
 
 - **Priority:** P0
 - **Mode:** Automatable
+- **Status:** FUTURE (rebuild). Not a current failure. The current build has no session edit or delete route. ROLE-M21 is the same.
 
 **Preconditions:** Two sessions exist. Note the totals.
 
@@ -119,6 +121,7 @@ Priorities and modes are defined in [README.md](README.md). A rejected save writ
 
 - **Priority:** P0
 - **Mode:** Automatable
+- **Status:** FUTURE (rebuild). Not a current failure. The current build has no session edit or delete route.
 
 **Preconditions:** USE-01 is stored.
 

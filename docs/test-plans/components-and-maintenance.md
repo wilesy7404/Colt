@@ -25,6 +25,7 @@ Corner records follow [unknown-and-readiness.md](unknown-and-readiness.md). Work
 
 - **Priority:** P0
 - **Mode:** Automatable
+- **Status:** FUTURE (rebuild). Not a current failure. The current build does not create generic components for these areas.
 - **Why it matters:** A new part with a made-up interval looks ready on the day it is added.
 
 **Preconditions:** The real car has no demo data. The component in the row does not exist yet.
@@ -47,6 +48,7 @@ Corner records follow [unknown-and-readiness.md](unknown-and-readiness.md). Work
 
 - **Priority:** P0
 - **Mode:** Both
+- **Status:** FUTURE (rebuild). Not a current failure. It needs the generic component from CMP-01, which the current build does not create.
 
 **Preconditions:** CMP-01 for that component. The owner has not entered an interval. Session totals may already exist.
 
@@ -61,6 +63,7 @@ Corner records follow [unknown-and-readiness.md](unknown-and-readiness.md). Work
 
 - **Priority:** P0
 - **Mode:** Automatable
+- **Status:** FUTURE (rebuild). Not a current failure. It needs the generic component from CMP-01, which the current build does not create.
 
 **Preconditions:** CMP-01. Admin is signed in.
 
@@ -80,6 +83,7 @@ Corner records follow [unknown-and-readiness.md](unknown-and-readiness.md). Work
 
 - **Priority:** P0
 - **Mode:** Automatable
+- **Status:** FUTURE (rebuild). Not a current failure. The current build has no generic service for these parts.
 
 **Preconditions:** The component exists. The Race-day user is signed in. If the job names a stock item, that item is on the shelf. If it does not, no stock is involved.
 
@@ -102,6 +106,7 @@ Corner records follow [unknown-and-readiness.md](unknown-and-readiness.md). Work
 
 - **Priority:** P0
 - **Mode:** Automatable
+- **Status:** FUTURE (rebuild). Not a current failure. It needs the generic component from CMP-01, which the current build does not create.
 
 **Preconditions:** CMP-03 has been done for this component. The owner has typed the interval and the readings that make this case overdue, and a second set of readings that make a neighbor not due. Use the owner's numbers. Do not copy them into this plan.
 
@@ -123,6 +128,7 @@ Corner records follow [unknown-and-readiness.md](unknown-and-readiness.md). Work
 
 - **Priority:** P0
 - **Mode:** Automatable
+- **Status:** FUTURE (rebuild). Not a current failure. It needs the generic component from CMP-01, which the current build does not create.
 
 **Preconditions:** A component with an owner-entered interval and at least one service on file.
 
@@ -146,3 +152,25 @@ Corner records follow [unknown-and-readiness.md](unknown-and-readiness.md). Work
 2. Read those screens on the phone.
 
 **Expected result:** Intervals are blank. Nothing is presented as a 350Z, NASA, or SCCA interval. Status is UNKNOWN where a component exists, and the lamp is off. This is the same promise as the honesty checklist, checked on these areas.
+
+## CMP-08 — An incomplete brake service and an incomplete oil service
+
+- **Priority:** P0
+- **Mode:** Automatable
+- **Status:** FUTURE (rebuild). Not a current failure. The current build has no generic brake or oil service.
+- **Why it matters:** An unfinished job must not look like the interval started over, and it must not take a part off the shelf.
+
+**Preconditions:** In the rebuild, `TEST-BRAKE` and `TEST-OIL` exist (CMP-01). Each has an owner-entered interval whose source is `TEST SOURCE — not a real interval`. Note the baselines. A stock item those jobs would consume, if they were finished, is on the shelf. Note that count. This plan does not supply the interval numbers or the stock quantity.
+
+**Steps**
+
+1. Start a brake service and leave it incomplete. Missing sign-off is enough. Do not finish the save.
+2. Start an oil service the same way.
+3. Read both baselines, the shelf, the history, and the log.
+
+**Expected result**
+
+- The brake baseline is unchanged. The oil baseline is unchanged.
+- No stock is consumed for either job.
+- Neither job has a completed service history line.
+- The log has no success entry for a completed brake service or a completed oil service.

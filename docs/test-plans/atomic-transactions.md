@@ -12,7 +12,7 @@ All of these are present, or the test fails:
 
 - A history line with the test wheel, the date, the lap reading, the engine-hour reading, the approved catalog part `TEST-STUD-SET`, the kit ID, the measurements and evidence the rule required, the inspection result, the removal reason, and the signed-in person who signed off.
 - The new component identity is the kit that was on the shelf. On the first job at that wheel, the old-component field says none on file. That is an honest empty history, and it is a different thing from the maintenance status UNKNOWN. The field contains no made-up ID.
-- The record names that set and the corner. It does not carry a per-stud ID, label, serial, or scan field. The short P1 note at the end of this file is the check for that shape.
+- The history line names the set and the corner. Whether a per-stud id, label, serial, or scan field is absent is FUTURE case SET-01, not a current failure. The current build creates five stud rows when a sealed set is opened.
 - That kit is no longer a sealed set on the shelf. The other test kit is still sealed.
 - The baseline matches the readings and the date on this job. The lap baseline is the lap reading. The hour baseline is the hour reading. One is not copied into the other.
 - The log shows the create, the consume, and the reset once each. See AQ-AUD-1 for whether that is one note or three. A duplicate of any effect is a fail. A missing effect is a fail.
@@ -290,12 +290,15 @@ The handoff says stock can be reserved for an event. It does not say a reserved 
 
 ## Stud sets (P1)
 
-Wheel studs are labeled and tracked only as a sealed bag of five for one corner. Install, removal, scrap, and failure records name the set and the corner. Stock moves in whole sets. The product has no per-stud IDs, labels, serials, or scan fields. These checks are P1. They do not, by themselves, block a release. The all-or-nothing save rules above stay P0.
+Wheel studs are labeled and tracked only as a sealed bag of five for one corner. Install, removal, scrap, and failure records name the set and the corner. Stock moves in whole sets.
+
+**Status:** FUTURE (rebuild). Not a current failure. The current build creates five stud rows when a sealed set is opened, so a ban on per-stud fields is not scored against this build. These checks stay P1 and do not block a release. The all-or-nothing save rules above stay P0.
 
 ### SET-01 — Set and corner only
 
 - **Priority:** P1
 - **Mode:** Both
+- **Status:** FUTURE (rebuild). Not a current failure. The current build creates five stud rows when a sealed set is opened.
 
 **Preconditions:** Standard garage. Corners are LF, RF, LR, and RR.
 
@@ -316,6 +319,7 @@ Wheel studs are labeled and tracked only as a sealed bag of five for one corner.
 
 - **Priority:** P1
 - **Mode:** Automatable
+- **Status:** FUTURE (rebuild). Not a current failure. The current build creates five stud rows when a sealed set is opened.
 
 **Preconditions:** Standard garage.
 

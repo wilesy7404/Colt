@@ -6,7 +6,7 @@ Priorities and modes are defined in [README.md](README.md).
 
 ## What every success entry contains
 
-- **Who:** the signed-in account. On a sign-off, the server also stores that same person as the signer and the technician, unless it attaches an admin-verified signer by its own rule (ROLE-09). A name or user id in the request does not choose either field. A crew attempt to name someone else is rejected and audited (ROLE-08, AUD-09).
+- **Who:** the signed-in account. On a sign-off, the server stores the signer and the technician. A client-supplied signer or technician is always ignored. A crew attempt to name someone else is rejected and audited (ROLE-08, AUD-09). An admin-verified sign-off is FUTURE case ROLE-10: it must record the verifying admin from that admin's session, the technician, a server timestamp, and an audit row. See AQ-SIGN-1 in [roles-and-authorization.md](roles-and-authorization.md) and the AQ-SIGN-1 row in [README.md](README.md).
 - **When:** the server's time at commit. A time sent by the device does not become the log time.
 - **What:** the action and the identity of the record (component, kit, rule, or job).
 - **Before and after:** the previous values and the new values. A create has an empty before. A delete has an empty after. A consume shows the old count and the new count, with the kit ID. A reset shows the old baseline and the new baseline (laps, engine hours, and date).

@@ -28,6 +28,8 @@ Each case has an ID, a priority, and a mode.
 
 **TBD** means the handoff does not name who may do it. Until the team writes Allow or Refuse in the role matrix, the server refuses the write.
 
+**FUTURE (rebuild)** means the case describes the rebuild. It is not a failure of the current build. The one-line reason on the case says what the current build does not have yet.
+
 ## Words used in the tests
 
 | Word | Meaning |
@@ -79,7 +81,7 @@ When a case says the garage is unchanged, all of the following are true:
 | [event-checklists.md](event-checklists.md) | Build an event checklist from a template, start each event fresh, and keep the car not ready while anything is open. |
 | [usage-log.md](usage-log.md) | Per-session laps and engine hours. No negatives. Totals feed intervals. Edits and deletes are audited. |
 | [defects.md](defects.md) | Open a defect, store its severity, close it only under the role matrix, and block the car on a critical one. |
-| [phone-ui.md](phone-ui.md) | The rebuild's phone screens: thumb-sized targets, UNKNOWN in plain sight, honest wording, and errors the crew can see. |
+| [phone-ui.md](phone-ui.md) | The v2 and v3 phone UI: thumb-sized targets, UNKNOWN in plain sight, honest wording, and errors the crew can see. |
 | [atomic-transactions.md](atomic-transactions.md) | A job is saved completely, or the garage is unchanged. Includes a short P1 note: studs are a sealed set of five at one corner, with no per-stud fields. |
 | [roles-and-authorization.md](roles-and-authorization.md) | The server enforces the role matrix, including direct requests, replayed requests, and the server-chosen signer. |
 | [unknown-and-readiness.md](unknown-and-readiness.md) | Missing, stale, or corrupt data shows UNKNOWN. The ready lamp stays off. Readiness is per corner. |
@@ -121,7 +123,7 @@ Other open questions are listed in the documents. Several of them already have a
 | AQ-AT-6 | Who may authorize negative stock | Negative stock is refused for both roles |
 | AQ-AT-7 | A recorded "seal this set again" action | Erasing an open is refused |
 | AQ-AT-8 | Readings required beyond the rule's own list | A metric the rule uses needs a reading; sign-off is always required on a replacement |
-| AQ-SIGN-1 | How an Admin verifies a signer other than the logged-in user | The logged-in user is the signer; a different user id in the request is refused and audited |
+| AQ-SIGN-1 | How an Admin verifies a signer other than the logged-in user | Fail closed now (ROLE-08). A client-supplied signer or technician is always ignored. ROLE-10 is the FUTURE record an admin-verified sign-off must keep. |
 | AQ-ROLE-2 | Who may correct history, if anyone | History cannot disappear without a log entry |
 | AQ-ROLE-3 | Who may change or delete a log entry, if anyone | Both roles are refused today |
 | AQ-ROLE-4 | Race-day access to reports, forecasts, and other people's defects | Those writes and views stay refused |

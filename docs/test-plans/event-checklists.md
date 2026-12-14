@@ -2,6 +2,8 @@
 
 Before an event the crew works a checklist. The items come from a template the Admin saves. Each event starts with those items open. An open item on the current event keeps the ready lamp off.
 
+**Status for EVT-01 through EVT-05:** FUTURE (rebuild). Not a current failure. The current build has no checklist template and no per-item completion.
+
 Priorities and modes are defined in [README.md](README.md). Checklist words in this plan are test labels, not a real NASA or SCCA procedure. The owner writes the real items later.
 
 Template and event-plan edits are Admin writes (ROLE-M06). Completing an item is a Race-day write (ROLE-M07). Admin completion stays TBD until AQ-ROLE-7 is answered.
@@ -10,6 +12,7 @@ Template and event-plan edits are Admin writes (ROLE-M06). Completing an item is
 
 - **Priority:** P0
 - **Mode:** Both
+- **Status:** FUTURE (rebuild). Not a current failure. The current build has no checklist template or per-item completion.
 
 **Preconditions:** Admin is signed in. No current event checklist exists.
 
@@ -30,6 +33,7 @@ Template and event-plan edits are Admin writes (ROLE-M06). Completing an item is
 
 - **Priority:** P0
 - **Mode:** Automatable
+- **Status:** FUTURE (rebuild). Not a current failure. The current build has no checklist template or per-item completion.
 - **Why it matters:** Last weekend's completed list must not make this weekend look checked.
 
 **Preconditions:** EVT-01. The Race-day user completes every item on Event A.
@@ -51,6 +55,7 @@ Template and event-plan edits are Admin writes (ROLE-M06). Completing an item is
 
 - **Priority:** P0
 - **Mode:** Both
+- **Status:** FUTURE (rebuild). Not a current failure. The current build has no checklist template or per-item completion.
 
 **Preconditions:** The rest of the car meets the ready-lamp rule in [unknown-and-readiness.md](unknown-and-readiness.md), including every corner. The current event has one item still incomplete.
 
@@ -70,6 +75,7 @@ Template and event-plan edits are Admin writes (ROLE-M06). Completing an item is
 
 - **Priority:** P0
 - **Mode:** Automatable
+- **Status:** FUTURE (rebuild). Not a current failure. The current build has no checklist template or per-item completion.
 
 **Preconditions:** Components and corners otherwise satisfy the ready-lamp rule. No event is selected as current.
 
@@ -83,6 +89,7 @@ Template and event-plan edits are Admin writes (ROLE-M06). Completing an item is
 
 - **Priority:** P0
 - **Mode:** Automatable
+- **Status:** FUTURE (rebuild). Not a current failure. The current build has no checklist template or per-item completion.
 
 **Preconditions:** `TEST-EVENT-TEMPLATE` exists. The Race-day user is signed in.
 

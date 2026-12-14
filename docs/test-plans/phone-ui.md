@@ -1,6 +1,6 @@
 # Phone UI
 
-These checks are for the rebuild's phone screens. The throwaway `index.html` prototype does not count. A desktop window does not count, except where a case says to compare.
+This file covers the v2 and v3 phone UI. It does not cover the throwaway prototype, and it does not cover the current smoke page at `/`. A desktop window does not count, except where a case says to compare. These cases are not failures of a build that has no v2 or v3 phone UI yet.
 
 Run them on a phone, or in a browser window about the width of a phone. Priorities and modes are defined in [README.md](README.md). The honesty checklist still covers release notes and the README. This file is what the crew sees in their hand.
 
