@@ -5,7 +5,7 @@ import type { User } from './auth.ts';
 import { assertAdmin } from './auth.ts';
 import { newId, nowIso, one, withTransaction } from './db.ts';
 import { AppError } from './errors.ts';
-import { assertCatalogApprovedForConsume, getKit, getPart, onHand } from './inventory.ts';
+import { assertCatalogApproved, assertCatalogApprovedForConsume, getKit, getPart, onHand } from './inventory.ts';
 
 const CORNERS = ['LF', 'RF', 'LR', 'RR'] as const;
 export type WheelCorner = (typeof CORNERS)[number];
@@ -797,6 +797,7 @@ export function receiveSerializedUnit(
   if (part.kit_kind === 'sealed_stud_set') {
     throw new AppError(400, 'Sealed stud sets are received as kits.', 'validation');
   }
+  assertCatalogApproved(db, part.id, 'received');
   const hash = requestHash({ op: 'receive_serialized', ...input, idempotencyKey: key, reasonCode, reasonText });
   let unitId = '';
   let movementId = '';

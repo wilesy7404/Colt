@@ -6,7 +6,7 @@ import { addChecklistItem, createChecklistTemplate, recordChecklistResult, start
 import { openDatabase } from '../src/db.ts';
 import { AppError } from '../src/errors.ts';
 import { createUser, login as loginUser, LOCAL_DEV_CREW_PASSWORD } from '../src/auth.ts';
-import { createKit, createPart } from '../src/inventory.ts';
+import { approveCatalogItem, createKit, createPart } from '../src/inventory.ts';
 import { receiveSerializedUnit } from '../src/ledger.ts';
 import {
   commitTransaction,
@@ -214,6 +214,7 @@ test('export and restore round-trip every table except the new restore audit row
     purchasingNotes: '',
     kitKind: 'none',
   });
+  approveCatalogItem(db, admin, counted.id, 'Test fixture approval. Not a real source.');
   db.run(
     `INSERT INTO components (id, part_id, kit_id, status, physical_mark, notes, created_at, updated_at)
      VALUES (?, ?, NULL, 'in_stock', '', '', ?, ?)`,
