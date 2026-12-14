@@ -1052,7 +1052,10 @@ function placeByAnchorSide(list, rect, topL, topR, bot) {
   }
   const left = [];
   const right = [];
-  for (const item of list) (item.ax < rect.width / 2 ? left : right).push(item);
+  for (const item of list) {
+    item.onLeft = item.ax < car.cx;
+    (item.onLeft ? left : right).push(item);
+  }
   packPhoneColumn(left, false, rect, topL, bot);
   packPhoneColumn(right, true, rect, topR, bot);
   uncrossLabels(left.concat(right), Math.max(topL, topR), bot);
@@ -1366,12 +1369,13 @@ function clampTags(list, rect) {
   const shown = list.filter((item) => item.show);
   uncrossLabels(shown, top, bot);
   window.__leaderCrossings = countLeaderCrossings(shown);
+  window.__cabinCrossings = countCabinCrossings(shown, rect);
 }
 
 function keepColumnGap(list, top, bot, rect) {
   const columns = [
-    list.filter((item) => item.ax < rect.width / 2),
-    list.filter((item) => item.ax >= rect.width / 2),
+    list.filter((item) => item.onLeft !== false && (item.onLeft || item.ax < rect.width / 2)),
+    list.filter((item) => item.onLeft === false || (item.onLeft == null && item.ax >= rect.width / 2)),
   ];
   for (const column of columns) {
     separateColumn(column, top, bot);
@@ -1488,7 +1492,65 @@ function pushOutOfRect(item, rect) {
   else item.y += item.y < rect.y + rect.h / 2 ? -overlapY : overlapY;
 }
 
+function cabinRect(rect) {
+  const car = projectSpan(sceneBits.camera, rect.width, rect.height);
+  return {
+    minX: car.minX + car.w * 0.2,
+    maxX: car.maxX - car.w * 0.2,
+    minY: car.minY + car.h * 0.16,
+    maxY: car.maxY - car.h * 0.16,
+  };
+}
+
+function insideCabin(point, cabin) {
+  return point.x > cabin.minX && point.x < cabin.maxX && point.y > cabin.minY && point.y < cabin.maxY;
+}
+
+function segmentHitsCabin(a, b, cabin) {
+  for (let i = 1; i <= 8; i += 1) {
+    const t = i / 9;
+    if (insideCabin({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }, cabin)) return true;
+  }
+  return false;
+}
+
+function routeAroundCabin(from, anchor, cabin) {
+  if (!segmentHitsCabin(from, anchor, cabin)) return { end: anchor, bend: null };
+  const midX = (cabin.minX + cabin.maxX) / 2;
+  const onLeft = from.x < midX;
+  const sideX = onLeft ? cabin.minX - 18 : cabin.maxX + 18;
+  const above = anchor.y < (cabin.minY + cabin.maxY) / 2;
+  const sideY = above ? cabin.minY - 18 : cabin.maxY + 18;
+  const elbow = { x: sideX, y: sideY };
+  const end = insideCabin(anchor, cabin)
+    ? { x: onLeft ? cabin.minX : cabin.maxX, y: clamp(anchor.y, cabin.minY, cabin.maxY) }
+    : anchor;
+  if (segmentHitsCabin(from, elbow, cabin) || segmentHitsCabin(elbow, end, cabin)) {
+    return { end, bend: null };
+  }
+  return { end, bend: elbow };
+}
+
+function countCabinCrossings(list, rect) {
+  const cabin = cabinRect(rect);
+  let count = 0;
+  for (const item of list) {
+    if (!item.show) continue;
+    const from = {
+      x: item.ax >= item.x ? item.x + item.w / 2 : item.x - item.w / 2,
+      y: item.y,
+    };
+    const routed = routeAroundCabin(from, { x: item.ax, y: item.ay }, cabin);
+    const end = routed.end;
+    if (routed.bend) {
+      if (segmentHitsCabin(from, routed.bend, cabin) || segmentHitsCabin(routed.bend, end, cabin)) count += 1;
+    } else if (segmentHitsCabin(from, end, cabin)) count += 1;
+  }
+  return count;
+}
+
 function drawLeaders(items) {
+  const rect = stage.getBoundingClientRect();
   for (const item of items) {
     const mark = leaderLines.get(item);
     const { halo, line, dashHalo, dash, ring, dot } = mark;
@@ -1517,8 +1579,10 @@ function drawLeaders(items) {
       dot.setAttribute('opacity', '0');
       continue;
     }
-    const end = { x: item.ax, y: item.ay };
-    const bend = occludedBend(sceneBits.camera, { x, y }, end, item.partId, item.anchorDist) || end;
+    const anchor = { x: item.ax, y: item.ay };
+    const routed = routeAroundCabin({ x, y }, anchor, cabinRect(rect));
+    const end = routed.end;
+    const bend = routed.bend || occludedBend(sceneBits.camera, { x, y }, end, item.partId, item.anchorDist) || end;
     for (const node of [halo, line]) {
       node.setAttribute('x1', String(x));
       node.setAttribute('y1', String(y));

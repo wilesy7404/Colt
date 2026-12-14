@@ -131,10 +131,14 @@ function castSpoke(THREE) {
   const shape = new THREE.Shape();
   const inner = 0.05;
   const outer = 0.198;
-  shape.moveTo(inner, -0.006);
-  shape.lineTo(outer, -0.016);
-  shape.lineTo(outer, 0.016);
-  shape.lineTo(inner, 0.006);
+  shape.moveTo(inner, -0.004);
+  shape.lineTo(inner + 0.012, -0.01);
+  shape.lineTo(outer - 0.014, -0.016);
+  shape.lineTo(outer, -0.007);
+  shape.lineTo(outer, 0.007);
+  shape.lineTo(outer - 0.014, 0.016);
+  shape.lineTo(inner + 0.012, 0.01);
+  shape.lineTo(inner, 0.004);
   shape.closePath();
   const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.014, bevelEnabled: false, curveSegments: 1 });
   geo.translate(0, 0, -0.007);
@@ -162,8 +166,10 @@ function addWheel(THREE, parent, part, position, materials, build) {
   const spokeGeo = castSpoke(THREE);
   for (let i = 0; i < 10; i += 1) {
     const spoke = new THREE.Mesh(spokeGeo, materials.wheel);
+    spoke.rotation.order = 'ZXY';
     spoke.rotation.z = (i / 10) * Math.PI * 2 + 0.04;
-    spoke.position.z = face * 0.028;
+    spoke.rotation.x = face * 0.26;
+    spoke.position.z = face * 0.02;
     markPart(spoke, part, materials.wheel, materials.hot);
     spin.add(spoke);
   }
@@ -210,6 +216,38 @@ function addWheel(THREE, parent, part, position, materials, build) {
   }
   parent.add(group);
   return group;
+}
+
+function helixGeometry(THREE, radius, wire, turns, length) {
+  const curve = new THREE.Curve();
+  curve.getPoint = (t, target = new THREE.Vector3()) => {
+    const angle = t * turns * Math.PI * 2;
+    return target.set(Math.cos(angle) * radius, (t - 0.5) * length, Math.sin(angle) * radius);
+  };
+  return new THREE.TubeGeometry(curve, Math.max(12, Math.round(turns * 6)), wire, 5, false);
+}
+
+function forgedArm(THREE, a, b, material) {
+  const dir = new THREE.Vector3().subVectors(b, a);
+  const length = Math.max(0.04, dir.length());
+  const shape = new THREE.Shape();
+  const neck = 0.009;
+  const belly = 0.02;
+  shape.moveTo(0, -neck);
+  shape.lineTo(length * 0.18, -belly);
+  shape.lineTo(length * 0.72, -belly * 0.65);
+  shape.lineTo(length, -neck);
+  shape.lineTo(length, neck);
+  shape.lineTo(length * 0.72, belly * 0.65);
+  shape.lineTo(length * 0.18, belly);
+  shape.lineTo(0, neck);
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.008, bevelEnabled: false, curveSegments: 1 });
+  geo.translate(-length / 2, 0, -0.004);
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.position.copy(a).add(b).multiplyScalar(0.5);
+  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), dir.normalize());
+  return mesh;
 }
 
 function tubeBetween(THREE, a, b, radius, material, part) {
@@ -365,76 +403,79 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
 
   const engine = new THREE.Group();
   engine.name = 'part-engine';
-  engine.position.set(frontX - 0.26, 0.38, 0);
-  const block = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.12, 0.22), materials.engine);
-  engine.add(block);
-  const along = new THREE.CylinderGeometry(0.048, 0.048, 0.4, 12);
+  engine.position.set(frontX - 0.26, 0.36, 0);
+  const crankcase = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.1, 0.2), materials.engine);
+  engine.add(crankcase);
   const addBank = (sign) => {
     const bank = new THREE.Group();
-    bank.rotation.x = sign * 0.52;
-    bank.position.set(0, 0.1, sign * 0.11);
-    const head = new THREE.Mesh(along, materials.engine);
+    bank.rotation.x = sign * 0.5;
+    bank.position.set(0, 0.08, sign * 0.1);
+    const head = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.046, 0.38, 10), materials.engine);
     head.rotation.z = Math.PI / 2;
-    const cover = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.044, 0.36, 14), materials.alloy);
-    cover.rotation.z = Math.PI / 2;
-    cover.position.y = 0.055;
-    const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.012, 8), materials.rim);
-    cap.position.set(sign * 0.04, 0.1, 0);
-    bank.add(head, cover, cap);
+    const v6Cover = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.038, 0.34, 12), materials.alloy);
+    v6Cover.rotation.z = Math.PI / 2;
+    v6Cover.position.y = 0.05;
+    bank.add(head, v6Cover);
+    for (const x of [-0.1, 0, 0.1]) {
+      const coilPack = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.028, 0.03), materials.rim);
+      coilPack.position.set(x, 0.09, 0);
+      bank.add(coilPack);
+    }
     engine.add(bank);
   };
   addBank(-1);
   addBank(1);
-  const plenum = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.3, 14), materials.alloy);
-  plenum.rotation.z = Math.PI / 2;
-  plenum.position.set(-0.02, 0.3, 0);
-  const nose = new THREE.Mesh(new THREE.SphereGeometry(0.05, 10, 8), materials.alloy);
-  nose.position.set(0.13, 0.3, 0);
-  const tail = nose.clone();
-  tail.position.x = -0.17;
-  engine.add(plenum, nose, tail);
-  const link = (a, b, radius, mat) => {
-    const dir = new THREE.Vector3().subVectors(b, a);
-    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius * 0.85, dir.length(), 8), mat);
-    mesh.position.copy(a).add(b).multiplyScalar(0.5);
-    mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
-    engine.add(mesh);
-  };
+  const v6Plenum = new THREE.Mesh(new THREE.SphereGeometry(0.09, 12, 8), materials.alloy);
+  v6Plenum.scale.set(1.7, 0.55, 0.7);
+  v6Plenum.position.set(-0.02, 0.28, 0);
+  const v6Throttle = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.036, 0.08, 10), materials.engine);
+  v6Throttle.rotation.z = Math.PI / 2;
+  v6Throttle.position.set(0.2, 0.27, 0);
+  engine.add(v6Plenum, v6Throttle);
   for (const sign of [-1, 1]) {
-    for (const x of [-0.1, 0, 0.1]) {
-      link(
-        new THREE.Vector3(x, 0.26, sign * 0.04),
-        new THREE.Vector3(x, 0.16, sign * 0.13),
-        0.012,
+    for (const x of [-0.09, 0.01, 0.1]) {
+      const v6Runner = new THREE.Mesh(
+        new THREE.TubeGeometry(new THREE.CatmullRomCurve3([
+          new THREE.Vector3(x, 0.24, sign * 0.03),
+          new THREE.Vector3(x, 0.18, sign * 0.08),
+          new THREE.Vector3(x, 0.13, sign * 0.14),
+        ]), 6, 0.011, 5, false),
         materials.engine,
       );
+      engine.add(v6Runner);
     }
   }
-  const throttle = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.038, 0.07, 12), materials.engine);
-  throttle.rotation.z = Math.PI / 2;
-  throttle.position.set(0.2, 0.3, 0);
-  const flange = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.046, 0.012, 12), materials.alloy);
-  flange.rotation.z = Math.PI / 2;
-  flange.position.set(0.16, 0.3, 0);
-  engine.add(throttle, flange);
   const drive = new THREE.Group();
-  drive.position.set(0.28, 0.04, 0);
-  for (const [y, z, radius] of [[0.02, 0, 0.07], [0.14, 0.07, 0.042], [0.13, -0.07, 0.036]]) {
-    const pulley = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, 0.018, 14), materials.rim);
+  drive.position.set(0.3, 0.02, 0);
+  const pulleys = [
+    ['v6CrankPulley', 0.0, 0, 0.062],
+    ['v6Alternator', 0.13, 0.09, 0.04],
+    ['v6SteeringPump', 0.12, -0.08, 0.036],
+    ['v6Compressor', 0.02, 0.1, 0.042],
+    ['v6Idler', 0.06, -0.05, 0.022],
+    ['v6Tensioner', 0.08, 0.02, 0.026],
+  ];
+  const beltPoints = [];
+  for (const [name, y, z, radius] of pulleys) {
+    const pulley = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, 0.016, 12), materials.rim);
+    pulley.name = name;
     pulley.rotation.z = Math.PI / 2;
     pulley.position.set(0, y, z);
     drive.add(pulley);
+    beltPoints.push(new THREE.Vector3(0.012, y, z));
   }
-  const belt = new THREE.Mesh(new THREE.TorusGeometry(0.09, 0.006, 6, 20), materials.tire);
-  belt.rotation.y = Math.PI / 2;
-  belt.position.set(0.012, 0.08, 0);
-  drive.add(belt);
+  beltPoints.sort((a, b) => Math.atan2(a.z, a.y - 0.04) - Math.atan2(b.z, b.y - 0.04));
+  const v6Belt = new THREE.Mesh(
+    new THREE.TubeGeometry(new THREE.CatmullRomCurve3(beltPoints, true), 28, 0.004, 4, true),
+    materials.tire,
+  );
+  drive.add(v6Belt);
   engine.add(drive);
   engine.traverse((mesh) => {
     if (!mesh.isMesh) return;
     markPart(mesh, 'engine', mesh.material, materials.hot);
   });
-  addOutline(THREE, block);
+  addOutline(THREE, crankcase);
   inner.add(engine);
 
   const fluidMat = materials.fluid;
@@ -466,46 +507,59 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
     markPart(mesh, 'suspension', mesh.material, materials.hot);
     suspension.add(mesh);
   };
+  const addLink = (a, b) => {
+    const arm = forgedArm(THREE, a, b, strutMat);
+    markPart(arm, 'suspension', strutMat, materials.hot);
+    const bush = new THREE.Mesh(new THREE.SphereGeometry(0.014, 6, 5), strutMat);
+    bush.position.copy(b);
+    markPart(bush, 'suspension', strutMat, materials.hot);
+    const joint = new THREE.Mesh(new THREE.SphereGeometry(0.012, 6, 5), materials.rim);
+    joint.position.copy(a);
+    markPart(joint, 'suspension', materials.rim, materials.hot);
+    suspension.add(arm, bush, joint);
+  };
   for (const hub of [lf, rf, lr, rr]) {
-    const upper = new THREE.Vector3(hub.x, hub.y + 0.34, hub.z * 0.4);
-    const fore = new THREE.Vector3(hub.x + 0.16, hub.y - 0.02, hub.z * 0.28);
-    const aft = new THREE.Vector3(hub.x - 0.16, hub.y - 0.02, hub.z * 0.28);
-    const upperArm = new THREE.Vector3(hub.x, hub.y + 0.08, hub.z * 0.45);
-    for (const end of [fore, aft]) tubeBetween(THREE, hub, end, 0.012, strutMat, 'suspension');
-    tubeBetween(THREE, upperArm, upper, 0.01, strutMat, 'suspension');
-    const knuckle = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.05, 0.04), strutMat);
+    const front = hub.x > 0;
+    const tower = new THREE.Vector3(hub.x, hub.y + 0.36, hub.z * 0.38);
+    const knuckleTop = new THREE.Vector3(hub.x, hub.y + 0.06, hub.z * 0.92);
+    const inboard = hub.z * 0.32;
+    const knuckle = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.055, 0.035), strutMat);
     knuckle.position.copy(hub);
     markPart(knuckle, 'suspension', strutMat, materials.hot);
     suspension.add(knuckle);
-    if (coilover) {
-      const spanLen = upper.distanceTo(hub);
-      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, spanLen * 0.48, 10), strutMat);
-      placeOnStrut(body, hub, upper, 0.5, false);
-      for (let i = 0; i < 7; i += 1) {
-        const thread = new THREE.Mesh(new THREE.TorusGeometry(0.019, 0.0022, 4, 10), materials.rim);
-        placeOnStrut(thread, hub, upper, 0.34 + i * 0.045, true);
-      }
-      const perch = new THREE.Mesh(new THREE.TorusGeometry(0.03, 0.005, 6, 12), materials.rim);
-      placeOnStrut(perch, hub, upper, 0.36, true);
-      for (let i = 0; i < 6; i += 1) {
-        const coil = new THREE.Mesh(new THREE.TorusGeometry(0.026, 0.0042, 5, 12), strutMat);
-        placeOnStrut(coil, hub, upper, 0.4 + i * 0.045, true);
-      }
-      const hat = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.022, 0.016, 10), materials.rim);
-      placeOnStrut(hat, hub, upper, 0.68, false);
-      const ball = new THREE.Mesh(new THREE.SphereGeometry(0.018, 8, 6), materials.rim);
-      placeOnStrut(ball, hub, upper, 0.9, false);
-      const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.02, 0.014, 8), strutMat);
-      placeOnStrut(cup, hub, upper, 0.96, false);
+    if (front) {
+      addLink(hub, new THREE.Vector3(hub.x + 0.2, hub.y - 0.03, inboard));
+      addLink(hub, new THREE.Vector3(hub.x - 0.16, hub.y - 0.02, inboard));
+      addLink(knuckleTop, new THREE.Vector3(hub.x - 0.02, hub.y + 0.16, inboard));
     } else {
-      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.2, 8), strutMat);
-      placeOnStrut(body, hub, upper, 0.45, false);
-      for (let i = 0; i < 6; i += 1) {
-        const coil = new THREE.Mesh(new THREE.TorusGeometry(0.04, 0.005, 5, 10), strutMat);
-        placeOnStrut(coil, hub, upper, 0.34 + i * 0.05, true);
+      addLink(hub, new THREE.Vector3(hub.x + 0.04, hub.y - 0.02, inboard));
+      addLink(knuckleTop, new THREE.Vector3(hub.x - 0.02, hub.y + 0.12, inboard));
+      addLink(hub, new THREE.Vector3(hub.x + 0.26, hub.y + 0.02, hub.z * 0.72));
+      addLink(new THREE.Vector3(hub.x - 0.03, hub.y, hub.z * 0.9), new THREE.Vector3(hub.x - 0.14, hub.y + 0.02, inboard));
+    }
+    const spanLen = tower.distanceTo(knuckleTop);
+    if (coilover) {
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, spanLen * 0.55, 10), strutMat);
+      placeOnStrut(body, knuckleTop, tower, 0.48, false);
+      for (let i = 0; i < 5; i += 1) {
+        const thread = new THREE.Mesh(new THREE.TorusGeometry(0.018, 0.0018, 4, 8), materials.rim);
+        placeOnStrut(thread, knuckleTop, tower, 0.28 + i * 0.06, true);
       }
-      const bushing = new THREE.Mesh(new THREE.TorusGeometry(0.022, 0.008, 6, 10), strutMat);
-      placeOnStrut(bushing, hub, upper, 0.94, true);
+      const perch = new THREE.Mesh(new THREE.TorusGeometry(0.028, 0.004, 5, 10), materials.rim);
+      placeOnStrut(perch, knuckleTop, tower, 0.3, true);
+      const lock = new THREE.Mesh(new THREE.TorusGeometry(0.02, 0.0025, 4, 8), materials.rim);
+      placeOnStrut(lock, knuckleTop, tower, 0.26, true);
+      const spring = new THREE.Mesh(helixGeometry(THREE, 0.024, 0.0036, 6, spanLen * 0.34), strutMat);
+      placeOnStrut(spring, knuckleTop, tower, 0.5, false);
+      const hat = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.02, 0.012, 8), materials.rim);
+      placeOnStrut(hat, knuckleTop, tower, 0.7, false);
+      const ball = new THREE.Mesh(new THREE.SphereGeometry(0.014, 7, 5), materials.rim);
+      placeOnStrut(ball, knuckleTop, tower, 0.9, false);
+    } else {
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, spanLen * 0.4, 8), strutMat);
+      placeOnStrut(body, knuckleTop, tower, 0.5, false);
+      const spring = new THREE.Mesh(helixGeometry(THREE, 0.03, 0.0035, 5, spanLen * 0.28), strutMat);
+      placeOnStrut(spring, knuckleTop, tower, 0.48, false);
     }
   }
   const addSway = (a, b) => {
