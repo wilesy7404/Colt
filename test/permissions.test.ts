@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { buildRoutes } from '../src/app.ts';
 import { effectCounts } from '../src/maintenance.ts';
 import { api, login, withServer } from './helpers.ts';
 
@@ -228,6 +229,67 @@ test('a crew 400 or 413 on an admin route is an audited 403 before the body is p
       'restore_rejected',
     ]) {
       assert.equal(actions.includes(action), true, action);
+    }
+  });
+});
+
+test('a crew restore with a JSON body is an audited 403', async () => {
+  await withServer(async ({ base }) => {
+    const adminToken = await login(base, 'admin');
+    const crewToken = await login(base, 'crew');
+    const denied = await api(base, crewToken, 'POST', '/api/admin/restore', {});
+    assert.equal(denied.status, 403);
+    assert.equal(denied.body.error, 'forbidden');
+    const audit = await api(base, adminToken, 'GET', '/api/audit-records');
+    const row = audit.body.auditRecords.find((record: { action: string; entityId: string }) => record.action === 'restore_rejected' && record.entityId === 'restore');
+    assert.ok(row);
+    assert.equal(JSON.parse(row.afterJson).status, 403);
+  });
+});
+
+test('a crew rule create with a bad body is an audited 403', async () => {
+  await withServer(async ({ base }) => {
+    const adminToken = await login(base, 'admin');
+    const crewToken = await login(base, 'crew');
+    const before = await api(base, adminToken, 'GET', '/api/maintenance-rules');
+    const denied = await api(base, crewToken, 'POST', '/api/maintenance-rules', { action: 'not-an-action' });
+    assert.equal(denied.status, 403);
+    assert.equal(denied.body.error, 'forbidden');
+    const after = await api(base, adminToken, 'GET', '/api/maintenance-rules');
+    assert.equal(after.body.rules.length, before.body.rules.length);
+    const audit = await api(base, adminToken, 'GET', '/api/audit-records');
+    const row = audit.body.auditRecords.find((record: { action: string }) => record.action === 'rule_create_rejected');
+    assert.ok(row);
+    assert.equal(JSON.parse(row.afterJson).status, 403);
+  });
+});
+
+test('every admin route refuses crew and writes an audit', async () => {
+  const adminRoutes = buildRoutes().filter((candidate) => candidate.admin);
+  assert.ok(adminRoutes.length > 0);
+  await withServer(async ({ base }) => {
+    const adminToken = await login(base, 'admin');
+    const crewToken = await login(base, 'crew');
+    for (const candidate of adminRoutes) {
+      const pathname = candidate.pathname.replace(/:([A-Za-z]+)/g, 'missing');
+      const response = await fetch(`${base}${pathname}`, {
+        method: candidate.method,
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${crewToken}` },
+        body: '{}',
+      });
+      const body = await response.json() as { error?: string };
+      assert.equal(response.status, 403, `${candidate.method} ${candidate.pathname}`);
+      assert.equal(body.error, 'forbidden', `${candidate.method} ${candidate.pathname}`);
+    }
+    const audit = await api(base, adminToken, 'GET', '/api/audit-records');
+    for (const candidate of adminRoutes) {
+      const action = candidate.admin?.action;
+      assert.ok(action);
+      assert.equal(
+        audit.body.auditRecords.some((record: { action: string }) => record.action === action),
+        true,
+        action,
+      );
     }
   });
 });
