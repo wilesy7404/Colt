@@ -163,7 +163,7 @@ export async function loadRaceCar(THREE, anchorDoc, edit) {
     bound = bindAnchors(THREE, group, anchorDoc, edit);
   } else if (!procedural) {
     const params = typeof location !== 'undefined' ? new URLSearchParams(location.search) : new URLSearchParams();
-    const shell = params.get('shell') === 'black' ? 'black' : 'silver';
+    const shell = 'silver';
     const pack = await loadLiveryPack(params.get('livery'));
     const dressed = dressGhost(THREE, group, anchorDoc, { shell, pack });
     bound = dressed;

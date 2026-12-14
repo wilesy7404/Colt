@@ -838,17 +838,60 @@ function placePhonePre(list, rect, top, bot, car) {
   for (const item of list) (item.ax < car.cx ? left : right).push(item);
   packPhoneColumn(left, false, rect, top, bot);
   packPhoneColumn(right, true, rect, top, bot);
+  uncrossLabels(left.concat(right), top, bot);
+}
+
+function uncrossLabels(list, top, bot) {
+  const seg = (item) => ({
+    item,
+    p: { x: item.x, y: item.y },
+    q: { x: item.ax, y: item.ay },
+  });
+  let segments = list.map(seg);
+  for (let pass = 0; pass < 10; pass += 1) {
+    let swapped = false;
+    for (let i = 0; i < segments.length; i += 1) {
+      for (let j = i + 1; j < segments.length; j += 1) {
+        const a = segments[i];
+        const b = segments[j];
+        if (!segmentsCross(a, b)) continue;
+        const ay = a.item.y;
+        a.item.y = b.item.y;
+        b.item.y = ay;
+        a.item.y = clamp(a.item.y, top + a.item.h / 2, bot - a.item.h / 2);
+        b.item.y = clamp(b.item.y, top + b.item.h / 2, bot - b.item.h / 2);
+        swapped = true;
+      }
+    }
+    if (!swapped) break;
+    segments = list.map(seg);
+  }
+}
+
+function segmentsCross(a, b) {
+  const o1 = turn(a.p, a.q, b.p);
+  const o2 = turn(a.p, a.q, b.q);
+  const o3 = turn(b.p, b.q, a.p);
+  const o4 = turn(b.p, b.q, a.q);
+  if (o1 === 0 || o2 === 0 || o3 === 0 || o4 === 0) return false;
+  return o1 !== o2 && o3 !== o4;
+}
+
+function turn(p, q, r) {
+  return Math.sign((q.y - p.y) * (r.x - q.x) - (q.x - p.x) * (r.y - q.y));
 }
 
 function packPhoneColumn(list, fromRight, rect, top, bot) {
   list.sort((a, b) => a.ay - b.ay || a.partId.localeCompare(b.partId));
-  const gap = 10;
-  let cursor = top;
   for (const item of list) {
     item.w = item.el.offsetWidth || item.w;
     item.h = item.el.offsetHeight || item.h;
-    const half = item.w / 2;
-    item.x = fromRight ? rect.width - 8 - half : 8 + half;
+  }
+  const maxW = list.reduce((max, item) => Math.max(max, item.w), 0);
+  const gap = 10;
+  let cursor = top;
+  for (const item of list) {
+    item.x = fromRight ? rect.width - 8 - maxW + item.w / 2 : 8 + maxW - item.w / 2;
     item.y = cursor + item.h / 2;
     cursor = item.y + item.h / 2 + gap;
   }
@@ -1029,8 +1072,12 @@ function clampTags(list, rect) {
       item.x = clamp(item.x, 8 + item.w / 2, rect.width - 8 - item.w / 2);
       item.y = clamp(item.y, top + item.h / 2, bot - item.h / 2);
     }
-    if (phone) keepColumnGap(list.filter((item) => item.show), top, bot, rect);
-    else separateTags(list.filter((item) => item.show), top, bot, rect);
+    if (phone) {
+      const shown = list.filter((item) => item.show);
+      keepColumnGap(shown, top, bot, rect);
+      uncrossLabels(shown, top, bot);
+      keepColumnGap(shown, top, bot, rect);
+    } else separateTags(list.filter((item) => item.show), top, bot, rect);
   }
 }
 

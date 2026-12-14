@@ -2,7 +2,8 @@
 // silhouette reads on a white page. Red is kept for the selected part.
 
 export function makeShellMaterial(THREE, variant) {
-  const silver = variant === 'silver';
+  const named = variant === 'black' ? 'black' : 'silver';
+  const silver = named === 'silver';
   return new THREE.ShaderMaterial({
     transparent: true,
     depthWrite: false,

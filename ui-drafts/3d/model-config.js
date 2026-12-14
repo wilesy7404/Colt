@@ -34,6 +34,12 @@ const placeholderAnchors = [
 export const modelConfig = {
   modelPath: 'models/local/car.glb',
   fallbackPath: 'models/placeholder-350z.glb',
+  // The page always draws this shell. `shells.black` is unused by the UI.
+  shell: 'silver',
+  shells: {
+    silver: { color: 0x8e949b, opacity: 0.3 },
+    black: { color: 0x101010, opacity: 0.74 },
+  },
   targetLength: 4.3,
   forwardAxis: '+x',
   upAxis: 'y',
