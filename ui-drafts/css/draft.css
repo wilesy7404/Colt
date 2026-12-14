@@ -140,7 +140,7 @@ body.admin .wrap {
 .chips .chip { margin: 0; }
 
 .lead { margin: 16px 0 0; font-size: 1.05rem; }
-.quiet { margin: 8px 0 0; color: var(--muted); font-size: 0.92rem; }
+.quiet { margin: 8px 0 0; color: var(--muted); font-size: 0.92rem; overflow-wrap: anywhere; }
 .msg { margin: 10px 0 0; color: #f0d2cc; font-size: 0.95rem; }
 .mark { color: var(--brass); font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; font-size: 0.82rem; }
 
@@ -306,6 +306,8 @@ fieldset:disabled textarea {
   color: var(--muted);
   font-size: 0.82rem;
   font-weight: 450;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .pick { display: grid; gap: 8px; margin: 8px 0 0; }

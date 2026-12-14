@@ -257,48 +257,57 @@ function beveledPlate(THREE, length, width, depth, radius, bevel) {
 
 function helixGeometry(THREE, radius, wire, turns, length) {
   const curve = new THREE.Curve();
-  const dead = 0.7;
+  const groundTurns = 1;
   curve.getPoint = (t, target = new THREE.Vector3()) => {
     const angle = t * turns * Math.PI * 2;
-    const deadAngle = dead * Math.PI * 2;
-    const live = Math.max(0.2, (turns - dead * 2) * Math.PI * 2);
+    const ground = groundTurns * Math.PI * 2;
+    const live = Math.max(0.2, (turns - groundTurns * 2) * Math.PI * 2);
     let y;
-    if (angle <= deadAngle) y = -length / 2;
-    else if (angle >= deadAngle + live) y = length / 2;
-    else y = -length / 2 + ((angle - deadAngle) / live) * length;
+    if (angle <= ground) y = -length / 2;
+    else if (angle >= ground + live) y = length / 2;
+    else y = -length / 2 + ((angle - ground) / live) * length;
     return target.set(Math.cos(angle) * radius, y, Math.sin(angle) * radius);
   };
-  return new THREE.TubeGeometry(curve, Math.round(turns * 12), wire, 32, false);
+  const geo = new THREE.TubeGeometry(curve, Math.round(turns * 48), wire, 16, false);
+  geo.computeVertexNormals();
+  return geo;
 }
 
 function forgedArm(THREE, a, b, material) {
   const dir = new THREE.Vector3().subVectors(b, a);
   const length = Math.max(0.04, dir.length());
   const shape = new THREE.Shape();
-  const neck = 0.008;
-  const belly = 0.022;
+  const neck = 0.012;
+  const belly = 0.03;
   shape.moveTo(0, -neck);
-  shape.lineTo(length * 0.16, -belly);
-  shape.lineTo(length * 0.7, -belly * 0.55);
-  shape.lineTo(length, -neck * 0.7);
-  shape.lineTo(length, neck * 0.7);
-  shape.lineTo(length * 0.7, belly * 0.55);
-  shape.lineTo(length * 0.16, belly);
+  shape.lineTo(length * 0.2, -belly);
+  shape.lineTo(length * 0.68, -belly * 0.62);
+  shape.lineTo(length, -neck * 0.8);
+  shape.lineTo(length, neck * 0.8);
+  shape.lineTo(length * 0.68, belly * 0.62);
+  shape.lineTo(length * 0.2, belly);
   shape.lineTo(0, neck);
   shape.closePath();
+  const thick = 0.014;
   const geo = new THREE.ExtrudeGeometry(shape, {
-    depth: 0.012,
+    depth: thick,
     bevelEnabled: true,
-    bevelThickness: 0.0016,
-    bevelSize: 0.0014,
-    bevelSegments: 2,
-    curveSegments: 1,
+    bevelThickness: 0.0018,
+    bevelSize: 0.0016,
+    bevelSegments: 3,
+    curveSegments: 2,
   });
-  geo.rotateX(-Math.PI / 2);
-  geo.translate(-length / 2, -0.006, 0);
+  geo.translate(-length / 2, 0, -thick / 2);
+  geo.computeVertexNormals();
   const mesh = new THREE.Mesh(geo, material);
   mesh.position.copy(a).add(b).multiplyScalar(0.5);
-  mesh.quaternion.setFromUnitVectors(new THREE.Vector3(1, 0, 0), dir.normalize());
+  const x = dir.clone().normalize();
+  const up = new THREE.Vector3(0, 1, 0);
+  const y = up.clone().addScaledVector(x, -up.dot(x));
+  if (y.lengthSq() < 1e-8) y.set(0, 0, 1);
+  y.normalize();
+  const z = new THREE.Vector3().crossVectors(x, y).normalize();
+  mesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
   return mesh;
 }
 
@@ -623,12 +632,6 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
     markPart(mesh, 'suspension', mesh.material, materials.hot);
     suspension.add(mesh);
   };
-  const bushGeo = new THREE.LatheGeometry([
-    new THREE.Vector2(0.005, -0.012),
-    new THREE.Vector2(0.013, -0.008),
-    new THREE.Vector2(0.014, 0.008),
-    new THREE.Vector2(0.005, 0.012),
-  ], 10);
   const bootGeo = new THREE.LatheGeometry([
     new THREE.Vector2(0.005, 0),
     new THREE.Vector2(0.014, 0.01),
@@ -637,7 +640,7 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
   const addLink = (a, b) => {
     const arm = forgedArm(THREE, a, b, strutMat);
     markPart(arm, 'suspension', strutMat, materials.hot);
-    const bush = new THREE.Mesh(bushGeo, materials.tire);
+    const bush = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.024, 16), materials.tire);
     bush.position.copy(b);
     markPart(bush, 'suspension', materials.tire, materials.hot);
     const joint = new THREE.Mesh(new THREE.SphereGeometry(0.011, 10, 8), materials.rim);
@@ -659,14 +662,14 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
     markPart(knuckle, 'suspension', strutMat, materials.hot);
     suspension.add(knuckle);
     if (front) {
-      addLink(hub, new THREE.Vector3(hub.x + 0.2, hub.y - 0.03, inboard));
-      addLink(hub, new THREE.Vector3(hub.x - 0.16, hub.y - 0.02, inboard));
-      addLink(knuckleTop, new THREE.Vector3(hub.x - 0.02, hub.y + 0.16, inboard));
+      addLink(hub, new THREE.Vector3(hub.x + 0.22, hub.y - 0.04, inboard));
+      addLink(hub, new THREE.Vector3(hub.x - 0.18, hub.y - 0.03, inboard * 0.82));
+      addLink(knuckleTop, new THREE.Vector3(hub.x + 0.14, hub.y + 0.18, inboard * 0.72));
+      addLink(knuckleTop, new THREE.Vector3(hub.x - 0.12, hub.y + 0.16, inboard * 0.68));
     } else {
-      addLink(hub, new THREE.Vector3(hub.x + 0.04, hub.y - 0.02, inboard));
-      addLink(knuckleTop, new THREE.Vector3(hub.x - 0.02, hub.y + 0.12, inboard));
-      addLink(hub, new THREE.Vector3(hub.x + 0.26, hub.y + 0.02, hub.z * 0.72));
-      addLink(new THREE.Vector3(hub.x - 0.03, hub.y, hub.z * 0.9), new THREE.Vector3(hub.x - 0.14, hub.y + 0.02, inboard));
+      addLink(hub, new THREE.Vector3(hub.x + 0.02, hub.y - 0.03, inboard));
+      addLink(knuckleTop, new THREE.Vector3(hub.x - 0.04, hub.y + 0.14, inboard));
+      addLink(hub, new THREE.Vector3(hub.x - 0.18, hub.y + 0.01, inboard * 0.88));
     }
     const spanLen = tower.distanceTo(knuckleTop);
     const springR = 0.07;
@@ -678,9 +681,9 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
       for (let i = 0; i <= 18; i += 1) {
         const y = -bodyLen / 2 + (i / 18) * bodyLen;
         teeth.push(new THREE.Vector2(bodyR, y));
-        teeth.push(new THREE.Vector2(bodyR * 1.14, y + bodyLen / 18 * 0.4));
+        teeth.push(new THREE.Vector2(bodyR * 1.28, y + bodyLen / 18 * 0.42));
       }
-      const body = new THREE.Mesh(new THREE.LatheGeometry(teeth, 12), strutMat);
+      const body = new THREE.Mesh(new THREE.LatheGeometry(teeth, 24), strutMat);
       placeOnStrut(body, knuckleTop, tower, 0.48, false);
       const perch = new THREE.Mesh(new THREE.LatheGeometry([
         new THREE.Vector2(0.02, -0.006),
@@ -688,7 +691,7 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
         new THREE.Vector2(springR + 0.004, 0),
         new THREE.Vector2(springR + 0.008, 0.004),
         new THREE.Vector2(0.02, 0.006),
-      ], 16), materials.alloy);
+      ], 48), materials.alloy);
       placeOnStrut(perch, knuckleTop, tower, 0.3, false);
       const lock = new THREE.Mesh(new THREE.LatheGeometry([
         new THREE.Vector2(0.016, -0.004),
@@ -696,7 +699,7 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
         new THREE.Vector2(0.022, 0),
         new THREE.Vector2(0.028, 0.003),
         new THREE.Vector2(0.016, 0.004),
-      ], 14), materials.alloy);
+      ], 48), materials.alloy);
       placeOnStrut(lock, knuckleTop, tower, 0.24, false);
       const spring = new THREE.Mesh(helixGeometry(THREE, springR, 0.0065, 6, springLen), strutMat);
       placeOnStrut(spring, knuckleTop, tower, 0.5, false);
@@ -706,7 +709,7 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
         new THREE.Vector2(0.06, 0.004),
         new THREE.Vector2(0.02, 0.012),
         new THREE.Vector2(0.012, 0.02),
-      ], 16), materials.alloy);
+      ], 48), materials.alloy);
       placeOnStrut(hat, knuckleTop, tower, 0.74, false);
       const ball = new THREE.Mesh(new THREE.SphereGeometry(0.014, 10, 8), materials.alloy);
       placeOnStrut(ball, knuckleTop, tower, 0.9, false);

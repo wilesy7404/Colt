@@ -354,7 +354,7 @@ body.pin-layout .chips {
   text-align: left;
 }
 .panel h2 { margin: 2px 0 4px; font-size: 26px; font-weight: 650; letter-spacing: 0; line-height: 1.1; }
-.row .note { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; }
+.row .note { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .panel .desc { margin: 0 0 10px; color: var(--muted); font-size: 14px; }
 .counts { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
 .panel h3 {

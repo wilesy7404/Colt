@@ -34,7 +34,7 @@ The index and the bottom nav lead with these five:
 
 ## Torque
 
-Lug nut torque is `80 ft-lb`, admin-editable on the stud rule. Source: `Owner's manual p. 6-6 (third-party copy), Colton decision 2026-10-25 (relayed by Sarg)`.
+Lug nut torque is `80 ft-lb`, admin-editable on the stud rule. Source: `2003 Nissan 350Z Owner's Manual p. 6-5, 'Wheel nut tightening torque: 80 ft-lb (108 N·m)'; corroborated in two third-party copies (carmanualsonline.info, andysautosport.com), neither Nissan-hosted`. Decision: `Colton decision 2026-12-14`.
 
 It appears on the event-prep lug-nut check, the maintenance log when Wheels is selected, the stud rule, and the stud sign-off. The stud-break log records the torque method in words and does not show this value.
 
@@ -68,7 +68,7 @@ Service rules are admin-editable and locked for race day. Restore is allowed onl
 - A measurement is none required, not stated, or an entered value. Not stated blocks commit.
 - Only an admin can close a critical defect.
 - Restore runs only into an empty system. A system that already has data is recovered from the command line, which archives the database first.
-- Lug nut torque is 80 ft-lb. Source: Owner's manual p. 6-6 (third-party copy), Colton decision 2026-10-25 (relayed by Sarg). Admin can edit the value.
+- Lug nut torque is 80 ft-lb. Source: 2003 Nissan 350Z Owner's Manual p. 6-5, 'Wheel nut tightening torque: 80 ft-lb (108 N·m)'; corroborated in two third-party copies (carmanualsonline.info, andysautosport.com), neither Nissan-hosted. Decision: Colton decision 2026-12-14. Admin can edit the value.
 - Wheel stud life: No calendar, lap or hour life. Managed by inspection plus failure data (owner decision 2026-10-25). Source: Colton decision 2026-10-25 (relayed by Sarg).
 - Any other rule or practice the owner has not approved shows as Proposed - not approved. No interval number is invented.
 

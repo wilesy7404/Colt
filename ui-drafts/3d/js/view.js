@@ -5,10 +5,13 @@ import { EXAMPLE_STATUS } from './example-status.js';
 // Fluids, Suspension, and Engine. Lug nut torque is not a component-status
 // field. It is the one approved line from the first brief.
 
-export const TORQUE_SOURCE = "2004 Nissan 350Z owner's manual p. 6-6 (third-party copy on carmanualsonline.info, not Nissan-hosted), 80 ft-lb (108 N·m); value approved by Colton Wiles on 2026-10-25";
-// spec_values.approved_by and spec_values.approved_on, seeded from src/provenance.ts.
+// Current citation: LUG_NUT_TORQUE_2003_SOURCE and LUG_NUT_TORQUE_2003_DECISION.
+// The 2004 v1 line stays as history. Value stays 80 ft-lb; 108 N·m is display-only.
+export const TORQUE_SOURCE = "2003 Nissan 350Z Owner's Manual p. 6-5, 'Wheel nut tightening torque: 80 ft-lb (108 N·m)'; corroborated in two third-party copies (carmanualsonline.info, andysautosport.com), neither Nissan-hosted";
+export const TORQUE_DECISION = 'Colton decision 2026-12-14';
+export const TORQUE_V1_SOURCE = "2004 Nissan 350Z owner's manual p. 6-6 (third-party copy on carmanualsonline.info, not Nissan-hosted), 80 ft-lb (108 N·m); value approved by Colton Wiles on 2026-10-25";
 export const TORQUE_APPROVED_BY = 'Colton Wiles';
-export const TORQUE_APPROVED_ON = '2026-10-25';
+export const TORQUE_APPROVED_ON = '2026-12-14';
 
 export function torqueApprovalLine() {
   if (!TORQUE_APPROVED_BY || !TORQUE_APPROVED_ON) return '';
@@ -214,7 +217,7 @@ function groupsFor(meta, entries) {
       label: 'Studs',
       rows: [
         row('Wheel studs', 'No spec entered', statusOf('Wheel studs'), 'Not checked'),
-        row('Lug nut torque', '80 ft-lb', 'unknown', null, TORQUE_SOURCE),
+        row('Lug nut torque', '80 ft-lb', 'unknown', null, `${TORQUE_SOURCE}. ${TORQUE_DECISION}\nv1 (superseded): ${TORQUE_V1_SOURCE}`),
       ],
     },
   ];

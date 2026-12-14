@@ -22,7 +22,13 @@ Every part status is `unknown`. The screen shows that as a grey **No data** dot.
 
 The on-screen parts are LF, RF, LR, and RR (brakes, tire, wheel, and studs), plus Fluids, Suspension, and Engine. With nothing selected, the note reads “No open defects · 7 parts with no data.”
 
-Pre-race measurements are an em dash (`—`). The lug nut torque value is `80 ft-lb`. Its source line is the seeded spec `LUG_NUT_TORQUE_SOURCE` from `src/provenance.ts`, copied byte for byte:
+Pre-race measurements are an em dash (`—`). The lug nut torque value is `80 ft-lb` (108 N·m is display-only). The current source line is `LUG_NUT_TORQUE_2003_SOURCE` from `src/provenance.ts`, copied byte for byte, with decision `LUG_NUT_TORQUE_2003_DECISION`:
+
+`2003 Nissan 350Z Owner's Manual p. 6-5, 'Wheel nut tightening torque: 80 ft-lb (108 N·m)'; corroborated in two third-party copies (carmanualsonline.info, andysautosport.com), neither Nissan-hosted`
+
+`Colton decision 2026-12-14`
+
+The panel also shows the earlier line as history, labelled v1 (superseded):
 
 `2004 Nissan 350Z owner's manual p. 6-6 (third-party copy on carmanualsonline.info, not Nissan-hosted), 80 ft-lb (108 N·m); value approved by Colton Wiles on 2026-10-25`
 

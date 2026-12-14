@@ -2,15 +2,30 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { LUG_NUT_TORQUE_APPROVED_BY, LUG_NUT_TORQUE_APPROVED_ON, LUG_NUT_TORQUE_SOURCE } from '../src/provenance.ts';
-import { PANEL_FOOTER, TORQUE_APPROVED_BY, TORQUE_APPROVED_ON, TORQUE_SOURCE } from '../ui-drafts/3d/js/view.js';
+import {
+  LUG_NUT_TORQUE_2003_APPROVED_ON,
+  LUG_NUT_TORQUE_2003_DECISION,
+  LUG_NUT_TORQUE_2003_SOURCE,
+  LUG_NUT_TORQUE_APPROVED_BY,
+  LUG_NUT_TORQUE_SOURCE,
+} from '../src/provenance.ts';
+import {
+  PANEL_FOOTER,
+  TORQUE_APPROVED_BY,
+  TORQUE_APPROVED_ON,
+  TORQUE_DECISION,
+  TORQUE_SOURCE,
+  TORQUE_V1_SOURCE,
+} from '../ui-drafts/3d/js/view.js';
 
 test('3D lug-nut source matches the seeded spec source byte for byte', () => {
-  assert.equal(TORQUE_SOURCE, LUG_NUT_TORQUE_SOURCE);
+  assert.equal(TORQUE_SOURCE, LUG_NUT_TORQUE_2003_SOURCE);
+  assert.equal(TORQUE_DECISION, LUG_NUT_TORQUE_2003_DECISION);
+  assert.equal(TORQUE_V1_SOURCE, LUG_NUT_TORQUE_SOURCE);
   assert.equal(TORQUE_APPROVED_BY, LUG_NUT_TORQUE_APPROVED_BY);
-  assert.equal(TORQUE_APPROVED_ON, LUG_NUT_TORQUE_APPROVED_ON);
+  assert.equal(TORQUE_APPROVED_ON, LUG_NUT_TORQUE_2003_APPROVED_ON);
   assert.equal(PANEL_FOOTER.some((line) => line === 'Proposed - not approved'), false);
-  assert.ok(PANEL_FOOTER.some((line) => line.includes(LUG_NUT_TORQUE_APPROVED_BY) && line.includes(LUG_NUT_TORQUE_APPROVED_ON)));
+  assert.ok(PANEL_FOOTER.some((line) => line.includes(LUG_NUT_TORQUE_APPROVED_BY) && line.includes(LUG_NUT_TORQUE_2003_APPROVED_ON)));
 });
 
 test('wheel anchors sit on the named hubs', async () => {
