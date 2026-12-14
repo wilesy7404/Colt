@@ -39,6 +39,8 @@ export function assessVehicle(db: DatabaseSync, vehicleId: string, now = new Dat
       failedSafetyChecklistItems: checks.failedSafety,
       pendingSafetyChecklistItems: checks.pendingSafety,
       pendingNonCriticalChecklistItems: checks.pendingNonCritical,
+      notCheckedSafetyChecklistItems: checks.notCheckedSafety,
+      notCheckedNonCriticalChecklistItems: checks.notCheckedNonCritical,
     }),
   };
 }

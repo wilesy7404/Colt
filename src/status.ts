@@ -118,6 +118,8 @@ export function summarizeReadiness(input: {
   failedSafetyChecklistItems?: number;
   pendingSafetyChecklistItems?: number;
   pendingNonCriticalChecklistItems?: number;
+  notCheckedSafetyChecklistItems?: number;
+  notCheckedNonCriticalChecklistItems?: number;
 }): {
   state: 'blocked' | 'no_known_blockers';
   status: OverallStatus;
@@ -148,6 +150,18 @@ export function summarizeReadiness(input: {
   if (pendingOther > 0) {
     notes.push(
       `${pendingOther} pending checklist item${pendingOther === 1 ? '' : 's'} that ${pendingOther === 1 ? 'is' : 'are'} not safety-critical.`,
+    );
+  }
+  const notCheckedSafety = input.notCheckedSafetyChecklistItems ?? 0;
+  if (notCheckedSafety > 0) {
+    reasons.push(
+      `${notCheckedSafety} safety-critical checklist item${notCheckedSafety === 1 ? '' : 's'} marked not checked. An item left not checked is not ready. This is not a certification that the vehicle is safe.`,
+    );
+  }
+  const notCheckedOther = input.notCheckedNonCriticalChecklistItems ?? 0;
+  if (notCheckedOther > 0) {
+    notes.push(
+      `${notCheckedOther} checklist item${notCheckedOther === 1 ? '' : 's'} marked not checked that ${notCheckedOther === 1 ? 'is' : 'are'} not safety-critical.`,
     );
   }
   if (input.items.length === 0) {

@@ -88,7 +88,7 @@ A non-stud replacement or fill uses the same maintenance transaction as a stud j
 
 `POST /api/defects` accepts `categoryId` and severity `needs_review`, `critical`, or `safety_critical`. An open `critical` or `safety_critical` defect blocks readiness. Only an administrator can close either one. Defects are not deleted.
 
-Checklist templates are administrator-defined. A race-day user starts a run for an event and records item results. The stored signer is the authenticated user. A client-supplied signer id is ignored. A failed safety-critical item blocks readiness, and so does a safety-critical item that is still pending. A pending item that is not safety-critical is a warning only. The assessment disclaimer still says this is not a certification that the car is safe.
+Checklist templates are administrator-defined. A race-day user starts a run for an event and records item results. The stored signer is the authenticated user. A client-supplied signer id is ignored. A failed safety-critical item blocks readiness, and so does a safety-critical item that is still pending or marked not checked. Each of those has its own reason. A pending or not-checked item that is not safety-critical is a warning only. Only an administrator can change a safety-critical fail to another result. A race-day attempt is refused, audited, and leaves the fail in place. The assessment disclaimer still says this is not a certification that the car is safe.
 
 Backup files contain password hashes. Keep them private. An export is the tested restore path. It is not an offsite backup service.
 

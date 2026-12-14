@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { assessVehicle } from '../src/assessment.ts';
+import { AppError } from '../src/errors.ts';
 import { listCategories } from '../src/categories.ts';
 import { onHand, recordStockMovement } from '../src/inventory.ts';
 import { addChecklistItem, createChecklistTemplate, recordChecklistResult, startChecklistRun } from '../src/checklists.ts';
@@ -597,6 +598,162 @@ test('a pending safety-critical checklist item blocks readiness and a pending ot
   assert.equal(warned.readiness.blocksReady, false);
   assert.equal(warned.readiness.notes.some((note) => /pending checklist item/i.test(note)), true);
   assert.equal(warned.readiness.reasons.some((reason) => /checklist/i.test(reason)), false);
+  db.close();
+});
+
+test('a not-checked safety item blocks readiness and a not-checked other item warns', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const vehicleId = (db.prepare('SELECT id FROM vehicles').get() as { id: string }).id;
+  const part = createPart(db, admin, {
+    catalogNumber: 'PAD-UNCHECKED',
+    description: 'Brake pad',
+    unitOfMeasure: 'set',
+    category: '',
+    reorderThreshold: null,
+    minimumQuantity: null,
+    desiredQuantity: null,
+    supplierName: '',
+    purchasingNotes: '',
+    kitKind: 'none',
+  });
+  linkPartCategory(db, admin, part.id, { categoryId: 'brake-pads' });
+  recordStockMovement(db, admin, {
+    partId: part.id,
+    movementType: 'receive',
+    quantityDelta: 1,
+    notes: '',
+    authorizedNegativeException: false,
+    exceptionReason: '',
+  });
+  const component = createLooseComponent(db, admin, { partId: part.id, physicalMark: 'A', notes: '' }) as { id: string };
+  const rule = createRule(db, admin, ruleInput(part.id, 'brake-pads', { name: 'Unchecked pads', lapInterval: 100 }));
+  commitTransaction(
+    db,
+    admin,
+    createDraftTransaction(db, admin, {
+      idempotencyKey: 'unchecked-pads',
+      vehicleId,
+      ruleId: rule.id,
+      kind: 'initial_installation',
+      payload: {
+        partId: part.id,
+        position: 'LF-pads',
+        quantity: 1,
+        componentId: component.id,
+        lapReading: 0,
+        engineHoursReading: null,
+        performedAt: new Date().toISOString(),
+        measurements: {},
+        signoffs: ['work_completed'],
+        technicianUserId: admin.id,
+        notes: '',
+      },
+    }).id,
+  );
+  recordSession(db, admin, {
+    vehicleId,
+    eventId: null,
+    name: 'Short',
+    lapsCompleted: 10,
+    engineHoursAdded: 1,
+    meterNote: '',
+    notes: '',
+  });
+  const event = createEvent(db, admin, {
+    vehicleId,
+    name: 'Unchecked weekend',
+    series: '',
+    location: '',
+    startsOn: null,
+    endsOn: null,
+    expectedLaps: null,
+    expectedEngineHours: null,
+    notes: '',
+  }) as { id: string };
+  const template = createChecklistTemplate(db, admin, { name: 'Unchecked grid', notes: '' }) as { id: string };
+  const safety = addChecklistItem(db, admin, template.id, {
+    prompt: 'Pedal firm',
+    safetyCritical: true,
+    categoryId: 'brake-pads',
+  }) as { id: string };
+  const other = addChecklistItem(db, admin, template.id, {
+    prompt: 'Note the fuel',
+    safetyCritical: false,
+    categoryId: null,
+  }) as { id: string };
+  const run = startChecklistRun(db, admin, {
+    eventId: event.id,
+    templateId: template.id,
+    clientRequestId: 'unchecked-1',
+  }) as { id: string; items: { id: string; template_item_id: string }[] };
+  const safetyRunItem = run.items.find((item) => item.template_item_id === safety.id);
+  const otherRunItem = run.items.find((item) => item.template_item_id === other.id);
+  if (!safetyRunItem || !otherRunItem) throw new Error('missing checklist items');
+  recordChecklistResult(db, admin, run.id, safetyRunItem.id, { result: 'not_checked', notes: 'Could not reach it' });
+  recordChecklistResult(db, admin, run.id, otherRunItem.id, { result: 'pass', notes: '' });
+  const blocked = assessVehicle(db, vehicleId);
+  assert.equal(blocked.readiness.blocksReady, true);
+  const notCheckedReason = blocked.readiness.reasons.find((reason) => /not checked/i.test(reason));
+  assert.ok(notCheckedReason);
+  assert.equal(/pending/i.test(notCheckedReason), false);
+  assert.equal(/failed safety-critical/i.test(notCheckedReason), false);
+  recordChecklistResult(db, admin, run.id, safetyRunItem.id, { result: 'pass', notes: '' });
+  recordChecklistResult(db, admin, run.id, otherRunItem.id, { result: 'not_checked', notes: 'Skipped the note' });
+  const warned = assessVehicle(db, vehicleId);
+  assert.equal(warned.readiness.blocksReady, false);
+  assert.equal(warned.readiness.notes.some((note) => /not checked/i.test(note) && /not safety-critical/i.test(note)), true);
+  assert.equal(warned.readiness.reasons.some((reason) => /not checked/i.test(reason)), false);
+  db.close();
+});
+
+test('only an administrator can clear a safety-critical checklist failure', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const crew = actor(db, 'crew');
+  const vehicleId = (db.prepare('SELECT id FROM vehicles').get() as { id: string }).id;
+  const event = createEvent(db, admin, {
+    vehicleId,
+    name: 'Fail weekend',
+    series: '',
+    location: '',
+    startsOn: null,
+    endsOn: null,
+    expectedLaps: null,
+    expectedEngineHours: null,
+    notes: '',
+  }) as { id: string };
+  const template = createChecklistTemplate(db, admin, { name: 'Fail grid', notes: '' }) as { id: string };
+  const safety = addChecklistItem(db, admin, template.id, {
+    prompt: 'Pedal firm',
+    safetyCritical: true,
+    categoryId: 'brake-pads',
+  }) as { id: string };
+  const run = startChecklistRun(db, crew, {
+    eventId: event.id,
+    templateId: template.id,
+    clientRequestId: 'fail-1',
+  }) as { id: string; items: { id: string; template_item_id: string }[] };
+  const safetyRunItem = run.items.find((item) => item.template_item_id === safety.id);
+  if (!safetyRunItem) throw new Error('missing safety checklist item');
+  recordChecklistResult(db, crew, run.id, safetyRunItem.id, { result: 'fail', notes: 'Soft pedal' });
+  assert.throws(
+    () => recordChecklistResult(db, crew, run.id, safetyRunItem.id, { result: 'pass', notes: 'Crew tried to clear it' }),
+    (error: unknown) => {
+      assert.ok(error instanceof AppError);
+      assert.equal(error.status, 403);
+      return true;
+    },
+  );
+  const stillFailed = db.prepare('SELECT result FROM checklist_run_items WHERE id = ?').get(safetyRunItem.id) as { result: string };
+  assert.equal(stillFailed.result, 'fail');
+  const rejected = db.prepare(
+    `SELECT actor_user_id, action, after_json FROM audit_records WHERE entity_id = ? AND action = 'checklist_fail_clear_rejected'`,
+  ).get(safetyRunItem.id) as { actor_user_id: string; action: string; after_json: string };
+  assert.equal(rejected.actor_user_id, crew.id);
+  assert.equal(JSON.parse(rejected.after_json).attemptedResult, 'pass');
+  const cleared = recordChecklistResult(db, admin, run.id, safetyRunItem.id, { result: 'pass', notes: 'Admin replaced the pad' });
+  assert.equal((cleared as { result: string }).result, 'pass');
   db.close();
 });
 

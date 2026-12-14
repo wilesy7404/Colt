@@ -125,12 +125,26 @@ export function recordChecklistResult(
   const run = one<{ id: string; status: string }>(db, 'SELECT id, status FROM checklist_runs WHERE id = ?', [runId]);
   if (!run) throw new AppError(404, 'Checklist run was not found.', 'not_found');
   if (run.status !== 'in_progress') throw new AppError(409, 'That checklist run is already completed.', 'conflict');
-  const item = one<{ id: string }>(
+  const item = one<{ id: string; result: string; safety_critical: number }>(
     db,
-    'SELECT id FROM checklist_run_items WHERE id = ? AND run_id = ?',
+    `SELECT i.id AS id, i.result AS result, t.safety_critical AS safety_critical
+     FROM checklist_run_items i
+     JOIN checklist_template_items t ON t.id = i.template_item_id
+     WHERE i.id = ? AND i.run_id = ?`,
     [itemId, runId],
   );
   if (!item) throw new AppError(404, 'Checklist item was not found on this run.', 'not_found');
+  if (item.safety_critical === 1 && item.result === 'fail' && input.result !== 'fail' && actor.role !== 'administrator') {
+    audit(db, {
+      actorUserId: actor.id,
+      action: 'checklist_fail_clear_rejected',
+      entityType: 'checklist_run_item',
+      entityId: item.id,
+      before: { result: 'fail' },
+      after: { attemptedResult: input.result, refused: true },
+    });
+    throw new AppError(403, 'Only an administrator can clear a safety-critical checklist failure.', 'forbidden');
+  }
   const signedAt = nowIso();
   withTransaction(db, () => {
     db.prepare(
@@ -177,13 +191,23 @@ export function checklistReadinessSignals(db: DatabaseSync, vehicleId: string): 
   failedSafety: number;
   pendingSafety: number;
   pendingNonCritical: number;
+  notCheckedSafety: number;
+  notCheckedNonCritical: number;
 } {
-  const row = one<{ failed_safety: number; pending_safety: number; pending_other: number }>(
+  const row = one<{
+    failed_safety: number;
+    pending_safety: number;
+    pending_other: number;
+    not_checked_safety: number;
+    not_checked_other: number;
+  }>(
     db,
     `SELECT
        COALESCE(SUM(CASE WHEN t.safety_critical = 1 AND i.result = 'fail' THEN 1 ELSE 0 END), 0) AS failed_safety,
        COALESCE(SUM(CASE WHEN t.safety_critical = 1 AND i.result = 'pending' THEN 1 ELSE 0 END), 0) AS pending_safety,
-       COALESCE(SUM(CASE WHEN t.safety_critical = 0 AND i.result = 'pending' THEN 1 ELSE 0 END), 0) AS pending_other
+       COALESCE(SUM(CASE WHEN t.safety_critical = 0 AND i.result = 'pending' THEN 1 ELSE 0 END), 0) AS pending_other,
+       COALESCE(SUM(CASE WHEN t.safety_critical = 1 AND i.result = 'not_checked' THEN 1 ELSE 0 END), 0) AS not_checked_safety,
+       COALESCE(SUM(CASE WHEN t.safety_critical = 0 AND i.result = 'not_checked' THEN 1 ELSE 0 END), 0) AS not_checked_other
      FROM checklist_run_items i
      JOIN checklist_template_items t ON t.id = i.template_item_id
      JOIN checklist_runs r ON r.id = i.run_id
@@ -194,5 +218,7 @@ export function checklistReadinessSignals(db: DatabaseSync, vehicleId: string): 
     failedSafety: row?.failed_safety ?? 0,
     pendingSafety: row?.pending_safety ?? 0,
     pendingNonCritical: row?.pending_other ?? 0,
+    notCheckedSafety: row?.not_checked_safety ?? 0,
+    notCheckedNonCritical: row?.not_checked_other ?? 0,
   };
 }
