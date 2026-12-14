@@ -1,30 +1,31 @@
-import type { DatabaseSync } from 'node:sqlite';
 import { audit } from './audit.ts';
 import type { User } from './auth.ts';
 import { assertAdmin } from './auth.ts';
 import { getCategory } from './categories.ts';
+import type { Store } from './db.ts';
 import { many, newId, nowIso, one, withTransaction } from './db.ts';
 import { AppError } from './errors.ts';
 
 const RESULTS = new Set(['pass', 'fail', 'not_checked']);
 
-export function createChecklistTemplate(db: DatabaseSync, actor: User, input: { name: string; notes: string }) {
+export function createChecklistTemplate(db: Store, actor: User, input: { name: string; notes: string }) {
   assertAdmin(actor, 'Only an administrator can define checklist templates.');
   if (!input.name.trim()) throw new AppError(400, 'Checklist name is required.', 'validation');
   const id = newId();
   const createdAt = nowIso();
   withTransaction(db, () => {
-    db.prepare(
+    db.run(
       `INSERT INTO checklist_templates (id, name, notes, active, created_by_user_id, created_at, updated_at)
        VALUES (?, ?, ?, 1, ?, ?, ?)`,
-    ).run(id, input.name.trim(), input.notes, actor.id, createdAt, createdAt);
+      [id, input.name.trim(), input.notes, actor.id, createdAt, createdAt],
+    );
     audit(db, { actorUserId: actor.id, action: 'checklist_template_created', entityType: 'checklist_template', entityId: id });
   });
   return getTemplate(db, id);
 }
 
 export function addChecklistItem(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   templateId: string,
   input: { prompt: string; safetyCritical: boolean; categoryId: string | null },
@@ -42,10 +43,11 @@ export function addChecklistItem(
   const id = newId();
   const createdAt = nowIso();
   withTransaction(db, () => {
-    db.prepare(
+    db.run(
       `INSERT INTO checklist_template_items (id, template_id, sort_order, prompt, safety_critical, category_id, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    ).run(id, templateId, sort?.n ?? 1, input.prompt.trim(), input.safetyCritical ? 1 : 0, input.categoryId, createdAt);
+      [id, templateId, sort?.n ?? 1, input.prompt.trim(), input.safetyCritical ? 1 : 0, input.categoryId, createdAt],
+    );
     audit(db, {
       actorUserId: actor.id,
       action: 'checklist_item_defined',
@@ -57,12 +59,12 @@ export function addChecklistItem(
   return one(db, 'SELECT * FROM checklist_template_items WHERE id = ?', [id]);
 }
 
-export function listChecklistTemplates(db: DatabaseSync) {
+export function listChecklistTemplates(db: Store) {
   const templates = many<{ id: string }>(db, 'SELECT id FROM checklist_templates ORDER BY created_at');
   return templates.map((row) => getTemplate(db, row.id));
 }
 
-export function getTemplate(db: DatabaseSync, id: string) {
+export function getTemplate(db: Store, id: string) {
   const template = one<Record<string, unknown>>(db, 'SELECT * FROM checklist_templates WHERE id = ?', [id]);
   if (!template) throw new AppError(404, 'Checklist template was not found.', 'not_found');
   const items = many(db, 'SELECT * FROM checklist_template_items WHERE template_id = ? ORDER BY sort_order, id', [id]);
@@ -70,7 +72,7 @@ export function getTemplate(db: DatabaseSync, id: string) {
 }
 
 export function startChecklistRun(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   input: { eventId: string; templateId: string; clientRequestId: string },
 ) {
@@ -93,16 +95,19 @@ export function startChecklistRun(
   const id = newId();
   const createdAt = nowIso();
   withTransaction(db, () => {
-    db.prepare(
+    db.run(
       `INSERT INTO checklist_runs (
         id, template_id, event_id, vehicle_id, status, client_request_id, created_by_user_id, created_at, completed_at
       ) VALUES (?, ?, ?, ?, 'in_progress', ?, ?, ?, NULL)`,
-    ).run(id, template.id, event.id, event.vehicle_id, input.clientRequestId.trim(), actor.id, createdAt);
-    const insertItem = db.prepare(
-      `INSERT INTO checklist_run_items (id, run_id, template_item_id, result, notes, signed_by_user_id, signed_at)
-       VALUES (?, ?, ?, 'pending', '', NULL, NULL)`,
+      [id, template.id, event.id, event.vehicle_id, input.clientRequestId.trim(), actor.id, createdAt],
     );
-    for (const item of items) insertItem.run(newId(), id, item.id);
+    for (const item of items) {
+      db.run(
+        `INSERT INTO checklist_run_items (id, run_id, template_item_id, result, notes, signed_by_user_id, signed_at)
+         VALUES (?, ?, ?, 'pending', '', NULL, NULL)`,
+        [newId(), id, item.id],
+      );
+    }
     audit(db, {
       actorUserId: actor.id,
       action: 'checklist_run_started',
@@ -115,7 +120,7 @@ export function startChecklistRun(
 }
 
 export function recordChecklistResult(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   runId: string,
   itemId: string,
@@ -147,11 +152,12 @@ export function recordChecklistResult(
   }
   const signedAt = nowIso();
   withTransaction(db, () => {
-    db.prepare(
+    db.run(
       `UPDATE checklist_run_items
        SET result = ?, notes = ?, signed_by_user_id = ?, signed_at = ?
        WHERE id = ?`,
-    ).run(input.result, input.notes, actor.id, signedAt, item.id);
+      [input.result, input.notes, actor.id, signedAt, item.id],
+    );
     audit(db, {
       actorUserId: actor.id,
       action: 'checklist_item_signed',
@@ -163,12 +169,12 @@ export function recordChecklistResult(
   return one(db, 'SELECT * FROM checklist_run_items WHERE id = ?', [item.id]);
 }
 
-export function listChecklistRuns(db: DatabaseSync) {
+export function listChecklistRuns(db: Store) {
   const runs = many<{ id: string }>(db, 'SELECT id FROM checklist_runs ORDER BY created_at');
   return runs.map((row) => getRun(db, row.id));
 }
 
-export function getRun(db: DatabaseSync, id: string) {
+export function getRun(db: Store, id: string) {
   const run = one<Record<string, unknown> & { id: string; event_id: string; template_id: string }>(
     db,
     'SELECT * FROM checklist_runs WHERE id = ?',
@@ -187,7 +193,7 @@ export function getRun(db: DatabaseSync, id: string) {
   return { ...run, items, certifiesSafety: false };
 }
 
-export function checklistReadinessSignals(db: DatabaseSync, vehicleId: string): {
+export function checklistReadinessSignals(db: Store, vehicleId: string): {
   failedSafety: number;
   pendingSafety: number;
   pendingNonCritical: number;

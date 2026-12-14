@@ -1,8 +1,8 @@
-import type { DatabaseSync } from 'node:sqlite';
 import { audit } from './audit.ts';
 import type { User } from './auth.ts';
 import { assertAdmin } from './auth.ts';
 import { getCategory } from './categories.ts';
+import type { Store } from './db.ts';
 import { newId, nowIso, one, rethrowSqlite, withTransaction } from './db.ts';
 import { AppError } from './errors.ts';
 import { getPart, mapPart, onHand } from './inventory.ts';
@@ -39,14 +39,17 @@ type RuleLike = {
   procedure_revision: string;
 };
 
-export function ruleUsesSealedStudSet(db: DatabaseSync, rule: { part_id: string | null }): boolean {
+export function ruleUsesSealedStudSet(db: Store, rule: { part_id: string | null; rule_kind?: string }): boolean {
+  if (rule.rule_kind === 'sealed_stud_set') return true;
   if (!rule.part_id) return false;
   const part = one<{ kit_kind: string }>(db, 'SELECT kit_kind FROM parts WHERE id = ?', [rule.part_id]);
-  return part?.kit_kind === 'sealed_stud_set';
+  if (!part) return true;
+  if (part.kit_kind === 'none') return false;
+  return true;
 }
 
 export function linkPartCategory(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   partId: string,
   input: { categoryId: string; trackingClass?: string },
@@ -67,12 +70,10 @@ export function linkPartCategory(
   const updatedAt = nowIso();
   try {
     withTransaction(db, () => {
-      db.prepare(`UPDATE parts SET category_id = ?, tracking_class = ?, updated_at = ? WHERE id = ?`).run(
-        category.id,
+      db.run(`UPDATE parts SET category_id = ?, tracking_class = ?, updated_at = ? WHERE id = ?`, [category.id,
         trackingClass,
         updatedAt,
-        part.id,
-      );
+        part.id,]);
       audit(db, {
         actorUserId: actor.id,
         action: 'part_tracking_set',
@@ -89,7 +90,7 @@ export function linkPartCategory(
 }
 
 export function createLooseComponent(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   input: { partId: string; physicalMark: string; notes: string },
 ) {
@@ -106,10 +107,10 @@ export function createLooseComponent(
   const createdAt = nowIso();
   try {
     withTransaction(db, () => {
-      db.prepare(
+      db.run(
         `INSERT INTO components (id, part_id, kit_id, status, physical_mark, notes, created_at, updated_at)
          VALUES (?, ?, NULL, 'in_stock', ?, ?, ?, ?)`,
-      ).run(id, part.id, input.physicalMark, input.notes, createdAt, createdAt);
+      [id, part.id, input.physicalMark, input.notes, createdAt, createdAt]);
       audit(db, {
         actorUserId: actor.id,
         action: 'component_created',
@@ -125,7 +126,7 @@ export function createLooseComponent(
 }
 
 export function validateGenericPayload(
-  db: DatabaseSync,
+  db: Store,
   kind: string,
   payload: unknown,
   rule: RuleLike,
@@ -188,7 +189,7 @@ export function validateGenericPayload(
 }
 
 export function applyGenericWork(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   transactionId: string,
   kind: string,
@@ -214,13 +215,12 @@ export function applyGenericWork(
       [body.oldComponentId, vehicleId, position],
     );
     if (!installation) throw new AppError(422, 'No active installation was found for the old component.', 'incomplete_transaction');
-    db.prepare(
+    db.run(
       `INSERT INTO removals (
         id, installation_id, component_id, removed_at, removed_by_user_id, lap_reading, engine_hours_reading,
         reason, disposition, failure_evidence_notes, notes, maintenance_transaction_id, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      newId(),
+    [newId(),
       installation.id,
       body.oldComponentId,
       body.performedAt,
@@ -232,23 +232,19 @@ export function applyGenericWork(
       typeof body.failureEvidenceNotes === 'string' ? body.failureEvidenceNotes : '',
       typeof body.notes === 'string' ? body.notes : '',
       transactionId,
+      createdAt,]);
+    db.run(`UPDATE installations SET status = 'superseded' WHERE id = ?`, [installation.id]);
+    db.run(`UPDATE components SET status = ?, updated_at = ? WHERE id = ?`, [DISPOSITION_STATUS[String(body.disposition)] ?? 'removed',
       createdAt,
-    );
-    db.prepare(`UPDATE installations SET status = 'superseded' WHERE id = ?`).run(installation.id);
-    db.prepare(`UPDATE components SET status = ?, updated_at = ? WHERE id = ?`).run(
-      DISPOSITION_STATUS[String(body.disposition)] ?? 'removed',
-      createdAt,
-      body.oldComponentId,
-    );
+      body.oldComponentId,]);
   }
   if (typeof body.componentId === 'string' && body.componentId) {
-    db.prepare(
+    db.run(
       `INSERT INTO installations (
         id, component_id, vehicle_id, position, installed_at, installed_by_user_id, lap_reading, engine_hours_reading,
         measurements_json, procedure_source, procedure_revision, notes, status, maintenance_transaction_id, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
-    ).run(
-      newId(),
+    [newId(),
       body.componentId,
       vehicleId,
       position,
@@ -261,34 +257,30 @@ export function applyGenericWork(
       rule.procedure_revision,
       typeof body.notes === 'string' ? body.notes : '',
       transactionId,
-      createdAt,
-    );
-    db.prepare(`UPDATE components SET status = 'installed', updated_at = ? WHERE id = ?`).run(createdAt, body.componentId);
+      createdAt,]);
+    db.run(`UPDATE components SET status = 'installed', updated_at = ? WHERE id = ?`, [createdAt, body.componentId]);
   }
-  db.prepare(
+  db.run(
     `INSERT INTO stock_movements (
       id, part_id, kit_id, movement_type, quantity_delta, authorized_negative_exception, exception_reason,
       maintenance_transaction_id, notes, catalog_number_snapshot, actor_user_id, created_at
     ) VALUES (?, ?, NULL, 'consume', ?, 0, NULL, ?, ?, ?, ?, ?)`,
-  ).run(
-    newId(),
+  [newId(),
     part.id,
     -quantity,
     transactionId,
     'Consumed on a committed maintenance transaction',
     part.catalog_number,
     actor.id,
-    createdAt,
-  );
+    createdAt,]);
   const hasInterval = rule.lap_interval !== null || rule.engine_hour_interval !== null || rule.calendar_interval_days !== null;
   if (!hasInterval) return;
-  db.prepare(
+  db.run(
     `INSERT INTO service_baselines (
       id, rule_id, vehicle_id, position, baseline_laps, baseline_engine_hours, baseline_date,
       established_by_transaction_id, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    newId(),
+  [newId(),
     rule.id,
     vehicleId,
     position,
@@ -296,11 +288,10 @@ export function applyGenericWork(
     rule.engine_hour_interval === null ? null : readingOrNull(body.engineHoursReading),
     body.performedAt,
     transactionId,
-    createdAt,
-  );
+    createdAt,]);
 }
 
-function loadLink(db: DatabaseSync, partId: string): PartLink | undefined {
+function loadLink(db: Store, partId: string): PartLink | undefined {
   return one<PartLink>(
     db,
     'SELECT id, catalog_number, kit_kind, category_id, tracking_class FROM parts WHERE id = ?',
@@ -319,7 +310,7 @@ function quantityProblem(tracking: Tracking, quantity: unknown): string | null {
   return null;
 }
 
-function componentProblem(db: DatabaseSync, componentId: string, partId: string): string | null {
+function componentProblem(db: Store, componentId: string, partId: string): string | null {
   const component = one<{ part_id: string; status: string; kit_id: string | null }>(
     db,
     'SELECT part_id, status, kit_id FROM components WHERE id = ?',

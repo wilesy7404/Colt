@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { exportSnapshot, restoreSnapshot, type Snapshot } from './backup.ts';
+import { disasterRestore, exportSnapshot, type Snapshot } from './backup.ts';
 import { prepareDatabase } from './bootstrap.ts';
+import { isAppError } from './errors.ts';
 
 const command = process.argv[2];
 const file = process.argv[3];
@@ -14,16 +15,25 @@ if ((command !== 'export' && command !== 'restore') || !file) {
 }
 
 fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-const { db } = prepareDatabase(dbPath);
 
 if (command === 'export') {
-  fs.writeFileSync(file, JSON.stringify(exportSnapshot(db), null, 2));
+  const { db } = prepareDatabase(dbPath);
+  try {
+    fs.writeFileSync(file, JSON.stringify(exportSnapshot(db), null, 2));
+  } finally {
+    db.close();
+  }
   console.log(`Exported ${file}`);
 } else {
   const snapshot = JSON.parse(fs.readFileSync(file, 'utf8')) as Snapshot;
-  const result = restoreSnapshot(db, snapshot, { actorUserId: null, note: 'CLI restore' });
-  console.log(`Restored ${file}`);
-  console.log(JSON.stringify(result.restoredCounts));
+  try {
+    const result = disasterRestore(dbPath, snapshot);
+    console.log(`Restored ${file}`);
+    console.log(`Archived the previous database at ${result.archivePath}`);
+    console.log(`Pre-restore snapshot: ${result.preRestorePath}`);
+  } catch (error) {
+    const message = isAppError(error) ? error.message : 'Restore failed. The original database was left in place.';
+    console.error(message);
+    process.exit(1);
+  }
 }
-
-db.close();

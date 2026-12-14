@@ -1,16 +1,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import readline from 'node:readline';
 import { setPasswordAsOperator } from './auth.ts';
 import { prepareDatabase } from './bootstrap.ts';
 import { isAppError } from './errors.ts';
 
 const username = process.argv[2];
-const password = process.argv[3];
-if (!username || password === undefined) {
-  console.error('Usage: node src/password-cli.ts <username> <new-password>');
+if (!username || process.argv.length > 3) {
+  console.error('Usage: node src/password-cli.ts <username>');
+  console.error('Pass the new password on stdin. An argument password is refused.');
   process.exit(1);
 }
 
+const password = await readPassword();
 const dbPath = process.env.DB_PATH ?? path.join(process.cwd(), 'data', 'maintenance.sqlite');
 fs.mkdirSync(path.dirname(dbPath), { recursive: true });
 const { db } = prepareDatabase(dbPath);
@@ -20,5 +22,25 @@ try {
   const message = isAppError(error) ? error.message : 'Password was not changed.';
   console.error(message);
   process.exit(1);
+} finally {
+  db.close();
 }
 console.log(`Password updated for ${username}.`);
+
+function readPassword(): Promise<string> {
+  if (!process.stdin.isTTY) {
+    return new Promise((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      process.stdin.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+      process.stdin.on('end', () => resolve(Buffer.concat(chunks).toString('utf8').replace(/\r?\n$/, '')));
+      process.stdin.on('error', reject);
+    });
+  }
+  const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+  return new Promise((resolve) => {
+    rl.question('New password: ', (answer) => {
+      rl.close();
+      resolve(answer);
+    });
+  });
+}

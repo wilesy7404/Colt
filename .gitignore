@@ -2,5 +2,7 @@
 *.db
 *.sqlite*
 backups/
+data/archive/
+data/pre-restore/
 *.backup.json
 node_modules/

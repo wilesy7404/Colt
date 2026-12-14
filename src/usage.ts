@@ -1,7 +1,7 @@
-import type { DatabaseSync } from 'node:sqlite';
 import { audit } from './audit.ts';
 import type { User } from './auth.ts';
 import { assertAdmin } from './auth.ts';
+import type { Store } from './db.ts';
 import { newId, nowIso, one, withTransaction } from './db.ts';
 import { AppError } from './errors.ts';
 
@@ -25,7 +25,7 @@ export type UsageRow = {
   recorded_at: string;
 };
 
-export function findUsageByClientRequestId(db: DatabaseSync, clientRequestId: string): UsageRow | undefined {
+export function findUsageByClientRequestId(db: Store, clientRequestId: string): UsageRow | undefined {
   return one<UsageRow>(db, 'SELECT * FROM sessions WHERE client_request_id = ?', [clientRequestId]);
 }
 
@@ -49,7 +49,7 @@ export function usageMatches(
   );
 }
 
-function netContribution(db: DatabaseSync, sessionId: string): { laps: number; hours: number } {
+function netContribution(db: Store, sessionId: string): { laps: number; hours: number } {
   const row = one<{ laps: number; hours: number }>(
     db,
     `SELECT
@@ -64,7 +64,7 @@ function netContribution(db: DatabaseSync, sessionId: string): { laps: number; h
 }
 
 export function correctUsageSession(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   sessionId: string,
   input: { clientRequestId: string; lapsCompleted: number; engineHoursAdded: number; notes: string },
@@ -108,31 +108,33 @@ export function correctUsageSession(
   const hoursTotal = vehicle.engine_hours_total + deltaHours;
   try {
     withTransaction(db, () => {
-      db.prepare(
+      db.run(
         `UPDATE vehicles SET laps_total = ?, engine_hours_total = ?, updated_at = ? WHERE id = ?`,
-      ).run(lapsTotal, hoursTotal, recordedAt, original.vehicle_id);
-      db.prepare(
+        [lapsTotal, hoursTotal, recordedAt, original.vehicle_id],
+      );
+      db.run(
         `INSERT INTO sessions (
           id, vehicle_id, event_id, name, laps_completed, engine_hours_added, laps_total_after, engine_hours_total_after,
           totals_before_were_unknown, meter_note, notes, client_request_id, corrects_session_id,
           replacement_laps, replacement_engine_hours, recorded_by_user_id, recorded_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        id,
-        original.vehicle_id,
-        original.event_id,
-        `Correction of ${original.name}`,
-        deltaLaps,
-        deltaHours,
-        lapsTotal,
-        hoursTotal,
-        input.notes,
-        input.clientRequestId.trim(),
-        original.id,
-        input.lapsCompleted,
-        input.engineHoursAdded,
-        actor.id,
-        recordedAt,
+        [
+          id,
+          original.vehicle_id,
+          original.event_id,
+          `Correction of ${original.name}`,
+          deltaLaps,
+          deltaHours,
+          lapsTotal,
+          hoursTotal,
+          input.notes,
+          input.clientRequestId.trim(),
+          original.id,
+          input.lapsCompleted,
+          input.engineHoursAdded,
+          actor.id,
+          recordedAt,
+        ],
       );
       audit(db, {
         actorUserId: actor.id,

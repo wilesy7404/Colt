@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { Store } from './db.ts';
 import { many, one } from './db.ts';
 import type { RuleRow } from './maintenance.ts';
 import {
@@ -15,7 +15,7 @@ type VehicleReadings = {
   engine_hours_total: number | null;
 };
 
-export function assessGenericRule(db: DatabaseSync, vehicle: VehicleReadings, rule: RuleRow, now: Date): AssessmentItem[] {
+export function assessGenericRule(db: Store, vehicle: VehicleReadings, rule: RuleRow, now: Date): AssessmentItem[] {
   if (rule.rule_status !== 'active') return [unapprovedItem(rule)];
   const positions = servicePositions(db, vehicle.id, rule);
   if (positions.length === 0) return [emptyItem(db, vehicle, rule, null, now)];
@@ -43,9 +43,9 @@ function unapprovedItem(rule: RuleRow): AssessmentItem {
   };
 }
 
-function emptyItem(db: DatabaseSync, vehicle: VehicleReadings, rule: RuleRow, position: string | null, now: Date): AssessmentItem {
+function emptyItem(db: Store, vehicle: VehicleReadings, rule: RuleRow, position: string | null, now: Date): AssessmentItem {
   const intervalsEmpty = rule.lap_interval === null && rule.engine_hour_interval === null && rule.calendar_interval_days === null;
-  const recorded = latestServicePoint(db, vehicle.id, rule.id, position);
+  const recorded = latestServicePoint(db, vehicle.id, rule.id, position) ?? storedBaseline(db, vehicle.id, rule.id, position);
   const inspection = one<{ result: InspectionResult }>(
     db,
     `SELECT result FROM inspections WHERE rule_id = ? AND vehicle_id = ? ORDER BY performed_at DESC LIMIT 1`,
@@ -129,7 +129,25 @@ function unknownMetrics(rule: RuleRow): AssessmentItem['metrics'] {
 
 type ServicePoint = { laps: number | null; hours: number | null; performedAt: string | null };
 
-function latestServicePoint(db: DatabaseSync, vehicleId: string, ruleId: string, position: string | null): ServicePoint | undefined {
+function storedBaseline(db: Store, vehicleId: string, ruleId: string, position: string | null): ServicePoint | undefined {
+  const row = one<{ baseline_laps: number | null; baseline_engine_hours: number | null; baseline_date: string }>(
+    db,
+    position
+      ? `SELECT baseline_laps, baseline_engine_hours, baseline_date
+         FROM service_baselines
+         WHERE rule_id = ? AND vehicle_id = ? AND position = ?
+         ORDER BY created_at DESC LIMIT 1`
+      : `SELECT baseline_laps, baseline_engine_hours, baseline_date
+         FROM service_baselines
+         WHERE rule_id = ? AND vehicle_id = ? AND position IS NULL
+         ORDER BY created_at DESC LIMIT 1`,
+    position ? [ruleId, vehicleId, position] : [ruleId, vehicleId],
+  );
+  if (!row) return undefined;
+  return { laps: row.baseline_laps, hours: row.baseline_engine_hours, performedAt: row.baseline_date };
+}
+
+function latestServicePoint(db: Store, vehicleId: string, ruleId: string, position: string | null): ServicePoint | undefined {
   const rows = many<{ payload_json: string }>(
     db,
     `SELECT payload_json
@@ -164,7 +182,7 @@ function finiteNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-function servicePositions(db: DatabaseSync, vehicleId: string, rule: RuleRow): string[] {
+function servicePositions(db: Store, vehicleId: string, rule: RuleRow): string[] {
   const positions = new Set(installationPositions(db, vehicleId, rule));
   const rows = many<{ payload_json: string }>(
     db,
@@ -184,7 +202,7 @@ function servicePositions(db: DatabaseSync, vehicleId: string, rule: RuleRow): s
   return [...positions].sort();
 }
 
-function installationPositions(db: DatabaseSync, vehicleId: string, rule: RuleRow): string[] {
+function installationPositions(db: Store, vehicleId: string, rule: RuleRow): string[] {
   const rows = many<{ position: string }>(
     db,
     `SELECT DISTINCT i.position AS position
