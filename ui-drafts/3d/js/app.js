@@ -439,7 +439,7 @@ function setMode(next) {
   const telemetry = next === 'tel';
   tabPre.setAttribute('aria-selected', String(!telemetry));
   tabTel.setAttribute('aria-selected', String(telemetry));
-  modeNote.textContent = telemetry ? 'SAMPLE DATA - NOT LIVE' : 'EXAMPLE DATA';
+  modeNote.textContent = telemetry ? 'SAMPLE DATA - NOT LIVE' : 'EXAMPLE DATA · SAMPLE BUILD';
   if (openId) closePart();
   if (sceneBits && viewName === 'iso' && !openId) glideTo(viewPose(isoView(phoneLayout(), false)));
 }

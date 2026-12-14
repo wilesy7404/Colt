@@ -909,8 +909,20 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
   };
 }
 
+export function allowLocalAssets() {
+  if (typeof location === 'undefined') return false;
+  if (location.protocol === 'file:') return true;
+  const host = location.hostname;
+  if (host === 'localhost' || host === '127.0.0.1') return true;
+  try {
+    return new URLSearchParams(location.search).get('local') === '1';
+  } catch {
+    return false;
+  }
+}
+
 export async function loadBuild(force) {
-  const order = force === 'sample'
+  const order = force === 'sample' || !allowLocalAssets()
     ? ['build.sample.json']
     : ['models/local/build.json', 'build.sample.json'];
   for (const url of order) {
@@ -926,11 +938,9 @@ export async function loadBuild(force) {
 }
 
 export async function loadLiveryPack(force) {
-  const order = force === 'sample'
+  const order = force === 'sample' || !allowLocalAssets()
     ? ['livery/sample/']
-    : force === 'local'
-      ? ['models/local/livery/', 'livery/sample/']
-      : ['models/local/livery/', 'livery/sample/'];
+    : ['models/local/livery/', 'livery/sample/'];
   for (const base of order) {
     try {
       const response = await fetch(`${base}livery.json`);
