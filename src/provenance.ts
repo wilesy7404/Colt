@@ -37,6 +37,13 @@ export const LUG_NUT_TORQUE_APPROVED_BY = 'Colton Wiles';
 export const LUG_NUT_TORQUE_APPROVED_ON = '2026-10-25';
 export const LUG_NUT_TORQUE_DECISION = 'Colton decision 2026-10-25';
 
+/** Current citation on a fresh database. The 2004 v1 row stays as history. 108 N·m is display-only. */
+export const LUG_NUT_TORQUE_2003_REVISION = 'v2';
+export const LUG_NUT_TORQUE_2003_SOURCE =
+  "2003 Nissan 350Z Owner's Manual p. 6-5, 'Wheel nut tightening torque: 80 ft-lb (108 N·m)'; corroborated in two third-party copies (carmanualsonline.info, andysautosport.com), neither Nissan-hosted";
+export const LUG_NUT_TORQUE_2003_APPROVED_ON = '2026-12-14';
+export const LUG_NUT_TORQUE_2003_DECISION = 'Colton decision 2026-12-14';
+
 /**
  * Display-only conversion. The stored spec stays in ft-lb.
  * 1 ft-lb = 1.3558179483314004 N·m, so 80 ft-lb rounds to 108 N·m.
@@ -116,16 +123,15 @@ export function listCurrentSpecs(db: Store) {
     .map(mapSpec);
 }
 
-export function currentSpec(db: Store, valueKey: string) {
-  const row = one<SpecRow>(
-    db,
-    `SELECT * FROM spec_values s
+/** The current row is the one nothing supersedes. created_at, then rowid, only break ties. */
+const CURRENT_SPEC_SQL = `SELECT * FROM spec_values s
      WHERE s.value_key = ?
        AND NOT EXISTS (SELECT 1 FROM spec_values newer WHERE newer.supersedes_id = s.id)
-     ORDER BY created_at DESC
-     LIMIT 1`,
-    [valueKey],
-  );
+     ORDER BY s.created_at DESC, s.rowid DESC
+     LIMIT 1`;
+
+export function currentSpec(db: Store, valueKey: string) {
+  const row = one<SpecRow>(db, CURRENT_SPEC_SQL, [valueKey]);
   if (!row) throw new AppError(404, 'Spec value was not found.', 'not_found');
   return mapSpec(row);
 }
@@ -154,15 +160,14 @@ export function reviseSpec(
   if (!input.source.trim() || !input.approvedBy.trim() || !input.approvedOn.trim()) {
     throw new AppError(400, 'source, approvedBy, and approvedOn are required.', 'validation');
   }
-  const previous = one<SpecRow>(
-    db,
-    `SELECT * FROM spec_values s
-     WHERE s.value_key = ?
-       AND NOT EXISTS (SELECT 1 FROM spec_values newer WHERE newer.supersedes_id = s.id)
-     ORDER BY created_at DESC
-     LIMIT 1`,
-    [valueKey],
-  );
+  // Same string rule as the other revision text: trim, and reject an empty result.
+  // There is no shorter character cap than those fields.
+  let providedDecisionLabel: string | undefined;
+  if (input.decisionLabel !== undefined) {
+    providedDecisionLabel = input.decisionLabel.trim();
+    if (!providedDecisionLabel) throw new AppError(400, 'decisionLabel must not be empty.', 'validation');
+  }
+  const previous = one<SpecRow>(db, CURRENT_SPEC_SQL, [valueKey]);
   const id = newId();
   const createdAt = nowIso();
   try {
@@ -182,7 +187,7 @@ export function reviseSpec(
           input.source.trim(),
           input.approvedBy.trim(),
           input.approvedOn.trim(),
-          (input.decisionLabel ?? previous?.decision_label ?? '').trim(),
+          providedDecisionLabel ?? (previous?.decision_label ?? '').trim(),
           previous?.id ?? null,
           actor.id,
           createdAt,
@@ -212,6 +217,7 @@ export function seedProvenance(db: Store): void {
   const existingRule = one<{ id: string }>(db, 'SELECT id FROM maintenance_rules WHERE procedure_source = ?', [
     WHEEL_STUD_PROCEDURE_SOURCE,
   ]);
+  // A database that already has this key keeps its rows. Re-init must not append the 2003 revision.
   const existingSpec = one<{ id: string }>(db, 'SELECT id FROM spec_values WHERE value_key = ?', [LUG_NUT_TORQUE_KEY]);
   if (existingRule && existingSpec) return;
   const createdAt = nowIso();
@@ -276,6 +282,36 @@ export function seedProvenance(db: Store): void {
         entityType: 'spec_value',
         entityId: id,
         after: { valueKey: LUG_NUT_TORQUE_KEY, revision: LUG_NUT_TORQUE_REVISION, seeded: true },
+      });
+      // Same columns as POST /api/spec-values/:key/revisions (reviseSpec). Only when this key is absent.
+      const revisionId = newId();
+      db.run(
+        `INSERT INTO spec_values (
+          id, value_key, revision, value_text, unit, source_type, source, approved_by, approved_on,
+          decision_label, supersedes_id, created_by_user_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          revisionId,
+          LUG_NUT_TORQUE_KEY,
+          LUG_NUT_TORQUE_2003_REVISION,
+          LUG_NUT_TORQUE_VALUE,
+          LUG_NUT_TORQUE_UNIT,
+          LUG_NUT_TORQUE_SOURCE_TYPE,
+          LUG_NUT_TORQUE_2003_SOURCE,
+          LUG_NUT_TORQUE_APPROVED_BY,
+          LUG_NUT_TORQUE_2003_APPROVED_ON,
+          LUG_NUT_TORQUE_2003_DECISION,
+          id,
+          admin.id,
+          new Date(Date.parse(createdAt) + 1).toISOString(),
+        ],
+      );
+      audit(db, {
+        actorUserId: admin.id,
+        action: 'spec_value_revised',
+        entityType: 'spec_value',
+        entityId: revisionId,
+        after: { valueKey: LUG_NUT_TORQUE_KEY, revision: LUG_NUT_TORQUE_2003_REVISION, seeded: true },
       });
     }
   });
