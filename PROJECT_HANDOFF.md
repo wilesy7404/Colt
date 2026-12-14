@@ -7,7 +7,7 @@ Build a dependable maintenance and inventory application for a one-car road-raci
 
 ## Vehicle and use
 - Vehicle: 2003 Nissan 350Z.
-- Lug-nut torque stays 80 ft-lb (108 N·m). The stored citation is the 2004 owner's manual p. 6-6 label, approved by Colton Wiles on 2026-10-25. A 2003 p. 6-5 citation of the same 80 ft-lb, corroborated in two third-party copies (carmanualsonline.info and andysautosport.com), neither Nissan-hosted, is pending Colton Wiles's own re-approval. If he approves, a later change records it through `POST /api/spec-values/lug_nut_torque/revisions` with `approvedBy` `Colton Wiles` and `approvedOn` `2026-12-14`. This document does not record that revision.
+- Lug-nut torque stays 80 ft-lb (108 N·m). The 2004 owner's manual p. 6-6 label, approved by Colton Wiles on 2026-10-25, remains the earlier revision. Colton Wiles approved the 2003 p. 6-5 citation of the same 80 ft-lb on 2026-12-14. That citation is corroborated in two third-party copies (carmanualsonline.info and andysautosport.com), neither Nissan-hosted. A fresh database records it as the current torque revision and keeps the 2004 p. 6-6 row as history. An existing database is not changed on startup. An administrator records the same revision with `POST /api/spec-values/lug_nut_torque/revisions`, `approvedBy` `Colton Wiles`, and `approvedOn` `2026-12-14`.
 - Competition: NASA and SCCA road-course events.
 - Start with fresh records; never invent historical maintenance.
 - Track usage in both laps and engine hours.

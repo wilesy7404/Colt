@@ -3,16 +3,130 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { assessVehicle } from '../src/assessment.ts';
-import { SCHEMA_VERSION, migrate, openUnmigrated } from '../src/db.ts';
+import { createApp } from '../src/app.ts';
+import { seedUsersAndVehicle } from '../src/auth.ts';
+import { prepareDatabase } from '../src/bootstrap.ts';
+import { SCHEMA_VERSION, migrate, newId, openDatabase, openUnmigrated, type Store } from '../src/db.ts';
 import { createPart, setPartCatalogNumber } from '../src/inventory.ts';
 import { createDraftTransaction, createRule, listRules, recordInspection, commitTransaction } from '../src/maintenance.ts';
 import {
-  LUG_NUT_TORQUE_SOURCE,
+  currentSpec,
+  derivedDisplay,
+  seedProvenance,
   WHEEL_STUD_POLICY_TEXT,
+  WHEEL_STUD_PROCEDURE_REVISION,
   WHEEL_STUD_PROCEDURE_SOURCE,
+  WHEEL_STUD_SOURCE_TYPE,
 } from '../src/provenance.ts';
 import { actor, api, login, studFixture, studPayload, tempDb, withServer } from './helpers.ts';
+
+const V1_SOURCE =
+  "2004 Nissan 350Z owner's manual p. 6-6 (third-party copy on carmanualsonline.info, not Nissan-hosted), 80 ft-lb (108 N·m); value approved by Colton Wiles on 2026-10-25";
+const V2_SOURCE =
+  "2003 Nissan 350Z Owner's Manual p. 6-5, 'Wheel nut tightening torque: 80 ft-lb (108 N·m)'; corroborated in two third-party copies (carmanualsonline.info, andysautosport.com), neither Nissan-hosted";
+
+/** Exact body for POST /api/spec-values/lug_nut_torque/revisions. Field names match the route. */
+const LUG_TORQUE_2003_REVISION_PAYLOAD = {
+  revision: 'v2',
+  valueText: '80',
+  unit: 'ft-lb',
+  sourceType: 'owner manual',
+  source: V2_SOURCE,
+  approvedBy: 'Colton Wiles',
+  approvedOn: '2026-12-14',
+};
+
+type LugRow = {
+  id: string;
+  revision: string;
+  value_text: string;
+  unit: string;
+  source_type: string;
+  source: string;
+  approved_by: string;
+  approved_on: string;
+  decision_label: string;
+  supersedes_id: string | null;
+  created_by_user_id: string;
+};
+
+function lugRows(db: Store): LugRow[] {
+  return db.many<LugRow>(
+    `SELECT id, revision, value_text, unit, source_type, source, approved_by, approved_on,
+            decision_label, supersedes_id, created_by_user_id
+     FROM spec_values WHERE value_key = 'lug_nut_torque' ORDER BY revision`,
+  );
+}
+
+function assertFreshLugLiterals(v1: LugRow, v2: LugRow): void {
+  assert.equal(v1.revision, 'v1');
+  assert.equal(v1.source, V1_SOURCE);
+  assert.equal(v1.source.includes('2004'), true);
+  assert.equal(v1.source.includes('p. 6-6'), true);
+  assert.equal(v1.source.includes('2003'), false);
+  assert.equal(v1.approved_by, 'Colton Wiles');
+  assert.equal(v1.approved_on, '2026-10-25');
+  assert.equal(v1.value_text, '80');
+  assert.equal(v1.unit, 'ft-lb');
+  assert.equal(v1.source_type, 'owner manual');
+  assert.equal(v1.supersedes_id, null);
+  const v1Display = derivedDisplay(v1.value_text, v1.unit);
+  assert.equal(v1Display?.valueText, '108');
+  assert.equal(v1Display?.unit, 'N·m');
+
+  assert.equal(v2.revision, 'v2');
+  assert.equal(v2.source, V2_SOURCE);
+  assert.equal(v2.source.includes('2003'), true);
+  assert.equal(v2.source.includes('p. 6-5'), true);
+  assert.equal(v2.source.includes('2004'), false);
+  assert.equal(v2.approved_by, 'Colton Wiles');
+  assert.equal(v2.approved_on, '2026-12-14');
+  assert.equal(v2.value_text, '80');
+  assert.equal(v2.unit, 'ft-lb');
+  assert.equal(v2.source_type, 'owner manual');
+  assert.equal(v2.supersedes_id, v1.id);
+  const v2Display = derivedDisplay(v2.value_text, v2.unit);
+  assert.equal(v2Display?.valueText, '108');
+  assert.equal(v2Display?.unit, 'N·m');
+}
+
+function insertHistoricalV1(db: Store): void {
+  const admin = actor(db, 'admin');
+  const createdAt = '2026-10-25T00:00:00.000Z';
+  db.run(
+    `INSERT INTO maintenance_rules (
+      id, name, part_id, category, action, lap_interval, engine_hour_interval, calendar_interval_days,
+      warning_threshold_laps, warning_threshold_hours, warning_threshold_days,
+      critical_threshold_laps, critical_threshold_hours, critical_threshold_days,
+      required_measurements_json, required_signoffs_json, procedure_source, procedure_revision,
+      source_type, policy_text, life_requirement, rule_kind, safety_critical, rule_status, illustrative_draft,
+      created_by_user_id, created_at, updated_at
+    ) VALUES (?, 'Wheel studs', NULL, 'wheel-stud', 'inspect_and_replace', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, '[]', '[]', ?, ?, ?, 'SAMPLE historical rule row for a v1-only database.', 'none required', 'sealed_stud_set', 1, 'active', 0, ?, ?, ?)`,
+    [newId(), WHEEL_STUD_PROCEDURE_SOURCE, WHEEL_STUD_PROCEDURE_REVISION, WHEEL_STUD_SOURCE_TYPE, admin.id, createdAt, createdAt],
+  );
+  db.run(
+    `INSERT INTO spec_values (
+      id, value_key, revision, value_text, unit, source_type, source, approved_by, approved_on,
+      decision_label, supersedes_id, created_by_user_id, created_at
+    ) VALUES (?, 'lug_nut_torque', 'v1', '80', 'ft-lb', 'owner manual', ?, 'Colton Wiles', '2026-10-25', 'Colton decision 2026-10-25', NULL, ?, ?)`,
+    [newId(), V1_SOURCE, admin.id, createdAt],
+  );
+}
+
+async function withStoreServer(db: Store, fn: (ctx: { db: Store; base: string }) => Promise<void>): Promise<void> {
+  const server: Server = createApp(db);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address() as AddressInfo;
+  try {
+    await fn({ db, base: `http://127.0.0.1:${address.port}` });
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    db.close();
+  }
+}
 
 test('the seeded wheel-stud rule is a sealed-stud rule and a null pass leaves it unknown', () => {
   const db = tempDb();
@@ -75,55 +189,205 @@ test('torque carries its own provenance and an admin edit is a new revision', as
   await withServer(async ({ db, base }) => {
     const adminToken = await login(base, 'admin');
     const crewToken = await login(base, 'crew');
+    const admin = actor(db, 'admin');
     const current = await api(base, adminToken, 'GET', '/api/spec-values/lug_nut_torque');
     assert.equal(current.status, 200);
     assert.equal(current.body.specValue.valueText, '80');
     assert.equal(current.body.specValue.unit, 'ft-lb');
-    assert.equal(current.body.specValue.revision, 'v1');
+    assert.equal(current.body.specValue.revision, 'v2');
     assert.equal(current.body.specValue.sourceType, 'owner manual');
-    assert.equal(current.body.specValue.source, LUG_NUT_TORQUE_SOURCE);
-    assert.equal(typeof current.body.specValue.createdByUserId, 'string');
+    assert.equal(current.body.specValue.source.includes('2003'), true);
+    assert.equal(current.body.specValue.source.includes('p. 6-5'), true);
+    assert.equal(current.body.specValue.source.includes('2004'), false);
+    assert.equal(current.body.specValue.source, V2_SOURCE);
+    assert.equal(current.body.specValue.createdByUserId, admin.id);
+    assert.notEqual(current.body.specValue.createdByUserId, 'Colton Wiles');
     assert.equal(current.body.specValue.approvedBy, 'Colton Wiles');
-    assert.equal(current.body.specValue.approvedOn, '2026-10-25');
+    assert.equal(current.body.specValue.approvedOn, '2026-12-14');
     assert.equal(current.body.specValue.decisionLabel, 'Colton decision 2026-10-25');
     assert.equal(current.body.specValue.derived.valueText, '108');
     assert.equal(current.body.specValue.derived.unit, 'N·m');
     assert.equal(current.body.specValue.derived.factor, 1.3558179483314004);
 
-    const crewEdit = await api(base, crewToken, 'POST', '/api/spec-values/lug_nut_torque/revisions', {
-      revision: 'v2',
+    const sampleEdit = {
+      revision: 'v3',
       valueText: '80',
       unit: 'ft-lb',
       sourceType: 'owner manual',
-      source: LUG_NUT_TORQUE_SOURCE,
-      approvedBy: 'Colton Wiles',
-      approvedOn: '2026-10-25',
-    });
+      source: 'SAMPLE further revision for the admin-edit test. Not a team citation.',
+      approvedBy: 'SAMPLE',
+      approvedOn: '2026-10-26',
+    };
+    const crewEdit = await api(base, crewToken, 'POST', '/api/spec-values/lug_nut_torque/revisions', sampleEdit);
     assert.equal(crewEdit.status, 403);
 
-    const revised = await api(base, adminToken, 'POST', '/api/spec-values/lug_nut_torque/revisions', {
-      revision: 'v2',
-      valueText: '80',
-      unit: 'ft-lb',
-      sourceType: 'owner manual',
-      source: LUG_NUT_TORQUE_SOURCE,
-      approvedBy: 'Colton Wiles',
-      approvedOn: '2026-10-26',
-    });
+    const revised = await api(base, adminToken, 'POST', '/api/spec-values/lug_nut_torque/revisions', sampleEdit);
     assert.equal(revised.status, 201);
-    assert.equal(revised.body.specValue.revision, 'v2');
+    assert.equal(revised.body.specValue.revision, 'v3');
     assert.equal(revised.body.specValue.approvedOn, '2026-10-26');
+    assert.equal(revised.body.specValue.source, 'SAMPLE further revision for the admin-edit test. Not a team citation.');
     const rows = db.many(
       `SELECT id, revision, supersedes_id FROM spec_values WHERE value_key = 'lug_nut_torque'`,
     ) as { id: string; revision: string; supersedes_id: string | null }[];
     const byRevision = new Map(rows.map((row) => [row.revision, row]));
     assert.equal(byRevision.get('v1')?.supersedes_id, null);
     assert.equal(byRevision.get('v2')?.supersedes_id, byRevision.get('v1')?.id);
+    assert.equal(byRevision.get('v3')?.supersedes_id, byRevision.get('v2')?.id);
     const audit = db.one(
-      `SELECT actor_user_id FROM audit_records WHERE action = 'spec_value_revised' AND after_json LIKE '%"revision":"v2"%'`,
+      `SELECT actor_user_id FROM audit_records WHERE action = 'spec_value_revised' AND entity_id = ?`,
+      [byRevision.get('v3')?.id],
     ) as { actor_user_id: string };
-    assert.equal(typeof audit.actor_user_id, 'string');
+    assert.equal(audit.actor_user_id, admin.id);
     assert.throws(() => db.run(`UPDATE spec_values SET value_text = '90' WHERE revision = 'v1'`), /immutable/);
+  });
+});
+
+test('a fresh database stores the 2004 lug citation as history and the approved 2003 revision as current', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  assert.equal(SCHEMA_VERSION, '8');
+  assert.equal((db.one(`SELECT value FROM schema_meta WHERE key = 'schema_version'`) as { value: string }).value, '8');
+  const rows = lugRows(db);
+  assert.equal(rows.length, 2);
+  const v1 = rows.find((row) => row.revision === 'v1');
+  const v2 = rows.find((row) => row.revision === 'v2');
+  assert.ok(v1);
+  assert.ok(v2);
+  assertFreshLugLiterals(v1, v2);
+  assert.equal(v1.created_by_user_id, admin.id);
+  assert.equal(v2.created_by_user_id, admin.id);
+  assert.notEqual(v2.created_by_user_id, null);
+  assert.notEqual(v2.created_by_user_id, 'Colton Wiles');
+  const current = currentSpec(db, 'lug_nut_torque');
+  assert.equal(current.revision, 'v2');
+  assert.equal(current.id, v2.id);
+  assert.equal(current.source, V2_SOURCE);
+  assert.equal(current.approvedOn, '2026-12-14');
+  assert.equal(current.derived?.valueText, '108');
+  assert.equal(current.derived?.unit, 'N·m');
+  const seedAudit = db.one(
+    `SELECT actor_user_id FROM audit_records WHERE action = 'spec_value_revised' AND entity_id = ?`,
+    [v2.id],
+  ) as { actor_user_id: string | null };
+  assert.equal(seedAudit.actor_user_id, admin.id);
+  assert.notEqual(seedAudit.actor_user_id, null);
+  assert.notEqual(seedAudit.actor_user_id, 'Colton Wiles');
+  db.close();
+});
+
+test('re-init does not duplicate or alter lug torque rows', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'maint-lug-'));
+  const freshPath = path.join(directory, 'fresh.sqlite');
+  const first = prepareDatabase(freshPath);
+  const before = lugRows(first.db);
+  assert.equal(before.length, 2);
+  const v1 = before.find((row) => row.revision === 'v1');
+  const v2 = before.find((row) => row.revision === 'v2');
+  assert.ok(v1);
+  assert.ok(v2);
+  assertFreshLugLiterals(v1, v2);
+  first.db.close();
+  const second = prepareDatabase(freshPath);
+  assert.deepEqual(lugRows(second.db), before);
+  seedProvenance(second.db);
+  assert.deepEqual(lugRows(second.db), before);
+  second.db.close();
+
+  const oldPath = path.join(directory, 'v1-only.sqlite');
+  const old = openDatabase(oldPath);
+  seedUsersAndVehicle(old);
+  insertHistoricalV1(old);
+  const historical = lugRows(old);
+  assert.equal(historical.length, 1);
+  assert.equal(historical[0].revision, 'v1');
+  assert.equal(historical[0].source, V1_SOURCE);
+  assert.equal(historical[0].source.includes('2004'), true);
+  assert.equal(historical[0].source.includes('p. 6-6'), true);
+  assert.equal(historical[0].source.includes('2003'), false);
+  assert.equal(historical[0].approved_by, 'Colton Wiles');
+  assert.equal(historical[0].approved_on, '2026-10-25');
+  old.close();
+  const reopened = prepareDatabase(oldPath);
+  assert.deepEqual(lugRows(reopened.db), historical);
+  seedProvenance(reopened.db);
+  assert.deepEqual(lugRows(reopened.db), historical);
+  assert.equal(lugRows(reopened.db).some((row) => row.revision === 'v2'), false);
+  reopened.db.close();
+});
+
+test('posting the 2003 lug revision on a v1-only database records the signed-in admin, and crew gets 403', async () => {
+  const db = openDatabase(':memory:');
+  seedUsersAndVehicle(db);
+  insertHistoricalV1(db);
+  const admin = actor(db, 'admin');
+  const crew = actor(db, 'crew');
+  await withStoreServer(db, async ({ base }) => {
+    const crewToken = await login(base, 'crew');
+    const adminToken = await login(base, 'admin');
+    const denied = await api(
+      base,
+      crewToken,
+      'POST',
+      '/api/spec-values/lug_nut_torque/revisions',
+      LUG_TORQUE_2003_REVISION_PAYLOAD,
+    );
+    assert.equal(denied.status, 403);
+    assert.equal(denied.body.error, 'forbidden');
+    assert.equal(denied.body.message, 'Race-day users cannot edit spec values.');
+    const refused = db.many(
+      `SELECT actor_user_id, entity_id, after_json FROM audit_records WHERE action = 'spec_revision_rejected'`,
+    ) as { actor_user_id: string | null; entity_id: string; after_json: string }[];
+    assert.equal(refused.length, 1);
+    assert.equal(refused[0].actor_user_id, crew.id);
+    assert.notEqual(refused[0].actor_user_id, null);
+    assert.notEqual(refused[0].actor_user_id, 'Colton Wiles');
+    assert.equal(refused[0].entity_id, 'lug_nut_torque');
+    assert.match(refused[0].after_json, /403/);
+    assert.equal(lugRows(db).length, 1);
+
+    const revised = await api(
+      base,
+      adminToken,
+      'POST',
+      '/api/spec-values/lug_nut_torque/revisions',
+      LUG_TORQUE_2003_REVISION_PAYLOAD,
+    );
+    assert.equal(revised.status, 201);
+    assert.equal(revised.body.specValue.revision, 'v2');
+    assert.equal(revised.body.specValue.valueText, '80');
+    assert.equal(revised.body.specValue.unit, 'ft-lb');
+    assert.equal(revised.body.specValue.sourceType, 'owner manual');
+    assert.equal(revised.body.specValue.source, V2_SOURCE);
+    assert.equal(revised.body.specValue.source.includes('2003'), true);
+    assert.equal(revised.body.specValue.source.includes('p. 6-5'), true);
+    assert.equal(revised.body.specValue.source.includes('2004'), false);
+    assert.equal(revised.body.specValue.approvedBy, 'Colton Wiles');
+    assert.equal(revised.body.specValue.approvedOn, '2026-12-14');
+    assert.equal(revised.body.specValue.createdByUserId, admin.id);
+    assert.notEqual(revised.body.specValue.createdByUserId, null);
+    assert.notEqual(revised.body.specValue.createdByUserId, 'Colton Wiles');
+    assert.equal(revised.body.specValue.decisionLabel, 'Colton decision 2026-10-25');
+    assert.equal(revised.body.specValue.derived.valueText, '108');
+    assert.equal(revised.body.specValue.derived.unit, 'N·m');
+    const rows = lugRows(db);
+    assert.equal(rows.length, 2);
+    const v1 = rows.find((row) => row.revision === 'v1');
+    const v2 = rows.find((row) => row.revision === 'v2');
+    assert.ok(v1);
+    assert.ok(v2);
+    assert.equal(v1.source, V1_SOURCE);
+    assert.equal(v1.approved_on, '2026-10-25');
+    assert.equal(v1.supersedes_id, null);
+    assert.equal(v2.supersedes_id, v1.id);
+    assert.equal(v2.created_by_user_id, admin.id);
+    const audit = db.one(
+      `SELECT actor_user_id FROM audit_records WHERE action = 'spec_value_revised' AND entity_id = ?`,
+      [v2.id],
+    ) as { actor_user_id: string | null };
+    assert.equal(audit.actor_user_id, admin.id);
+    assert.notEqual(audit.actor_user_id, null);
+    assert.notEqual(audit.actor_user_id, 'Colton Wiles');
+    assert.notEqual(audit.actor_user_id, v2.approved_by);
   });
 });
 
