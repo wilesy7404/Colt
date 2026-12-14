@@ -746,6 +746,13 @@ function upgradeInventory(db: Store, options: MigrateOptions = {}): void {
   db.exec('CREATE INDEX IF NOT EXISTS idx_stock_unit ON stock_movements(stock_unit_id)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_stock_events_unit ON stock_events(stock_unit_id)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_stock_events_kit ON stock_events(kit_id)');
+  const partColumns = db.many<{ name: string }>('PRAGMA table_info(parts)');
+  if (!partColumns.some((column) => column.name === 'catalog_status')) {
+    db.exec(`ALTER TABLE parts ADD COLUMN catalog_status TEXT NOT NULL DEFAULT 'draft' CHECK (catalog_status IN ('draft', 'approved', 'retired'))`);
+  }
+  if (!partColumns.some((column) => column.name === 'approval_source')) {
+    db.exec('ALTER TABLE parts ADD COLUMN approval_source TEXT');
+  }
   const inspectionColumns = db.many<{ name: string }>('PRAGMA table_info(inspections)');
   if (!inspectionColumns.some((column) => column.name === 'kit_id')) {
     db.exec('ALTER TABLE inspections ADD COLUMN kit_id TEXT REFERENCES kits(id)');

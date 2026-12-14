@@ -4,7 +4,7 @@ import { assessVehicle } from '../src/assessment.ts';
 import { checksumTables, exportSnapshot, restoreSnapshot, type Snapshot } from '../src/backup.ts';
 import { newId, openDatabase } from '../src/db.ts';
 import { AppError } from '../src/errors.ts';
-import { createKit, createPart, listParts, onHand, recordStockMovement, sealedCount } from '../src/inventory.ts';
+import { approveCatalogItem, createKit, createPart, listParts, onHand, recordStockMovement, sealedCount } from '../src/inventory.ts';
 import {
   consumeCounted,
   consumeSealedKit,
@@ -70,6 +70,12 @@ function countedPart(db: ReturnType<typeof tempDb>, catalogNumber: string, reord
   });
 }
 
+function approvedCounted(db: ReturnType<typeof tempDb>, catalogNumber: string, reorderThreshold: number | null = null) {
+  const part = countedPart(db, catalogNumber, reorderThreshold);
+  approveCatalogItem(db, actor(db, 'admin'), part.id, 'Test fixture approval. Not a real source.');
+  return part;
+}
+
 function view(db: ReturnType<typeof tempDb>, partId: string) {
   const part = listParts(db).find((item) => item.id === partId);
   assert.ok(part);
@@ -129,7 +135,7 @@ test('a sealed bag can be corrected once before install, and a return is always 
   const crew = actor(db, 'crew');
   const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
   const part = createPart(db, admin, {
-    catalogNumber: null,
+    catalogNumber: 'FIXTURE-BAG-A',
     description: 'fixture sealed sets',
     unitOfMeasure: 'sealed set of 5',
     category: 'wheel-stud',
@@ -152,7 +158,9 @@ test('a sealed bag can be corrected once before install, and a return is always 
     relatedMovementId: 'missing',
     reasonText: '  ',
   })), 'validation');
-  assert.deepEqual(counts(db), before);
+  assert.equal(counts(db).movements, before.movements);
+  assert.equal(counts(db).audits, before.audits + 1);
+  approveCatalogItem(db, admin, part.id, 'Test fixture approval. Not a real source.');
 
   const consumed = consumeSealedKit(db, admin, {
     idempotencyKey: 'consume-bag',
@@ -253,13 +261,14 @@ test('counted returns stay inside the consume, and negative stock is refused', (
   const db = tempDb();
   const admin = actor(db, 'admin');
   const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
-  const part = countedPart(db, 'FIXTURE-COUNT');
+  const part = approvedCounted(db, 'FIXTURE-COUNT');
   const before = counts(db);
   assert.equal(codeOf(() => recordStockMovement(db, admin, {
     partId: part.id,
     movementType: 'adjust',
     quantityDelta: -1,
     notes: 'below zero',
+    reason: 'below zero',
   })), 'negative_stock');
   assert.throws(() => db.run(
     `INSERT INTO stock_movements (
@@ -337,7 +346,7 @@ test('serialized returns happen once per cycle as used, and a pending corner is 
   const db = tempDb();
   const admin = actor(db, 'admin');
   const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
-  const part = countedPart(db, 'FIXTURE-UNIT');
+  const part = approvedCounted(db, 'FIXTURE-UNIT');
   const received = receiveSerializedUnit(db, admin, {
     idempotencyKey: 'unit-in',
     partId: part.id,
@@ -497,7 +506,7 @@ test('pending disposition scraps, and retired is an audited admin action from in
   const db = tempDb();
   const admin = actor(db, 'admin');
   const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
-  const part = countedPart(db, 'FIXTURE-END');
+  const part = approvedCounted(db, 'FIXTURE-END');
   const first = receiveSerializedUnit(db, admin, {
     idempotencyKey: 'end-1',
     partId: part.id,
@@ -572,7 +581,7 @@ test('restore rejects the ledger violations before any write', () => {
   const crew = actor(db, 'crew');
   const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
   const studs = createPart(db, admin, {
-    catalogNumber: null,
+    catalogNumber: 'FIXTURE-BAG',
     description: 'fixture sealed sets',
     unitOfMeasure: 'sealed set of 5',
     category: 'wheel-stud',
@@ -583,6 +592,7 @@ test('restore rejects the ledger violations before any write', () => {
     purchasingNotes: '',
     kitKind: 'sealed_stud_set',
   });
+  approveCatalogItem(db, admin, studs.id, 'Test fixture approval. Not a real source.');
   const bag = createKit(db, admin, { partId: studs.id, humanLabel: 'BAG-R', location: '', notes: '' });
   const consumed = consumeSealedKit(db, admin, {
     idempotencyKey: 'restore-consume',
@@ -596,7 +606,7 @@ test('restore rejects the ledger violations before any write', () => {
     relatedMovementId: consumed.id,
     reasonText: 'Put the bag back',
   });
-  const counted = countedPart(db, 'FIXTURE-RESTORE');
+  const counted = approvedCounted(db, 'FIXTURE-RESTORE');
   recordStockMovement(db, admin, { partId: counted.id, movementType: 'receive', quantityDelta: 3, notes: 'fixture' });
   const countedConsume = consumeCounted(db, admin, {
     idempotencyKey: 'restore-count',
@@ -613,7 +623,7 @@ test('restore rejects the ledger violations before any write', () => {
     reasonCode: 'fixture',
     reasonText: 'Partial return',
   });
-  const unitPart = countedPart(db, 'FIXTURE-RESTORE-UNIT');
+  const unitPart = approvedCounted(db, 'FIXTURE-RESTORE-UNIT');
   const unit = receiveSerializedUnit(db, admin, {
     idempotencyKey: 'restore-unit',
     partId: unitPart.id,
@@ -866,5 +876,195 @@ test('restore rejects the ledger violations before any write', () => {
     before_json: null,
   });
   rejectRestore(db, missingArchive, 'archive_reference');
+  db.close();
+});
+
+test('a scrapped bag cannot be put back by a consume correction', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
+  const { kit } = studFixture(db, 'scrap-fix');
+  const consumed = consumeSealedKit(db, admin, {
+    idempotencyKey: 'scrap-fix-consume',
+    kitId: kit.id,
+    vehicleId,
+    reasonCode: 'fixture',
+    reasonText: 'Consumed then scrapped',
+  });
+  scrapStock(db, admin, {
+    idempotencyKey: 'scrap-fix-scrap',
+    kitId: kit.id,
+    reasonCode: 'fixture',
+    reasonText: 'Bag is gone',
+  });
+  const before = counts(db);
+  assert.equal(codeOf(() => postConsumeCorrection(db, admin, {
+    idempotencyKey: 'scrap-fix-correct',
+    relatedMovementId: consumed.id,
+    reasonText: 'Trying to resurrect the bag',
+  })), 'consume_correction');
+  assert.equal(onHand(db, kit.partId), 0);
+  assert.notEqual((db.one('SELECT status FROM kits WHERE id = ?', [kit.id]) as { status: string }).status, 'sealed');
+  assert.equal(counts(db).movements, before.movements);
+  assert.throws(() => db.run(
+    `INSERT INTO stock_movements (
+      id, part_id, kit_id, movement_type, quantity_delta, reason_code, reason_text,
+      related_movement_id, notes, actor_user_id, created_at
+    ) VALUES (?, ?, ?, 'adjust', 1, 'consume_correction', 'raw resurrect', ?, '', ?, ?)`,
+    [newId(), kit.partId, kit.id, consumed.id, admin.id, new Date().toISOString()],
+  ), /consume correction is not allowed/);
+  assert.equal(onHand(db, kit.partId), 0);
+  assert.notEqual((db.one('SELECT status FROM kits WHERE id = ?', [kit.id]) as { status: string }).status, 'sealed');
+  db.close();
+});
+
+test('a refused correction, return, or scrap writes a rejection audit and no ledger row', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const crew = actor(db, 'crew');
+  const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
+  const part = approvedCounted(db, 'FIXTURE-AUDIT');
+  recordStockMovement(db, admin, { partId: part.id, movementType: 'receive', quantityDelta: 2, notes: 'fixture' });
+  const consumed = consumeCounted(db, admin, {
+    idempotencyKey: 'audit-consume',
+    partId: part.id,
+    vehicleId,
+    quantity: 1,
+    reasonCode: 'fixture',
+    reasonText: 'One out',
+  });
+  const before = counts(db);
+  assert.equal(codeOf(() => returnStock(db, crew, {
+    idempotencyKey: 'crew-return',
+    quantityDelta: 1,
+    relatedMovementId: consumed.id,
+    reasonCode: 'fixture',
+    reasonText: 'crew return',
+  })), 'forbidden');
+  assert.equal(codeOf(() => scrapStock(db, crew, {
+    idempotencyKey: 'crew-scrap',
+    stockUnitId: 'missing-unit',
+    reasonCode: 'fixture',
+    reasonText: 'crew scrap',
+  })), 'forbidden');
+  assert.equal(codeOf(() => returnStock(db, admin, {
+    idempotencyKey: 'bad-link',
+    quantityDelta: 1,
+    relatedMovementId: consumed.id + '-no',
+    reasonCode: 'fixture',
+    reasonText: 'not a consume',
+  })), 'not_found');
+  assert.equal(counts(db).movements, before.movements);
+  assert.equal(counts(db).units, before.units);
+  assert.equal(counts(db).events, before.events);
+  assert.equal((db.one(`SELECT COUNT(*) AS c FROM audit_records WHERE action = 'stock_return_rejected'`) as { c: number }).c, 2);
+  assert.equal((db.one(`SELECT COUNT(*) AS c FROM audit_records WHERE action = 'stock_scrap_rejected'`) as { c: number }).c, 1);
+  assert.equal(onHand(db, part.id), 1);
+  db.close();
+});
+
+test('an adjust without a reason is refused', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const part = countedPart(db, 'FIXTURE-REASON');
+  recordStockMovement(db, admin, { partId: part.id, movementType: 'receive', quantityDelta: 2, notes: 'fixture' });
+  assert.equal(codeOf(() => recordStockMovement(db, admin, {
+    partId: part.id,
+    movementType: 'adjust',
+    quantityDelta: -1,
+    notes: '',
+  })), 'validation');
+  assert.equal(onHand(db, part.id), 2);
+  db.close();
+});
+
+test('removing a serialized unit from the wrong corner is refused', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
+  const part = approvedCounted(db, 'FIXTURE-CORNER');
+  const received = receiveSerializedUnit(db, admin, {
+    idempotencyKey: 'corner-in',
+    partId: part.id,
+    condition: 'new',
+    reasonCode: 'fixture',
+    reasonText: 'One unit',
+  });
+  consumeSerializedUnit(db, admin, {
+    idempotencyKey: 'corner-on',
+    stockUnitId: received.unit.id,
+    vehicleId,
+    wheelCorner: 'LF',
+    reasonCode: 'fixture',
+    reasonText: 'Mounted left front',
+  });
+  assert.equal(codeOf(() => removeSerializedUnit(db, admin, {
+    idempotencyKey: 'corner-off',
+    stockUnitId: received.unit.id,
+    vehicleId,
+    wheelCorner: 'RR',
+    removalReasonCode: 'other',
+    removalReasonDetail: 'Wrong corner',
+  })), 'conflict');
+  assert.equal((db.one('SELECT state FROM stock_units WHERE id = ?', [received.unit.id]) as { state: string }).state, 'installed');
+  db.close();
+});
+
+test('a corner that already holds a serialized unit rejects a second one', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
+  const part = approvedCounted(db, 'FIXTURE-SLOT');
+  const first = receiveSerializedUnit(db, admin, {
+    idempotencyKey: 'slot-1',
+    partId: part.id,
+    condition: 'new',
+    reasonCode: 'fixture',
+    reasonText: 'First',
+  });
+  const second = receiveSerializedUnit(db, admin, {
+    idempotencyKey: 'slot-2',
+    partId: part.id,
+    condition: 'new',
+    reasonCode: 'fixture',
+    reasonText: 'Second',
+  });
+  consumeSerializedUnit(db, admin, {
+    idempotencyKey: 'slot-on-1',
+    stockUnitId: first.unit.id,
+    vehicleId,
+    wheelCorner: 'LF',
+    reasonCode: 'fixture',
+    reasonText: 'First occupies the corner',
+  });
+  assert.equal(codeOf(() => consumeSerializedUnit(db, admin, {
+    idempotencyKey: 'slot-on-2',
+    stockUnitId: second.unit.id,
+    vehicleId,
+    wheelCorner: 'LF',
+    reasonCode: 'fixture',
+    reasonText: 'Second should not fit',
+  })), 'conflict');
+  assert.equal((db.one('SELECT state FROM stock_units WHERE id = ?', [second.unit.id]) as { state: string }).state, 'in_stock');
+  db.close();
+});
+
+test('an unapproved catalog item cannot be consumed', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
+  const part = countedPart(db, 'FIXTURE-DRAFT');
+  recordStockMovement(db, admin, { partId: part.id, movementType: 'receive', quantityDelta: 1, notes: 'fixture' });
+  const before = counts(db);
+  assert.equal(codeOf(() => consumeCounted(db, admin, {
+    idempotencyKey: 'draft-consume',
+    partId: part.id,
+    vehicleId,
+    quantity: 1,
+    reasonCode: 'fixture',
+    reasonText: 'Should fail closed',
+  })), 'catalog_not_approved');
+  assert.equal(onHand(db, part.id), 1);
+  assert.equal(counts(db).movements, before.movements);
   db.close();
 });

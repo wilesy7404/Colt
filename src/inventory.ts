@@ -20,6 +20,8 @@ export type PartRow = {
   sealed_set_size: number | null;
   category_id: string | null;
   tracking_class: 'counted' | 'bulk' | 'serialized' | null;
+  catalog_status: 'draft' | 'approved' | 'retired';
+  approval_source: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -278,6 +280,40 @@ export function setPartCatalogNumber(db: Store, actor: User, id: string, catalog
   return mapPart(db, getPart(db, id));
 }
 
+/** Spec: only an approved catalog item may be consumed. Missing approval fails closed. */
+export function assertCatalogApprovedForConsume(db: Store, partId: string): void {
+  const part = getPart(db, partId);
+  if (part.catalog_status !== 'approved' || !part.catalog_number?.trim() || !part.approval_source?.trim()) {
+    throw new AppError(409, 'Only an approved catalog item can be consumed.', 'catalog_not_approved');
+  }
+}
+
+export function approveCatalogItem(db: Store, actor: User, id: string, approvalSource: string) {
+  assertAdmin(actor, 'Only an administrator can approve a catalog item.');
+  const source = approvalSource.trim();
+  if (!source) throw new AppError(400, 'approvalSource is required.', 'validation');
+  const part = getPart(db, id);
+  if (!part.catalog_number?.trim()) {
+    throw new AppError(409, 'A catalog item needs a part number before it can be approved.', 'catalog_not_approved');
+  }
+  const updatedAt = nowIso();
+  withTransaction(db, () => {
+    db.run(
+      `UPDATE parts SET catalog_status = 'approved', approval_source = ?, updated_at = ? WHERE id = ?`,
+      [source, updatedAt, id],
+    );
+    audit(db, {
+      actorUserId: actor.id,
+      action: 'catalog_approved',
+      entityType: 'part',
+      entityId: id,
+      before: { catalogStatus: part.catalog_status },
+      after: { catalogStatus: 'approved', approvalSource: source },
+    });
+  });
+  return mapPart(db, getPart(db, id));
+}
+
 export function openKit(db: Store, _actor: User, kitId: string) {
   const kit = getKit(db, kitId);
   const part = getPart(db, kit.part_id);
@@ -296,6 +332,7 @@ export function recordStockMovement(
     movementType: 'receive' | 'adjust';
     quantityDelta: number;
     notes: string;
+    reason?: string;
   },
 ) {
   assertAdmin(actor, 'Only an administrator can adjust stock.');
@@ -309,6 +346,10 @@ export function recordStockMovement(
   if (!Number.isFinite(input.quantityDelta) || input.quantityDelta === 0) {
     throw new AppError(400, 'quantityDelta must be a non-zero number.', 'validation');
   }
+  const reason = input.reason?.trim() ?? '';
+  if (input.movementType === 'adjust' && !reason) {
+    throw new AppError(400, 'An adjust movement requires a reason.', 'validation');
+  }
   const id = newId();
   const createdAt = nowIso();
   try {
@@ -320,13 +361,15 @@ export function recordStockMovement(
       db.run(
         `INSERT INTO stock_movements (
           id, part_id, kit_id, movement_type, quantity_delta, authorized_negative_exception, exception_reason,
-          maintenance_transaction_id, notes, actor_user_id, created_at
-        ) VALUES (?, ?, NULL, ?, ?, 0, NULL, NULL, ?, ?, ?)`,
+          maintenance_transaction_id, notes, reason_code, reason_text, actor_user_id, created_at
+        ) VALUES (?, ?, NULL, ?, ?, 0, NULL, NULL, ?, ?, ?, ?, ?)`,
       [id,
         part.id,
         input.movementType,
         input.quantityDelta,
-        input.notes,
+        input.movementType === 'adjust' ? reason : input.notes,
+        input.movementType === 'adjust' ? 'adjust' : null,
+        input.movementType === 'adjust' ? reason : null,
         actor.id,
         createdAt,]);
       audit(db, {

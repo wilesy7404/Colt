@@ -417,7 +417,9 @@ A movement that would take any of those figures below zero is rejected. Nothing 
 
 ### 8.1 Returns
 
-These checks are validation invariants. If any one fails, the commit is rejected. Nothing is written: no movement, no state change, and no stock effect. An admin action outside a job uses the same checks. A missing maintenance transaction does not waive them. A line that fails inside a maintenance transaction rejects that whole transaction.
+These checks are validation invariants. If any one fails, the commit is rejected. No stock movement is written, stock does not change, and the bag or unit state does not change. An admin action outside a job uses the same checks. A missing maintenance transaction does not waive them. A line that fails inside a maintenance transaction rejects that whole transaction.
+
+When a crew request is refused with 403, or the consume, removal, or other link named by a correction, return, or scrap is rejected, the only write is a rejection `AuditEvent`. That row is written outside the transaction that rolled back. No ledger row is written.
 
 There is no movement type named `removal`. A removal is a `StockEvent` with `event_kind = removal`. A `return` does not replace that event, and it does not rewrite the `consume` it references.
 
@@ -425,13 +427,13 @@ A `return` of a sealed kit is invalid. Sealed kits do not come back per cycle, a
 
 - Movement type `adjust`. `reason_code` is `consume_correction`. `reason_text` is required. `related_movement_id` is the `consume` `StockMovement` being reversed. `related_stock_event_id` is empty.
 - Admin only. The commit writes an `AuditEvent`. Race-day cannot post it.
-- Allowed only when no installation `StockEvent` exists for that kit. That is the guard. The correction reverses that one whole kit. A partial quantity is rejected. The kit stays `sealed`. It does not create a second unit.
+- Allowed only when the bag status is exactly `consumed`, no installation `StockEvent` exists for that kit, and no scrap or other movement follows that consume. That is the guard. The correction reverses that one whole kit. A partial quantity is rejected. The kit stays `sealed`. It does not create a second unit.
 - At most one `consume_correction` per kit. A second one is rejected.
 - Once an installation `StockEvent` exists, the correction is rejected. `scrap` is the only exit. For a wheel-stud bag that scrap is the removal path, including `removal_without_install`, and a `return` must not bypass it.
 
 | Class | What it references | When it is allowed |
 | --- | --- | --- |
-| `sealed_kit` | No `return`. The consume correction above. | No installation `StockEvent`. One correction per kit. |
+| `sealed_kit` | No `return`. The consume correction above. | Status `consumed`. No installation `StockEvent`. No later movement. One correction per kit. |
 | `counted` and `bulk` | The `consume` `StockMovement` only. `related_stock_event_id` is empty. | The quantity is within what that consume took out, minus earlier committed returns against it. |
 | `serialized` | The `consume` `StockMovement` of the current cycle, plus the removal `StockEvent` of that same cycle. | The unit is `removed - pending disposition`. The pair has not already been returned against. The return sets `in_stock` and `condition = used`. |
 

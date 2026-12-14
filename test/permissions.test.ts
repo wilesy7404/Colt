@@ -199,10 +199,18 @@ test('negative stock is refused and a stud part number can be filled in later', 
     });
     assert.equal(flagged.status, 400);
     assert.equal(flagged.body.error, 'negative_stock');
+    const missingReason = await api(base, adminToken, 'POST', '/api/stock-movements', {
+      partId: created.body.part.id,
+      movementType: 'adjust',
+      quantityDelta: -1,
+    });
+    assert.equal(missingReason.status, 400);
+    assert.equal(missingReason.body.error, 'validation');
     const plain = await api(base, adminToken, 'POST', '/api/stock-movements', {
       partId: created.body.part.id,
       movementType: 'adjust',
       quantityDelta: -1,
+      reason: 'Trying to go below zero',
     });
     assert.equal(plain.status, 409);
     assert.equal(plain.body.error, 'negative_stock');

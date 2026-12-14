@@ -291,6 +291,7 @@ function buildRoutes(): Route[] {
             movementType,
             quantityDelta: reqNumber(obj, 'quantityDelta'),
             notes: optString(obj, 'notes'),
+            reason: optString(obj, 'reason'),
           }),
         ),
       });

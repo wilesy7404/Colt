@@ -97,10 +97,10 @@ Backup files contain password hashes. Keep them private. An export is the tested
 ## How a stud-set replacement stays atomic
 
 1. Create a draft maintenance transaction. That write does not touch stock or baselines.
-2. Commit re-checks, inside the write transaction, the active rule, the opened set of five, component IDs, readings required by that rule, measurements, and sign-offs. The kit row is updated only when that update changes exactly one opened set.
+2. Commit re-checks, inside the write transaction, the active rule, the sealed bag, the corner, readings required by that rule, measurements, and sign-offs. The kit row is updated only when that update changes exactly one sealed bag.
 3. If validation fails, the transaction stays a draft and stock, baselines, installations, and kit state are unchanged.
 4. If validation passes, the same SQLite transaction marks it committed, writes installations and removals, consumes the set, inserts the service baseline, and writes the audit row. Database triggers reject a baseline or a stock consumption unless that transaction is already committed. A failure rolls the whole unit back.
-5. The previous component rows stay in the database. A replacement supersedes the old installation and records a removal. It does not delete history, and it does not edit the rule's interval.
+5. A replacement supersedes the old installation and records one removal for that bag. It does not delete history, and it does not edit the rule's interval.
 
 ## Remaining limitations
 

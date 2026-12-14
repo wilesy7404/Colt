@@ -5,7 +5,7 @@ import { assertAdmin, findUserById } from './auth.ts';
 import { many, newId, nowIso, one, rethrowSqlite, withTransaction } from './db.ts';
 import { AppError } from './errors.ts';
 import { applyGenericWork, ruleUsesSealedStudSet, validateGenericPayload } from './component-work.ts';
-import { getKit, getPart } from './inventory.ts';
+import { assertCatalogApprovedForConsume, getKit, getPart } from './inventory.ts';
 import { recordKitInstallEvent } from './ledger.ts';
 import { assertWritableSourceType } from './provenance.ts';
 import type { RuleAction } from './status.ts';
@@ -797,6 +797,7 @@ function applyStudWork(
   }
   const kit = getKit(db, payload.kitId);
   const consumeId = newId();
+  assertCatalogApprovedForConsume(db, kit.part_id);
   db.run(
     `INSERT INTO stock_movements (
       id, part_id, kit_id, movement_type, quantity_delta, authorized_negative_exception, exception_reason,

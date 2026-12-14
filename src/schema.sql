@@ -89,6 +89,8 @@ CREATE TABLE parts (
   tracking_class TEXT CHECK (
     tracking_class IS NULL OR tracking_class IN ('counted', 'bulk', 'serialized')
   ),
+  catalog_status TEXT NOT NULL DEFAULT 'draft' CHECK (catalog_status IN ('draft', 'approved', 'retired')),
+  approval_source TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   CHECK (

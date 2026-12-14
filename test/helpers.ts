@@ -4,7 +4,7 @@ import type { Server } from 'node:http';
 import { createApp } from '../src/app.ts';
 import { findUserByUsername, LOCAL_DEV_ADMIN_PASSWORD, LOCAL_DEV_CREW_PASSWORD, type User } from '../src/auth.ts';
 import { prepareDatabase } from '../src/bootstrap.ts';
-import { createKit, createPart } from '../src/inventory.ts';
+import { approveCatalogItem, createKit, createPart } from '../src/inventory.ts';
 import { createRule, listVehicles, type StudWorkPayload } from '../src/maintenance.ts';
 
 export function tempDb(): Store {
@@ -77,6 +77,7 @@ export function studFixture(db: Store, label: string) {
     purchasingNotes: '',
     kitKind: 'sealed_stud_set',
   });
+  approveCatalogItem(db, admin, part.id, 'Test fixture approval. Not a real source.');
   const rule = createRule(db, admin, {
     name: `Wheel stud rule ${label}`,
     partId: part.id,

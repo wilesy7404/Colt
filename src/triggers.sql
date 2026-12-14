@@ -289,9 +289,19 @@ BEGIN
       SELECT 1 FROM stock_movements
       WHERE reason_code = 'consume_correction' AND kit_id = NEW.kit_id
     )
+    OR (SELECT status FROM kits WHERE id = NEW.kit_id) IS NOT 'consumed'
+    OR EXISTS (
+      SELECT 1 FROM stock_movements later
+      WHERE later.kit_id = NEW.kit_id
+        AND later.id != NEW.related_movement_id
+        AND later.created_at >= (SELECT created_at FROM stock_movements WHERE id = NEW.related_movement_id)
+    )
     OR EXISTS (
       SELECT 1 FROM stock_events
       WHERE kit_id = NEW.kit_id AND event_kind = 'installation'
+    )
+    OR EXISTS (
+      SELECT 1 FROM installations WHERE kit_id = NEW.kit_id
     )
     OR EXISTS (
       SELECT 1 FROM installations i

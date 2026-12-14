@@ -5,7 +5,7 @@ import type { User } from './auth.ts';
 import { assertAdmin } from './auth.ts';
 import { newId, nowIso, one, withTransaction } from './db.ts';
 import { AppError } from './errors.ts';
-import { getKit, getPart, onHand } from './inventory.ts';
+import { assertCatalogApprovedForConsume, getKit, getPart, onHand } from './inventory.ts';
 
 const CORNERS = ['LF', 'RF', 'LR', 'RR'] as const;
 export type WheelCorner = (typeof CORNERS)[number];
@@ -66,6 +66,49 @@ function requireText(value: string, label: string): string {
   const trimmed = value?.trim() ?? '';
   if (!trimmed) throw new AppError(400, `${label} is required.`, 'validation');
   return trimmed;
+}
+
+function refuse(
+  db: Store,
+  actor: User,
+  action: string,
+  entityId: string,
+  status: number,
+  message: string,
+  code: string,
+): never {
+  audit(db, {
+    actorUserId: actor.id,
+    action,
+    entityType: 'stock_movement',
+    entityId,
+    after: { status, reason: message },
+  });
+  throw new AppError(status, message, code);
+}
+
+function requireAdministrator(db: Store, actor: User, action: string, entityId: string, message: string): void {
+  if (actor.role !== 'administrator') refuse(db, actor, action, entityId, 403, message, 'forbidden');
+}
+
+/** A correction is allowed only for a bag that is still exactly consumed, with nothing after that consume. */
+function correctionBlockReason(db: Store, kitId: string, consumeId: string): string | null {
+  const kit = getKit(db, kitId);
+  if (kit.status !== 'consumed') {
+    return 'A consume correction is allowed only while the bag is consumed.';
+  }
+  if (kitHasInstallEvent(db, kitId)) {
+    return 'Scrap is the only exit after an installation.';
+  }
+  const later = one<{ id: string }>(
+    db,
+    `SELECT id FROM stock_movements
+     WHERE kit_id = ? AND id != ?
+       AND created_at >= (SELECT created_at FROM stock_movements WHERE id = ?)`,
+    [kitId, consumeId, consumeId],
+  );
+  if (later) return 'A consume correction is not allowed after another movement on that bag.';
+  return null;
 }
 
 function replay(db: Store, idempotencyKey: string, hash: string): MovementRow | undefined {
@@ -175,6 +218,40 @@ export function serializedOnHand(db: Store, partId: string): number {
   return row?.c ?? 0;
 }
 
+function installedCorner(db: Store, stockUnitId: string): string | null {
+  const row = one<{ wheel_corner: string | null }>(
+    db,
+    `SELECT wheel_corner FROM stock_events
+     WHERE stock_unit_id = ? AND event_kind = 'installation'
+     ORDER BY occurred_at DESC, id DESC
+     LIMIT 1`,
+    [stockUnitId],
+  );
+  return row?.wheel_corner ?? null;
+}
+
+function cornerHeldByAnotherUnit(db: Store, vehicleId: string, corner: string, exceptUnitId: string): boolean {
+  const row = one<{ id: string }>(
+    db,
+    `SELECT u.id
+     FROM stock_units u
+     WHERE u.state = 'installed' AND u.id != ?
+       AND EXISTS (
+         SELECT 1 FROM stock_events e
+         WHERE e.stock_unit_id = u.id
+           AND e.event_kind = 'installation'
+           AND e.vehicle_id = ?
+           AND e.wheel_corner = ?
+           AND e.occurred_at = (
+             SELECT MAX(e2.occurred_at) FROM stock_events e2
+             WHERE e2.stock_unit_id = u.id AND e2.event_kind = 'installation'
+           )
+       )`,
+    [exceptUnitId, vehicleId, corner],
+  );
+  return Boolean(row);
+}
+
 export function kitHasInstallEvent(db: Store, kitId: string): boolean {
   const event = one(db, `SELECT id FROM stock_events WHERE kit_id = ? AND event_kind = 'installation'`, [kitId]);
   if (event) return true;
@@ -243,6 +320,7 @@ export function consumeSealedKit(
   if (kit.status !== 'sealed') {
     throw new AppError(409, 'Only a sealed bag can be consumed this way.', 'conflict');
   }
+  assertCatalogApprovedForConsume(db, part.id);
   let id = '';
   withTransaction(db, () => {
     const again = replay(db, key, hash);
@@ -252,6 +330,7 @@ export function consumeSealedKit(
     }
     const fresh = getKit(db, kit.id);
     if (fresh.status !== 'sealed') throw new AppError(409, 'Only a sealed bag can be consumed this way.', 'conflict');
+    assertCatalogApprovedForConsume(db, part.id);
     const at = nowIso();
     const jobId = committedJob(db, actor, input.vehicleId, `${key}:commit`, {
       inventoryKind: 'sealed_kit_consume',
@@ -298,7 +377,7 @@ export function postConsumeCorrection(
   actor: User,
   input: { idempotencyKey: string; relatedMovementId: string; reasonText: string; quantityDelta?: number },
 ): MovementRow {
-  assertAdmin(actor, 'Only an administrator can post a consume correction.');
+  requireAdministrator(db, actor, 'consume_correction_rejected', input.relatedMovementId ?? 'stock', 'Only an administrator can post a consume correction.');
   const key = requireText(input.idempotencyKey, 'idempotencyKey');
   const reasonText = requireText(input.reasonText, 'reasonText');
   const relatedId = requireText(input.relatedMovementId, 'relatedMovementId');
@@ -308,10 +387,11 @@ export function postConsumeCorrection(
     relatedMovementId: relatedId,
     reasonText,
   });
-  const consume = movement(db, relatedId);
-  if (consume.movement_type !== 'consume' || !consume.kit_id) {
-    throw new AppError(400, 'A consume correction must name the sealed-kit consume it reverses.', 'consume_correction');
+  const consumeRow = one<MovementRow>(db, 'SELECT * FROM stock_movements WHERE id = ?', [relatedId]);
+  if (!consumeRow || consumeRow.movement_type !== 'consume' || !consumeRow.kit_id) {
+    refuse(db, actor, 'consume_correction_rejected', relatedId, 400, 'A consume correction must name the sealed-kit consume it reverses.', 'consume_correction');
   }
+  const consume = consumeRow;
   const part = getPart(db, consume.part_id);
   if (part.kit_kind !== 'sealed_stud_set') {
     throw new AppError(400, 'A consume correction applies only to a sealed kit.', 'consume_correction');
@@ -323,14 +403,15 @@ export function postConsumeCorrection(
   if (input.quantityDelta !== undefined && input.quantityDelta !== quantity) {
     throw new AppError(409, 'A consume correction reverses the whole kit and cannot exceed that consume.', 'consume_correction');
   }
-  if (kitHasInstallEvent(db, consume.kit_id)) {
+  const blocked = correctionBlockReason(db, consume.kit_id, consume.id);
+  if (blocked) {
     const replayed = one<MovementRow & { request_hash: string | null }>(
       db,
       'SELECT * FROM stock_movements WHERE idempotency_key = ?',
       [key],
     );
     if (!replayed || replayed.request_hash !== hash) {
-      throw new AppError(409, 'Scrap is the only exit after an installation.', 'consume_correction');
+      throw new AppError(409, blocked, 'consume_correction');
     }
   }
   let id = '';
@@ -340,9 +421,8 @@ export function postConsumeCorrection(
       id = again.id;
       return;
     }
-    if (kitHasInstallEvent(db, consume.kit_id!)) {
-      throw new AppError(409, 'Scrap is the only exit after an installation.', 'consume_correction');
-    }
+    const blockedAgain = correctionBlockReason(db, consume.kit_id!, consume.id);
+    if (blockedAgain) throw new AppError(409, blockedAgain, 'consume_correction');
     const duplicate = one(
       db,
       `SELECT id FROM stock_movements WHERE reason_code = 'consume_correction' AND kit_id = ?`,
@@ -397,7 +477,7 @@ export function scrapStock(
     stockUnitId?: string | null;
   },
 ): MovementRow {
-  assertAdmin(actor, 'Only an administrator can scrap stock.');
+  requireAdministrator(db, actor, 'stock_scrap_rejected', input.kitId ?? input.stockUnitId ?? 'stock', 'Only an administrator can scrap stock.');
   const key = requireText(input.idempotencyKey, 'idempotencyKey');
   const reasonCode = requireText(input.reasonCode, 'reasonCode');
   const reasonText = requireText(input.reasonText, 'reasonText');
@@ -513,7 +593,7 @@ export function returnStock(
     reasonText: string;
   },
 ): MovementRow {
-  assertAdmin(actor, 'Only an administrator can return stock.');
+  requireAdministrator(db, actor, 'stock_return_rejected', input.relatedMovementId ?? 'stock', 'Only an administrator can return stock.');
   const key = requireText(input.idempotencyKey, 'idempotencyKey');
   const reasonCode = requireText(input.reasonCode, 'reasonCode');
   const reasonText = requireText(input.reasonText, 'reasonText');
@@ -534,10 +614,14 @@ export function returnStock(
     reasonCode,
     reasonText,
   });
-  const consume = movement(db, relatedId);
-  if (consume.movement_type !== 'consume') {
-    throw new AppError(400, 'A return must name the consume it reverses.', 'return_reference');
+  const consumeRow = one<MovementRow>(db, 'SELECT * FROM stock_movements WHERE id = ?', [relatedId]);
+  if (!consumeRow) {
+    refuse(db, actor, 'stock_return_rejected', relatedId, 404, 'Stock movement was not found.', 'not_found');
   }
+  if (consumeRow.movement_type !== 'consume') {
+    refuse(db, actor, 'stock_return_rejected', relatedId, 400, 'A return must name the consume it reverses.', 'return_reference');
+  }
+  const consume = consumeRow;
   const part = getPart(db, consume.part_id);
   if (part.kit_kind === 'sealed_stud_set' || consume.kit_id) {
     throw new AppError(409, 'A sealed kit cannot be returned.', 'sealed_kit_return');
@@ -771,6 +855,10 @@ export function consumeSerializedUnit(
   const hash = requestHash({ op: 'consume_serialized', ...input, idempotencyKey: key, reasonCode, reasonText });
   const unit = stockUnit(db, input.stockUnitId);
   if (unit.state !== 'in_stock') throw new AppError(409, 'Only an in-stock unit can be consumed.', 'conflict');
+  assertCatalogApprovedForConsume(db, unit.part_id);
+  if (cornerHeldByAnotherUnit(db, input.vehicleId, input.wheelCorner, unit.id)) {
+    throw new AppError(409, 'That corner already has a serialized unit installed.', 'conflict');
+  }
   let id = '';
   withTransaction(db, () => {
     const again = replay(db, key, hash);
@@ -780,6 +868,10 @@ export function consumeSerializedUnit(
     }
     const fresh = stockUnit(db, unit.id);
     if (fresh.state !== 'in_stock') throw new AppError(409, 'Only an in-stock unit can be consumed.', 'conflict');
+    assertCatalogApprovedForConsume(db, fresh.part_id);
+    if (cornerHeldByAnotherUnit(db, input.vehicleId, input.wheelCorner, fresh.id)) {
+      throw new AppError(409, 'That corner already has a serialized unit installed.', 'conflict');
+    }
     const at = nowIso();
     const jobId = committedJob(db, actor, input.vehicleId, `${key}:commit`, {
       inventoryKind: 'serialized_consume',
@@ -856,10 +948,17 @@ export function removeSerializedUnit(
   if (!consume || !consume.maintenance_transaction_id) {
     throw new AppError(409, 'That unit has no consume for this cycle.', 'conflict');
   }
+  const installedOn = installedCorner(db, unit.id);
+  if (installedOn !== input.wheelCorner) {
+    throw new AppError(409, 'That unit is not installed on that corner.', 'conflict');
+  }
   let eventId = '';
   withTransaction(db, () => {
     const fresh = stockUnit(db, unit.id);
     if (fresh.state !== 'installed') throw new AppError(409, 'Only an installed unit can be removed.', 'conflict');
+    if (installedCorner(db, fresh.id) !== input.wheelCorner) {
+      throw new AppError(409, 'That unit is not installed on that corner.', 'conflict');
+    }
     const at = nowIso();
     const jobId = committedJob(db, actor, input.vehicleId, `${key}:commit`, {
       inventoryKind: 'serialized_removal',
@@ -1005,6 +1104,7 @@ export function consumeCounted(
   }
   const part = getPart(db, input.partId);
   if (part.kit_kind === 'sealed_stud_set') throw new AppError(400, 'A sealed kit is not counted stock.', 'validation');
+  assertCatalogApprovedForConsume(db, part.id);
   const hash = requestHash({ op: 'consume_counted', ...input, idempotencyKey: key, reasonCode, reasonText });
   let id = '';
   withTransaction(db, () => {
@@ -1016,6 +1116,7 @@ export function consumeCounted(
     if (onHand(db, part.id) - input.quantity < 0) {
       throw new AppError(409, 'That movement would make stock negative.', 'negative_stock');
     }
+    assertCatalogApprovedForConsume(db, part.id);
     const at = nowIso();
     const jobId = committedJob(db, actor, input.vehicleId, `${key}:commit`, {
       inventoryKind: 'counted_consume',
