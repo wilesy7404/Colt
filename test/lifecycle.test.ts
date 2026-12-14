@@ -219,7 +219,7 @@ test('completing a run is refused while a safety item is pending or not checked'
   db.close();
 });
 
-test('only an administrator can abandon a run, and an abandoned run stops blocking', () => {
+test('only an administrator can abandon a run, and the checklist signal stops', () => {
   const db = tempDb();
   const { admin, vehicleId } = healthyPads(db);
   const crew = actor(db, 'crew');
@@ -254,8 +254,9 @@ test('only an administrator can abandon a run, and an abandoned run stops blocki
   assert.equal(abandoned.events.some((eventRow) => eventRow.event_type === 'abandoned'), true);
   assert.equal((db.prepare('SELECT result FROM checklist_run_items WHERE id = ?').get(safetyItem.id) as { result: string }).result, 'fail');
   const after = assessVehicle(db, vehicleId);
-  assert.equal(after.readiness.blocksReady, false);
   assert.equal(after.readiness.reasons.some((reason) => /checklist/i.test(reason)), false);
+  assert.equal(after.readiness.reasons.some((reason) => /critical defect/i.test(reason)), true);
+  assert.equal(after.readiness.blocksReady, true);
   const auditRow = db.prepare(
     `SELECT before_json, after_json FROM audit_records WHERE entity_id = ? AND action = 'checklist_run_abandoned'`,
   ).get(run.id) as { before_json: string; after_json: string };
@@ -265,7 +266,7 @@ test('only an administrator can abandon a run, and an abandoned run stops blocki
   db.close();
 });
 
-test('a completed run keeps a recorded safety fail but that fail no longer blocks', () => {
+test('a completed run keeps a recorded safety fail and the opened defect blocks', () => {
   const db = tempDb();
   const { admin, vehicleId } = healthyPads(db);
   const { event, template, safety } = grid(db, admin, vehicleId, 'Fail close');
@@ -284,8 +285,9 @@ test('a completed run keeps a recorded safety fail but that fail no longer block
   assert.equal(completed.status, 'completed');
   assert.equal((db.prepare('SELECT result FROM checklist_run_items WHERE id = ?').get(safetyItem.id) as { result: string }).result, 'fail');
   const view = assessVehicle(db, vehicleId);
-  assert.equal(view.readiness.blocksReady, false);
   assert.equal(view.readiness.reasons.some((reason) => /failed safety-critical checklist/i.test(reason)), false);
+  assert.equal(view.readiness.reasons.some((reason) => /critical defect/i.test(reason)), true);
+  assert.equal(view.readiness.blocksReady, true);
   db.close();
 });
 

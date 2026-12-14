@@ -110,21 +110,35 @@ function rebuildChecklistRuns(db: DatabaseSync): void {
       completed_at TEXT,
       completed_by_user_id TEXT REFERENCES users(id),
       abandoned_at TEXT,
-      abandoned_by_user_id TEXT REFERENCES users(id)
+      abandoned_by_user_id TEXT REFERENCES users(id),
+      close_idempotency_key TEXT
     );
     INSERT INTO checklist_runs_v4 (
       id, template_id, event_id, vehicle_id, status, client_request_id, created_by_user_id, created_at, completed_at,
-      completed_by_user_id, abandoned_at, abandoned_by_user_id
+      completed_by_user_id, abandoned_at, abandoned_by_user_id, close_idempotency_key
     )
     SELECT
       id, template_id, event_id, vehicle_id, status, client_request_id, created_by_user_id, created_at, completed_at,
-      NULL, NULL, NULL
+      NULL, NULL, NULL, NULL
     FROM checklist_runs;
     DROP TABLE checklist_runs;
     ALTER TABLE checklist_runs_v4 RENAME TO checklist_runs;
     CREATE UNIQUE INDEX idx_checklist_one_active_per_template_vehicle
     ON checklist_runs(template_id, vehicle_id)
     WHERE status = 'in_progress';
+    CREATE UNIQUE INDEX idx_checklist_close_idempotency
+    ON checklist_runs(close_idempotency_key)
+    WHERE close_idempotency_key IS NOT NULL;
+  `);
+  db.exec(`
+    ALTER TABLE checklist_template_items ADD COLUMN component_id TEXT REFERENCES components(id);
+    ALTER TABLE checklist_run_items ADD COLUMN component_id TEXT REFERENCES components(id);
+    ALTER TABLE defects ADD COLUMN checklist_run_id TEXT REFERENCES checklist_runs(id);
+    ALTER TABLE defects ADD COLUMN checklist_run_item_id TEXT REFERENCES checklist_run_items(id);
+    ALTER TABLE defects ADD COLUMN idempotency_key TEXT;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_defects_idempotency_key
+    ON defects(idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
   `);
 }
 

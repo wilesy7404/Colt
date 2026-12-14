@@ -362,6 +362,7 @@ CREATE TABLE checklist_template_items (
   prompt TEXT NOT NULL,
   safety_critical INTEGER NOT NULL CHECK (safety_critical IN (0, 1)),
   category_id TEXT REFERENCES component_categories(id),
+  component_id TEXT REFERENCES components(id),
   created_at TEXT NOT NULL
 );
 
@@ -377,13 +378,18 @@ CREATE TABLE checklist_runs (
   completed_at TEXT,
   completed_by_user_id TEXT REFERENCES users(id),
   abandoned_at TEXT,
-  abandoned_by_user_id TEXT REFERENCES users(id)
+  abandoned_by_user_id TEXT REFERENCES users(id),
+  close_idempotency_key TEXT
 );
 
 -- One active run per checklist template and car. Completed and abandoned runs stay as history.
 CREATE UNIQUE INDEX idx_checklist_one_active_per_template_vehicle
 ON checklist_runs(template_id, vehicle_id)
 WHERE status = 'in_progress';
+
+CREATE UNIQUE INDEX idx_checklist_close_idempotency
+ON checklist_runs(close_idempotency_key)
+WHERE close_idempotency_key IS NOT NULL;
 
 -- Append-only lifecycle history. Rows are not updated or deleted.
 CREATE TABLE checklist_run_events (
@@ -403,6 +409,7 @@ CREATE TABLE checklist_run_items (
   notes TEXT NOT NULL DEFAULT '',
   signed_by_user_id TEXT REFERENCES users(id),
   signed_at TEXT,
+  component_id TEXT REFERENCES components(id),
   UNIQUE (run_id, template_item_id)
 );
 
@@ -414,5 +421,14 @@ CREATE INDEX idx_audit_entity ON audit_records(entity_type, entity_id);
 CREATE INDEX idx_inspections_rule ON inspections(rule_id, vehicle_id);
 CREATE INDEX idx_top_ups_part ON top_ups(part_id);
 CREATE INDEX idx_checklist_run_events_run ON checklist_run_events(run_id);
+
+-- Links a defect opened from a closed checklist fail back to that run and item.
+-- component_id stays null when the checklist item has no component. It is not copied onto every part.
+ALTER TABLE defects ADD COLUMN checklist_run_id TEXT REFERENCES checklist_runs(id);
+ALTER TABLE defects ADD COLUMN checklist_run_item_id TEXT REFERENCES checklist_run_items(id);
+ALTER TABLE defects ADD COLUMN idempotency_key TEXT;
+CREATE UNIQUE INDEX idx_defects_idempotency_key
+ON defects(idempotency_key)
+WHERE idempotency_key IS NOT NULL;
 
 INSERT INTO schema_meta (key, value) VALUES ('schema_version', '4');

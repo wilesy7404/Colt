@@ -464,6 +464,7 @@ function buildRoutes(): Route[] {
             prompt: reqString(obj, 'prompt'),
             safetyCritical: readBoolean(obj, 'safetyCritical'),
             categoryId: optionalId(obj, 'categoryId'),
+            componentId: optionalId(obj, 'componentId'),
           }),
         ),
       });
@@ -485,13 +486,15 @@ function buildRoutes(): Route[] {
         ),
       });
     }),
-    route('POST', '/api/checklist-runs/:id/complete', ({ db, res, user, params }) => {
+    route('POST', '/api/checklist-runs/:id/complete', ({ db, res, user, body, params }) => {
       const actor = requireUser(user);
-      send(res, 200, { run: camelize(completeChecklistRun(db, actor, params.id)) });
+      const obj = asObject(body);
+      send(res, 200, { run: camelize(completeChecklistRun(db, actor, params.id, optString(obj, 'idempotencyKey'))) });
     }),
-    route('POST', '/api/checklist-runs/:id/abandon', ({ db, res, user, params }) => {
+    route('POST', '/api/checklist-runs/:id/abandon', ({ db, res, user, body, params }) => {
       const actor = requireUser(user);
-      send(res, 200, { run: camelize(abandonChecklistRun(db, actor, params.id)) });
+      const obj = asObject(body);
+      send(res, 200, { run: camelize(abandonChecklistRun(db, actor, params.id, optString(obj, 'idempotencyKey'))) });
     }),
     route('GET', '/api/top-ups', ({ db, res, user }) => {
       requireUser(user);

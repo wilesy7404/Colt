@@ -1,0 +1,230 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { assessVehicle } from '../src/assessment.ts';
+import {
+  abandonChecklistRun,
+  addChecklistItem,
+  completeChecklistRun,
+  createChecklistTemplate,
+  recordChecklistResult,
+  setChecklistCloseTestHook,
+  startChecklistRun,
+} from '../src/checklists.ts';
+import { createLooseComponent, linkPartCategory } from '../src/component-work.ts';
+import { createPart, recordStockMovement } from '../src/inventory.ts';
+import {
+  commitTransaction,
+  createDraftTransaction,
+  createEvent,
+  createRule,
+  recordSession,
+  resolveDefect,
+} from '../src/maintenance.ts';
+import { actor, tempDb } from './helpers.ts';
+
+function readyCar(db: ReturnType<typeof tempDb>) {
+  const admin = actor(db, 'admin');
+  const crew = actor(db, 'crew');
+  const vehicleId = (db.prepare('SELECT id FROM vehicles').get() as { id: string }).id;
+  const part = createPart(db, admin, {
+    catalogNumber: `PAD-${crypto.randomUUID().slice(0, 8)}`,
+    description: 'Brake pad',
+    unitOfMeasure: 'set',
+    category: '',
+    reorderThreshold: null,
+    minimumQuantity: null,
+    desiredQuantity: null,
+    supplierName: '',
+    purchasingNotes: '',
+    kitKind: 'none',
+  });
+  linkPartCategory(db, admin, part.id, { categoryId: 'brake-pads' });
+  recordStockMovement(db, admin, {
+    partId: part.id,
+    movementType: 'receive',
+    quantityDelta: 1,
+    notes: '',
+    authorizedNegativeException: false,
+    exceptionReason: '',
+  });
+  const linked = createLooseComponent(db, admin, { partId: part.id, physicalMark: 'linked', notes: '' }) as { id: string };
+  const other = createLooseComponent(db, admin, { partId: part.id, physicalMark: 'other', notes: '' }) as { id: string };
+  const rule = createRule(db, admin, {
+    name: 'Pads',
+    partId: part.id,
+    category: 'brake-pads',
+    action: 'replace',
+    lapInterval: 100,
+    engineHourInterval: null,
+    calendarIntervalDays: null,
+    warningThresholdLaps: null,
+    warningThresholdHours: null,
+    warningThresholdDays: null,
+    criticalThresholdLaps: null,
+    criticalThresholdHours: null,
+    criticalThresholdDays: null,
+    requiredMeasurements: [],
+    requiredSignoffs: ['work_completed'],
+    procedureSource: 'Test source only. Not an approved service interval.',
+    procedureRevision: 'test',
+    safetyCritical: true,
+    ruleStatus: 'active',
+    illustrativeDraft: false,
+  });
+  commitTransaction(
+    db,
+    admin,
+    createDraftTransaction(db, admin, {
+      idempotencyKey: `pads-${part.id}`,
+      vehicleId,
+      ruleId: rule.id,
+      kind: 'initial_installation',
+      payload: {
+        partId: part.id,
+        position: 'LF-pads',
+        quantity: 1,
+        componentId: linked.id,
+        lapReading: 0,
+        engineHoursReading: null,
+        performedAt: new Date().toISOString(),
+        measurements: {},
+        signoffs: ['work_completed'],
+        notes: '',
+      },
+    }).id,
+  );
+  recordSession(db, admin, {
+    vehicleId,
+    eventId: null,
+    name: 'Short',
+    lapsCompleted: 10,
+    engineHoursAdded: 1,
+    meterNote: '',
+    notes: '',
+  });
+  return { admin, crew, vehicleId, linked, other };
+}
+
+function failedGrid(
+  db: ReturnType<typeof tempDb>,
+  admin: ReturnType<typeof actor>,
+  vehicleId: string,
+  componentId: string,
+  label: string,
+) {
+  const event = createEvent(db, admin, {
+    vehicleId,
+    name: label,
+    series: '',
+    location: '',
+    startsOn: null,
+    endsOn: null,
+    expectedLaps: null,
+    expectedEngineHours: null,
+    notes: '',
+  }) as { id: string };
+  const template = createChecklistTemplate(db, admin, { name: label, notes: '' }) as { id: string };
+  const safety = addChecklistItem(db, admin, template.id, {
+    prompt: 'Pedal firm',
+    safetyCritical: true,
+    categoryId: 'brake-pads',
+    componentId,
+  }) as { id: string };
+  const other = addChecklistItem(db, admin, template.id, {
+    prompt: 'Note the fuel',
+    safetyCritical: false,
+    categoryId: null,
+    componentId: null,
+  }) as { id: string };
+  const run = startChecklistRun(db, admin, {
+    eventId: event.id,
+    templateId: template.id,
+    clientRequestId: `${label}-run`,
+  }) as { id: string; items: { id: string; template_item_id: string; component_id: string | null }[] };
+  const safetyItem = run.items.find((item) => item.template_item_id === safety.id);
+  const otherItem = run.items.find((item) => item.template_item_id === other.id);
+  if (!safetyItem || !otherItem) throw new Error('missing checklist items');
+  recordChecklistResult(db, admin, run.id, safetyItem.id, { result: 'fail', notes: 'Soft pedal' });
+  recordChecklistResult(db, admin, run.id, otherItem.id, { result: 'fail', notes: 'No sample bottle' });
+  return { run, safetyItem, otherItem };
+}
+
+function criticalDefects(db: ReturnType<typeof tempDb>) {
+  return db.prepare(`SELECT * FROM defects WHERE severity = 'critical'`).all() as {
+    id: string;
+    component_id: string | null;
+    checklist_run_id: string | null;
+    checklist_run_item_id: string | null;
+    status: string;
+    idempotency_key: string | null;
+  }[];
+}
+
+function proveClose(kind: 'complete' | 'abandon') {
+  const db = tempDb();
+  const { admin, crew, vehicleId, linked, other } = readyCar(db);
+  const { run, safetyItem } = failedGrid(db, admin, vehicleId, linked.id, kind);
+  const closer = kind === 'complete' ? crew : admin;
+  const close = (key: string) =>
+    kind === 'complete'
+      ? completeChecklistRun(db, closer, run.id, key)
+      : abandonChecklistRun(db, closer, run.id, key);
+  setChecklistCloseTestHook(run.id, () => {
+    throw new Error('close boom');
+  });
+  assert.throws(() => close('close-once'), /close boom/);
+  assert.equal((db.prepare('SELECT status FROM checklist_runs WHERE id = ?').get(run.id) as { status: string }).status, 'in_progress');
+  assert.equal(criticalDefects(db).length, 0);
+  assert.equal(assessVehicle(db, vehicleId).readiness.reasons.some((reason) => /failed safety-critical checklist/i.test(reason)), true);
+
+  const closed = close('close-once') as { status: string };
+  assert.equal(closed.status, kind === 'complete' ? 'completed' : 'abandoned');
+  const defects = criticalDefects(db);
+  assert.equal(defects.length, 1);
+  assert.equal(defects[0].checklist_run_id, run.id);
+  assert.equal(defects[0].checklist_run_item_id, safetyItem.id);
+  assert.equal(defects[0].component_id, linked.id);
+  assert.equal(defects[0].status, 'open');
+  assert.equal(
+    (db.prepare(`SELECT COUNT(*) AS c FROM defects WHERE component_id = ?`).get(other.id) as { c: number }).c,
+    0,
+  );
+  const auditRow = db.prepare(
+    `SELECT actor_user_id, after_json FROM audit_records WHERE entity_id = ? AND action = 'defect_reported'`,
+  ).get(defects[0].id) as { actor_user_id: string; after_json: string };
+  const after = JSON.parse(auditRow.after_json) as { systemGenerated: boolean; severity: string; componentId: string | null };
+  assert.equal(auditRow.actor_user_id, closer.id);
+  assert.equal(after.systemGenerated, true);
+  assert.equal(after.severity, 'critical');
+  assert.equal(after.componentId, linked.id);
+  const blocked = assessVehicle(db, vehicleId);
+  assert.equal(blocked.readiness.blocksReady, true);
+  assert.equal(blocked.readiness.reasons.some((reason) => /critical defect/i.test(reason)), true);
+  assert.equal(blocked.readiness.reasons.some((reason) => /failed safety-critical checklist/i.test(reason)), false);
+
+  close('close-once');
+  assert.equal(criticalDefects(db).length, 1);
+  assert.equal((db.prepare('SELECT id FROM defects WHERE severity = ?').get('critical') as { id: string }).id, defects[0].id);
+
+  resolveDefect(db, admin, defects[0].id, 'Pad replaced and the pedal is firm');
+  const cleared = assessVehicle(db, vehicleId);
+  assert.equal(cleared.readiness.blocksReady, false);
+  assert.equal((db.prepare('SELECT status FROM defects WHERE id = ?').get(defects[0].id) as { status: string }).status, 'resolved');
+
+  const quiet = failedGrid(db, admin, vehicleId, linked.id, `${kind}-note`);
+  recordChecklistResult(db, admin, quiet.run.id, quiet.safetyItem.id, { result: 'pass', notes: 'Firm now' });
+  const before = criticalDefects(db).length;
+  if (kind === 'complete') completeChecklistRun(db, crew, quiet.run.id, 'note-only');
+  else abandonChecklistRun(db, admin, quiet.run.id, 'note-only');
+  assert.equal(criticalDefects(db).length, before);
+  assert.equal(assessVehicle(db, vehicleId).readiness.blocksReady, false);
+  db.close();
+}
+
+test('completing a run opens one critical defect per safety fail and rolls back on failure', () => {
+  proveClose('complete');
+});
+
+test('abandoning a run opens one critical defect per safety fail and rolls back on failure', () => {
+  proveClose('abandon');
+});
