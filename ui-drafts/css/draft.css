@@ -69,8 +69,9 @@ body.admin .wrap {
 
 .mark-img {
   display: block;
-  height: 26px;
+  height: 22px;
   width: auto;
+  aspect-ratio: 2134 / 309;
   flex: 0 0 auto;
 }
 
@@ -78,6 +79,7 @@ body.admin .wrap {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: nowrap;
   gap: 12px;
 }
 .bar { min-height: 52px; }
