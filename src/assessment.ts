@@ -1,6 +1,7 @@
 import type { Store } from './db.ts';
 import { many, one } from './db.ts';
 import { getVehicle, mapVehicle, ruleLifeLabel, type RuleRow } from './maintenance.ts';
+import { cornersPendingDisposition } from './ledger.ts';
 import {
   combineStatus,
   evaluateMetric,
@@ -27,10 +28,21 @@ export function assessVehicle(db: Store, vehicleId: string, now = new Date()) {
     `SELECT COUNT(*) AS c FROM defects WHERE vehicle_id = ? AND status = 'open' AND severity = 'critical'`,
     [vehicle.id],
   );
+  const readiness = summarizeReadiness({ items, openCriticalDefects: openCritical?.c ?? 0 });
+  const pendingCorners = cornersPendingDisposition(db, vehicle.id);
+  for (const corner of pendingCorners) {
+    readiness.reasons.push(
+      `${corner} is not ready until a replacement is installed. A serialized unit is removed and pending disposition.`,
+    );
+  }
+  if (pendingCorners.length > 0) {
+    readiness.blocksReady = true;
+    readiness.state = 'blocked';
+  }
   return {
     vehicle: mapVehicle(vehicle),
     items,
-    readiness: summarizeReadiness({ items, openCriticalDefects: openCritical?.c ?? 0 }),
+    readiness,
   };
 }
 

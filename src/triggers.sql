@@ -149,3 +149,109 @@ BEGIN
   SELECT RAISE(ABORT, 'stock would go negative')
   WHERE COALESCE((SELECT SUM(quantity_delta) FROM stock_movements WHERE part_id = NEW.part_id), 0) + NEW.quantity_delta < 0;
 END;
+
+-- The old authorized-negative flag cannot be set. There is no exception path.
+CREATE TRIGGER stock_no_negative_exception
+BEFORE INSERT ON stock_movements
+FOR EACH ROW
+WHEN NEW.authorized_negative_exception != 0
+BEGIN
+  SELECT RAISE(ABORT, 'negative stock exception is not allowed');
+END;
+
+CREATE TRIGGER stock_reject_sealed_return
+BEFORE INSERT ON stock_movements
+FOR EACH ROW
+WHEN NEW.movement_type = 'return'
+  AND (
+    NEW.kit_id IS NOT NULL
+    OR (SELECT kit_kind FROM parts WHERE id = NEW.part_id) = 'sealed_stud_set'
+  )
+BEGIN
+  SELECT RAISE(ABORT, 'a sealed kit cannot be returned');
+END;
+
+CREATE TRIGGER stock_reject_bad_return
+BEFORE INSERT ON stock_movements
+FOR EACH ROW
+WHEN NEW.movement_type = 'return'
+BEGIN
+  SELECT RAISE(ABORT, 'return reference is missing')
+  WHERE NEW.related_movement_id IS NULL
+    OR (SELECT movement_type FROM stock_movements WHERE id = NEW.related_movement_id) IS NOT 'consume'
+    OR length(trim(COALESCE(NEW.reason_code, ''))) = 0
+    OR length(trim(COALESCE(NEW.reason_text, ''))) = 0
+    OR NEW.quantity_delta <= 0;
+
+  SELECT RAISE(ABORT, 'over return')
+  WHERE NEW.quantity_delta > -1 * (SELECT quantity_delta FROM stock_movements WHERE id = NEW.related_movement_id)
+    - COALESCE((
+      SELECT SUM(quantity_delta) FROM stock_movements
+      WHERE movement_type = 'return' AND related_movement_id = NEW.related_movement_id
+    ), 0);
+
+  SELECT RAISE(ABORT, 'double return')
+  WHERE NEW.stock_unit_id IS NOT NULL
+    AND EXISTS (
+      SELECT 1 FROM stock_movements
+      WHERE movement_type = 'return'
+        AND (
+          related_movement_id = NEW.related_movement_id
+          OR (NEW.related_stock_event_id IS NOT NULL AND related_stock_event_id = NEW.related_stock_event_id)
+        )
+    );
+END;
+
+CREATE TRIGGER stock_reject_bad_correction
+BEFORE INSERT ON stock_movements
+FOR EACH ROW
+WHEN NEW.reason_code = 'consume_correction'
+BEGIN
+  SELECT RAISE(ABORT, 'consume correction is not allowed')
+  WHERE NEW.movement_type != 'adjust'
+    OR NEW.related_movement_id IS NULL
+    OR NEW.related_stock_event_id IS NOT NULL
+    OR length(trim(COALESCE(NEW.reason_text, ''))) = 0
+    OR (SELECT role FROM users WHERE id = NEW.actor_user_id) IS NOT 'administrator'
+    OR (SELECT movement_type FROM stock_movements WHERE id = NEW.related_movement_id) IS NOT 'consume'
+    OR (SELECT kit_id FROM stock_movements WHERE id = NEW.related_movement_id) IS NOT NEW.kit_id
+    OR (SELECT kit_kind FROM parts WHERE id = NEW.part_id) IS NOT 'sealed_stud_set'
+    OR NEW.quantity_delta != -1 * (SELECT quantity_delta FROM stock_movements WHERE id = NEW.related_movement_id)
+    OR EXISTS (
+      SELECT 1 FROM stock_movements
+      WHERE reason_code = 'consume_correction' AND kit_id = NEW.kit_id
+    )
+    OR EXISTS (
+      SELECT 1 FROM stock_events
+      WHERE kit_id = NEW.kit_id AND event_kind = 'installation'
+    )
+    OR EXISTS (
+      SELECT 1 FROM installations i
+      JOIN components c ON c.id = i.component_id
+      WHERE c.kit_id = NEW.kit_id
+    );
+END;
+
+CREATE TRIGGER stock_units_no_delete
+BEFORE DELETE ON stock_units
+BEGIN
+  SELECT RAISE(ABORT, 'stock unit identity cannot be deleted');
+END;
+
+CREATE TRIGGER stock_units_identity_immutable
+BEFORE UPDATE OF id, part_id, tracking_class ON stock_units
+BEGIN
+  SELECT RAISE(ABORT, 'stock unit identity is immutable');
+END;
+
+CREATE TRIGGER stock_events_no_delete
+BEFORE DELETE ON stock_events
+BEGIN
+  SELECT RAISE(ABORT, 'stock events cannot be deleted');
+END;
+
+CREATE TRIGGER stock_events_no_update
+BEFORE UPDATE ON stock_events
+BEGIN
+  SELECT RAISE(ABORT, 'stock events are append-only');
+END;

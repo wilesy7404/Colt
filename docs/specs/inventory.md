@@ -153,7 +153,7 @@ One physical unit has its own id. Tires use this class. A set of tires is an opt
 | --- | --- |
 | Identity | `stock_unit_id` is required. `group_id` is optional. Per tire, per set, or both is admin-set. This spec does not choose. |
 | On-hand | Count of units in `in_stock`. `installed`, `removed - pending disposition`, `scrapped`, and `retired` add zero. |
-| States | `in_stock`, `installed`, `removed - pending disposition`, `scrapped`, `retired`. |
+| States | `in_stock`, `installed`, `removed - pending disposition`, `scrapped`, `retired`. `retired` is entered only by an explicit audited administrator action on a unit that is `in_stock`. This specification does not define another trigger. It is not an exit from `removed - pending disposition`. |
 | Condition | `new` or `used`, admin-set, with no default. A return from `removed - pending disposition` sets `used` only. It is never put back as `new`. |
 | Usage | `usage_count` is optional. `usage_label` is optional text for what that count means, such as heat cycles if the team uses that name. Null means not recorded, not zero. Nothing in this spec increments the tally or stores a limit, lifetime, or maximum. |
 | Consume | The named unit, only inside a committed maintenance transaction. That starts one mount cycle. |
@@ -425,7 +425,7 @@ A `return` of a sealed kit is invalid. Sealed kits do not come back per cycle, a
 
 - Movement type `adjust`. `reason_code` is `consume_correction`. `reason_text` is required. `related_movement_id` is the `consume` `StockMovement` being reversed. `related_stock_event_id` is empty.
 - Admin only. The commit writes an `AuditEvent`. Race-day cannot post it.
-- Allowed only when no installation `StockEvent` exists for that kit. The kit is still `sealed` and never went on the car. The correction reverses that one whole kit. A partial quantity is rejected. The kit stays `sealed`. It does not create a second unit.
+- Allowed only when no installation `StockEvent` exists for that kit. That is the guard. The correction reverses that one whole kit. A partial quantity is rejected. The kit stays `sealed`. It does not create a second unit.
 - At most one `consume_correction` per kit. A second one is rejected.
 - Once an installation `StockEvent` exists, the correction is rejected. `scrap` is the only exit. For a wheel-stud bag that scrap is the removal path, including `removal_without_install`, and a `return` must not bypass it.
 
@@ -557,7 +557,7 @@ Before writing anything, restore validates the backup. Any of the following reje
 - An over-return: a return quantity greater than the referenced `consume` took out, minus earlier returns against that consume.
 - A double return in one serialized cycle: a second `return` against a `consume` or removal `StockEvent` that already has a committed return. A later cycle is a different pair and is not this violation.
 - Any `return` of a sealed kit. That movement is invalid. A wheel-stud bag and any other sealed kit are included.
-- A `consume_correction` when an installation `StockEvent` exists for that kit, when the kit already has a consume correction, when `reason_text` is missing, or when the row is not an admin `adjust` with `reason_code` `consume_correction`.
+- A `consume_correction` when an installation `StockEvent` exists for that kit, when the kit already has a consume correction, when `reason_text` is missing, when `related_movement_id` is missing, or when the row is not an admin `adjust` with `reason_code` `consume_correction`.
 
 Ledger rows and audit history are not overwritten and not destroyed. The history that was on the previous store stays in the archive. Restore is not a way to correct one baseline or one movement, and it is not an exception to permanent history.
 
@@ -609,7 +609,7 @@ These are normative. They do not invent part numbers, brands, reorder points, ca
 Checked against current master, including `src/schema.sql` lines 116–117. These are differences for Race Backend to close. They are not new quantities, part numbers, or intervals.
 
 - **Opened kits with per-stud component rows.** `openKit` inserts one `components` row per stud and sets the kit to `opened`. Stock in this spec is the bag. Those rows move to set-level. There is no per-stud component and no resting `opened` bag.
-- **No `return` or `scrap` movement types yet.** `stock_movements.movement_type` allows `receive`, `reserve`, `release_reservation`, `consume`, `adjust`, and `open_kit`. This spec's `return` and wheel-stud `scrap` are not in that check.
+- **No `return` or `scrap` movement types yet.** `stock_movements.movement_type` allows `receive`, `reserve`, `release_reservation`, `consume`, `adjust`, and `open_kit`. This spec's `return` and `scrap` — for a wheel-stud bag and for a serialized unit — are not in that check.
 - **The negative-stock exception is still allowed in code.** `stock_movements.authorized_negative_exception` can be set, and an administrator can pass it on a receive or adjust. This spec rejects every movement that would take on-hand below zero. There is no exception path.
 - **`catalog_number` is `NOT NULL`.** `parts.catalog_number` cannot be null. The wheel-stud part number in this spec stays blank until an admin enters it, so that column should be nullable and admin-filled. A blank part number is not `ARP`, and it does not approve the row.
 - **Transaction kinds and statuses do not match.** `src/schema.sql` lines 116–117 restrict `maintenance_transactions.kind` to `initial_installation`, `replacement`, and `inspection_only`, and `status` to `draft`, `committed`, and `aborted`. This spec's `MaintenanceTransaction.kind` is `consumption`, `replacement`, `inspection`, `removal_without_install`, and `opening_identification`, and `status` is `draft`, `committed`, and `rejected`. The shared values are `replacement`, `draft`, and `committed`. Master has no `consumption`, `removal_without_install`, or `opening_identification`. This spec has no `initial_installation`, `inspection_only`, or `aborted`.

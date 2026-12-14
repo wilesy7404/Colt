@@ -4,7 +4,7 @@ import { openSqlite, type Store } from './data/sqlite-store.ts';
 
 export type { Store } from './data/sqlite-store.ts';
 
-export const SCHEMA_VERSION = '4';
+export const SCHEMA_VERSION = '5';
 
 export const TRIGGER_NAMES = [
   'components_no_delete',
@@ -25,6 +25,14 @@ export const TRIGGER_NAMES = [
   'baselines_require_committed',
   'consume_requires_committed',
   'stock_no_silent_negative',
+  'stock_no_negative_exception',
+  'stock_reject_sealed_return',
+  'stock_reject_bad_return',
+  'stock_reject_bad_correction',
+  'stock_units_no_delete',
+  'stock_units_identity_immutable',
+  'stock_events_no_delete',
+  'stock_events_no_update',
   'spec_values_no_delete',
   'spec_values_no_update',
 ] as const;
@@ -68,6 +76,14 @@ export function migrate(db: Store, options: MigrateOptions = {}): void {
   }
   if (version?.value === '3') {
     withForeignKeysOff(db, () => withTransaction(db, () => upgradeFrom3(db)));
+    return;
+  }
+  if (version?.value === '4') {
+    withForeignKeysOff(db, () => withTransaction(db, () => {
+      upgradeFrom4(db);
+      db.run(`UPDATE schema_meta SET value = ? WHERE key = 'schema_version'`, [SCHEMA_VERSION]);
+      db.exec(`PRAGMA user_version = ${Number(SCHEMA_VERSION)}`);
+    }));
     return;
   }
   throw new Error(
@@ -247,8 +263,148 @@ function upgradeFrom3(db: Store): void {
       SELECT RAISE(ABORT, 'inspection resolutions are immutable');
     END
   `);
+  upgradeFrom4(db);
   db.run(`UPDATE schema_meta SET value = ? WHERE key = 'schema_version'`, [SCHEMA_VERSION]);
   db.exec(`PRAGMA user_version = ${Number(SCHEMA_VERSION)}`);
+}
+
+function upgradeFrom4(db: Store): void {
+  dropTriggers(db);
+  db.exec(`
+    CREATE TABLE kits_v5 (
+      id TEXT PRIMARY KEY,
+      human_label TEXT NOT NULL UNIQUE,
+      part_id TEXT NOT NULL REFERENCES parts(id),
+      status TEXT NOT NULL CHECK (status IN ('sealed', 'opened', 'consumed', 'scrapped')),
+      location TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      opened_at TEXT,
+      opened_by_user_id TEXT REFERENCES users(id),
+      consumed_at TEXT,
+      consumed_by_transaction_id TEXT REFERENCES maintenance_transactions(id),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )
+  `);
+  db.exec(`
+    INSERT INTO kits_v5 (
+      id, human_label, part_id, status, location, notes, opened_at, opened_by_user_id,
+      consumed_at, consumed_by_transaction_id, created_at, updated_at
+    )
+    SELECT
+      id, human_label, part_id, status, location, notes, opened_at, opened_by_user_id,
+      consumed_at, consumed_by_transaction_id, created_at, updated_at
+    FROM kits
+  `);
+  db.exec('DROP TABLE kits');
+  db.exec('ALTER TABLE kits_v5 RENAME TO kits');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS stock_units (
+      id TEXT PRIMARY KEY,
+      part_id TEXT NOT NULL REFERENCES parts(id),
+      tracking_class TEXT NOT NULL CHECK (tracking_class IN ('serialized', 'bulk')),
+      state TEXT NOT NULL CHECK (state IN (
+        'in_stock', 'installed', 'removed - pending disposition', 'scrapped', 'retired',
+        'sealed', 'opened', 'empty'
+      )),
+      group_id TEXT,
+      quantity_remaining REAL CHECK (quantity_remaining IS NULL OR quantity_remaining >= 0),
+      capacity REAL,
+      unit_code TEXT,
+      usage_count INTEGER,
+      usage_label TEXT,
+      condition TEXT CHECK (condition IS NULL OR condition IN ('new', 'used')),
+      location_note TEXT NOT NULL DEFAULT '',
+      received_at TEXT NOT NULL,
+      notes TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      CHECK (tracking_class != 'serialized' OR condition IN ('new', 'used'))
+    )
+  `);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS stock_events (
+      id TEXT PRIMARY KEY,
+      maintenance_transaction_id TEXT NOT NULL REFERENCES maintenance_transactions(id),
+      stock_unit_id TEXT REFERENCES stock_units(id),
+      kit_id TEXT REFERENCES kits(id),
+      related_movement_id TEXT,
+      history_unknown INTEGER NOT NULL DEFAULT 0 CHECK (history_unknown IN (0, 1)),
+      part_id TEXT REFERENCES parts(id),
+      vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
+      event_kind TEXT NOT NULL CHECK (event_kind IN ('installation', 'removal')),
+      wheel_corner TEXT CHECK (wheel_corner IS NULL OR wheel_corner IN ('LF', 'RF', 'LR', 'RR')),
+      position_note TEXT,
+      removal_reason_code TEXT CHECK (removal_reason_code IS NULL OR removal_reason_code IN ('failure', 'other')),
+      removal_reason_detail TEXT,
+      disposition TEXT,
+      occurred_at TEXT NOT NULL,
+      performed_at TEXT,
+      committed_by_user_id TEXT NOT NULL REFERENCES users(id),
+      technician_user_id TEXT NOT NULL REFERENCES users(id),
+      CHECK (event_kind != 'removal' OR (
+        removal_reason_code IS NOT NULL AND length(trim(COALESCE(removal_reason_detail, ''))) > 0
+      ))
+    )
+  `);
+  db.exec(`
+    CREATE TABLE stock_movements_v5 (
+      id TEXT PRIMARY KEY,
+      part_id TEXT NOT NULL REFERENCES parts(id),
+      kit_id TEXT REFERENCES kits(id),
+      stock_unit_id TEXT REFERENCES stock_units(id),
+      movement_type TEXT NOT NULL CHECK (
+        movement_type IN (
+          'receive', 'reserve', 'release_reservation', 'consume', 'adjust', 'open_kit', 'return', 'scrap'
+        )
+      ),
+      quantity_delta REAL NOT NULL,
+      authorized_negative_exception INTEGER NOT NULL DEFAULT 0 CHECK (authorized_negative_exception = 0),
+      exception_reason TEXT,
+      maintenance_transaction_id TEXT REFERENCES maintenance_transactions(id),
+      reason_code TEXT,
+      reason_text TEXT,
+      related_movement_id TEXT REFERENCES stock_movements_v5(id),
+      related_stock_event_id TEXT REFERENCES stock_events(id),
+      idempotency_key TEXT UNIQUE,
+      request_hash TEXT,
+      notes TEXT NOT NULL DEFAULT '',
+      actor_user_id TEXT NOT NULL REFERENCES users(id),
+      created_at TEXT NOT NULL,
+      CHECK (movement_type != 'consume' OR maintenance_transaction_id IS NOT NULL),
+      CHECK (movement_type != 'return' OR related_movement_id IS NOT NULL),
+      CHECK (movement_type != 'return' OR length(trim(COALESCE(reason_text, ''))) > 0),
+      CHECK (
+        reason_code IS NULL
+        OR reason_code != 'consume_correction'
+        OR (
+          movement_type = 'adjust'
+          AND related_movement_id IS NOT NULL
+          AND length(trim(COALESCE(reason_text, ''))) > 0
+        )
+      )
+    )
+  `);
+  db.exec(`
+    INSERT INTO stock_movements_v5 (
+      id, part_id, kit_id, stock_unit_id, movement_type, quantity_delta, authorized_negative_exception,
+      exception_reason, maintenance_transaction_id, reason_code, reason_text, related_movement_id,
+      related_stock_event_id, idempotency_key, request_hash, notes, actor_user_id, created_at
+    )
+    SELECT
+      id, part_id, kit_id, NULL, movement_type, quantity_delta, authorized_negative_exception,
+      exception_reason, maintenance_transaction_id, NULL, NULL, NULL,
+      NULL, NULL, NULL, notes, actor_user_id, created_at
+    FROM stock_movements
+  `);
+  db.exec('DROP TABLE stock_movements');
+  db.exec('ALTER TABLE stock_movements_v5 RENAME TO stock_movements');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_stock_part ON stock_movements(part_id)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_stock_unit ON stock_movements(stock_unit_id)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_stock_events_unit ON stock_events(stock_unit_id)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_stock_events_kit ON stock_events(kit_id)');
+  dropTriggers(db);
+  db.exec(triggersSql);
 }
 
 export function nowIso(): string {
@@ -307,8 +463,23 @@ export function rethrowSqlite(error: unknown): never {
   if (/does not match the sealed set/i.test(message)) {
     throw new AppError(409, 'That component does not belong to this sealed set.', 'kit_part_mismatch');
   }
-  if (/stock would go negative/i.test(message)) {
+  if (/stock would go negative/i.test(message) || /negative stock exception is not allowed/i.test(message)) {
     throw new AppError(409, 'That movement would make stock negative.', 'negative_stock');
+  }
+  if (/sealed kit cannot be returned/i.test(message)) {
+    throw new AppError(409, 'A sealed kit cannot be returned.', 'sealed_kit_return');
+  }
+  if (/over return/i.test(message)) {
+    throw new AppError(409, 'That return is more than the consume still has out.', 'over_return');
+  }
+  if (/double return/i.test(message)) {
+    throw new AppError(409, 'That consume or removal was already returned.', 'double_return');
+  }
+  if (/return reference is missing/i.test(message)) {
+    throw new AppError(400, 'A return must name the consume it reverses.', 'return_reference');
+  }
+  if (/consume correction is not allowed/i.test(message)) {
+    throw new AppError(409, 'That consume correction is not allowed.', 'consume_correction');
   }
   if (/stock consume requires a committed/i.test(message) || /service baseline requires a committed/i.test(message)) {
     throw new AppError(409, 'Stock and service baselines change only when a maintenance transaction commits.', 'incomplete_transaction');

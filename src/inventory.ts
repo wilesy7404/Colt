@@ -55,9 +55,21 @@ export function sealedCount(db: Store, partId: string): number {
   return row?.c ?? 0;
 }
 
+/** Wheel-stud sealed bags. Loose studs are not a quantity. Inclusive warning at 4. */
+export const WHEEL_STUD_SEALED_TARGET = 4;
+
 export function stockSignal(part: PartRow, quantity: number): 'unknown' | 'at_or_below_threshold' | 'above_threshold' {
+  if (part.kit_kind === 'sealed_stud_set') {
+    return quantity <= WHEEL_STUD_SEALED_TARGET ? 'at_or_below_threshold' : 'above_threshold';
+  }
   if (part.reorder_threshold === null || part.reorder_threshold === undefined) return 'unknown';
   return quantity <= part.reorder_threshold ? 'at_or_below_threshold' : 'above_threshold';
+}
+
+export function reorderWarning(part: PartRow, quantity: number): boolean | null {
+  if (part.kit_kind === 'sealed_stud_set') return quantity <= WHEEL_STUD_SEALED_TARGET;
+  if (part.reorder_threshold === null || part.reorder_threshold === undefined) return null;
+  return quantity <= part.reorder_threshold;
 }
 
 export function mapPart(db: Store, part: PartRow) {
@@ -77,6 +89,8 @@ export function mapPart(db: Store, part: PartRow) {
     sealedSetSize: part.sealed_set_size,
     quantityOnHand: onHand(db, part.id),
     sealedSetCount: part.kit_kind === 'sealed_stud_set' ? sealedCount(db, part.id) : null,
+    sealedSetTarget: part.kit_kind === 'sealed_stud_set' ? WHEEL_STUD_SEALED_TARGET : null,
+    reorderWarning: reorderWarning(part, quantity),
     reorderStatus: stockSignal(part, quantity),
     createdAt: part.created_at,
     updatedAt: part.updated_at,

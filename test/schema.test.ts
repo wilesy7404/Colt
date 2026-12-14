@@ -40,6 +40,8 @@ test('every domain table uses a stable text id', () => {
     'parts',
     'kits',
     'stock_movements',
+    'stock_units',
+    'stock_events',
     'components',
     'installations',
     'removals',

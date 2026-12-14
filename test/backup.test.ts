@@ -6,6 +6,7 @@ import { openDatabase } from '../src/db.ts';
 import { AppError } from '../src/errors.ts';
 import { createUser, login as loginUser, LOCAL_DEV_CREW_PASSWORD } from '../src/auth.ts';
 import { createKit, createPart, openKit } from '../src/inventory.ts';
+import { receiveSerializedUnit } from '../src/ledger.ts';
 import {
   commitTransaction,
   createDraftTransaction,
@@ -193,6 +194,25 @@ test('export and restore round-trip every table except the new restore audit row
     locationNote: 'RF',
     severity: 'needs_review',
     notes: 'Noted during the round trip.',
+  });
+  const counted = createPart(db, admin, {
+    catalogNumber: 'FIXTURE-UNIT',
+    description: 'Fixture serialized unit',
+    unitOfMeasure: 'each',
+    category: 'spare',
+    reorderThreshold: null,
+    minimumQuantity: null,
+    desiredQuantity: null,
+    supplierName: '',
+    purchasingNotes: '',
+    kitKind: 'none',
+  });
+  receiveSerializedUnit(db, admin, {
+    idempotencyKey: 'round-trip-unit',
+    partId: counted.id,
+    condition: 'new',
+    reasonCode: 'fixture',
+    reasonText: 'Round trip fixture only',
   });
   const before = exportSnapshot(db);
   for (const name of BACKUP_TABLES) {

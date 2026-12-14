@@ -5,6 +5,7 @@ import { assertAdmin, findUserById } from './auth.ts';
 import { many, newId, nowIso, one, rethrowSqlite, withTransaction } from './db.ts';
 import { AppError } from './errors.ts';
 import { getKit, getPart } from './inventory.ts';
+import { recordKitInstallEvent } from './ledger.ts';
 import { assertWritableSourceType } from './provenance.ts';
 import type { RuleAction } from './status.ts';
 
@@ -761,12 +762,24 @@ function applyStudWork(
     throw new AppError(422, 'The sealed set could not be consumed because it was no longer opened.', 'incomplete_transaction');
   }
   const kit = getKit(db, payload.kitId);
+  const consumeId = newId();
   db.run(
     `INSERT INTO stock_movements (
       id, part_id, kit_id, movement_type, quantity_delta, authorized_negative_exception, exception_reason,
       maintenance_transaction_id, notes, actor_user_id, created_at
     ) VALUES (?, ?, ?, 'consume', -1, 0, NULL, ?, ?, ?, ?)`,
-  [newId(), kit.part_id, kit.id, transactionId, 'Consumed sealed set on committed maintenance transaction', actor.id, createdAt]);
+  [consumeId, kit.part_id, kit.id, transactionId, 'Consumed sealed set on committed maintenance transaction', actor.id, createdAt]);
+  recordKitInstallEvent(db, {
+    kitId: kit.id,
+    partId: kit.part_id,
+    vehicleId,
+    wheelCorner: payload.wheel,
+    maintenanceTransactionId: transactionId,
+    consumeMovementId: consumeId,
+    actorId: actor.id,
+    occurredAt: createdAt,
+    performedAt: payload.performedAt,
+  });
   db.run(
     `INSERT INTO service_baselines (
       id, rule_id, vehicle_id, position, baseline_laps, baseline_engine_hours, baseline_date,

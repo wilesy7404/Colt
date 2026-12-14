@@ -16,6 +16,8 @@ export const BACKUP_TABLES = [
   'maintenance_rules',
   'maintenance_transactions',
   'kits',
+  'stock_units',
+  'stock_events',
   'stock_movements',
   'components',
   'installations',
@@ -38,6 +40,8 @@ const INSERT_ORDER: (typeof BACKUP_TABLES)[number][] = [
   'maintenance_rules',
   'maintenance_transactions',
   'kits',
+  'stock_units',
+  'stock_events',
   'auth_sessions',
   'stock_movements',
   'components',
@@ -112,6 +116,10 @@ export function restoreSnapshot(
   actor: { actorUserId: string | null; note: string; archivePath?: string | null; failAudit?: boolean },
 ): { restoredCounts: Record<string, number> } {
   validateSnapshot(snapshot);
+  if (actor.archivePath != null && !String(actor.archivePath).trim()) {
+    throw new AppError(400, 'archive_reference is missing.', 'archive_reference');
+  }
+  const archiveReference = actor.archivePath?.trim() ? actor.archivePath.trim() : 'none - store was empty';
   if (!storeIsEmpty(db)) {
     throw new AppError(
       409,
@@ -148,6 +156,7 @@ export function restoreSnapshot(
           counts,
           restoringActorId: actor.actorUserId,
           archivePath: actor.archivePath ?? null,
+          archive_reference: archiveReference,
         },
       });
       if (actor.failAudit) throw new AppError(500, 'Restore audit failed.', 'backup');
@@ -212,15 +221,44 @@ export function validateSnapshotContents(snapshot: Snapshot): void {
   );
   for (const component of snapshot.tables.components) {
     const kit = component.kit_id == null ? undefined : kits.get(String(component.kit_id));
-    const scrapped = component.status === 'scrapped';
-    const stillStocked = component.status === 'in_stock' || !kit || kit.status !== 'consumed';
-    if (scrapped && stillStocked) {
+    const kitStocked = !kit || kit.status === 'sealed' || kit.status === 'opened';
+    if (component.status === 'scrapped' && kitStocked) {
       throw new AppError(400, 'A scrapped unit is still in stock.', 'scrapped_in_stock');
     }
     if (component.status === 'in_stock' && scrappedRemovals.has(String(component.id))) {
       throw new AppError(400, 'A scrapped unit is still in stock.', 'scrapped_in_stock');
     }
   }
+  const scrapMovements = new Set(
+    movements.filter((row) => row.movement_type === 'scrap' && row.stock_unit_id != null).map((row) => String(row.stock_unit_id)),
+  );
+  const scrapKits = new Set(
+    movements.filter((row) => row.movement_type === 'scrap' && row.kit_id != null).map((row) => String(row.kit_id)),
+  );
+  const retiredUnits = new Set<string>();
+  for (const row of snapshot.tables.audit_records) {
+    if (row.action === 'stock_unit_retired' && row.entity_type === 'stock_unit' && typeof row.entity_id === 'string') {
+      retiredUnits.add(row.entity_id);
+    }
+  }
+  for (const unit of snapshot.tables.stock_units ?? []) {
+    const state = String(unit.state);
+    const id = String(unit.id);
+    const backInStock = state === 'in_stock' || state === 'installed' || state === 'sealed' || state === 'opened';
+    if (backInStock && scrapMovements.has(id)) {
+      throw new AppError(400, 'A scrapped unit is still in stock.', 'scrapped_in_stock');
+    }
+    if ((backInStock || state === 'removed - pending disposition') && retiredUnits.has(id)) {
+      throw new AppError(400, 'A retired unit is back in stock.', 'retired_in_stock');
+    }
+  }
+  for (const [kitId, kit] of kits) {
+    if (scrapKits.has(kitId) && (kit.status === 'sealed' || kit.status === 'opened')) {
+      throw new AppError(400, 'A scrapped unit is still in stock.', 'scrapped_in_stock');
+    }
+  }
+
+  validateReturnsAndCorrections(snapshot);
 
   const seenAudit = new Set<string>();
   for (const row of snapshot.tables.audit_records) {
@@ -237,6 +275,18 @@ export function validateSnapshotContents(snapshot: Snapshot): void {
     if (!Number.isFinite(Date.parse(String(row.created_at)))) {
       throw new AppError(400, 'Audit history is broken or altered.', 'audit_history');
     }
+    if (row.action === 'backup_restored') {
+      let after: unknown;
+      try {
+        after = JSON.parse(String(row.after_json ?? ''));
+      } catch {
+        throw new AppError(400, 'A restore audit row is missing archive_reference.', 'archive_reference');
+      }
+      const reference = after && typeof after === 'object' ? (after as { archive_reference?: unknown }).archive_reference : undefined;
+      if (typeof reference !== 'string' || !reference.trim()) {
+        throw new AppError(400, 'A restore audit row is missing archive_reference.', 'archive_reference');
+      }
+    }
     for (const key of ['before_json', 'after_json'] as const) {
       const value = row[key];
       if (value === null || value === undefined) continue;
@@ -245,6 +295,96 @@ export function validateSnapshotContents(snapshot: Snapshot): void {
         JSON.parse(value);
       } catch {
         throw new AppError(400, 'Audit history is broken or altered.', 'audit_history');
+      }
+    }
+  }
+}
+
+function validateReturnsAndCorrections(snapshot: Snapshot): void {
+  const movements = snapshot.tables.stock_movements;
+  const events = snapshot.tables.stock_events ?? [];
+  const parts = new Map(snapshot.tables.parts.map((row) => [String(row.id), row]));
+  const users = new Map(snapshot.tables.users.map((row) => [String(row.id), row]));
+  const byId = new Map(movements.map((row) => [String(row.id), row]));
+  const returnedAgainst = new Map<string, number>();
+  const returnCountByConsume = new Map<string, number>();
+  const returnCountByEvent = new Map<string, number>();
+  const correctionsByKit = new Map<string, number>();
+
+  for (const row of movements) {
+    if (row.movement_type === 'return') {
+      const relatedId = row.related_movement_id == null ? '' : String(row.related_movement_id);
+      const consume = byId.get(relatedId);
+      const part = parts.get(String(row.part_id));
+      if (!consume || consume.movement_type !== 'consume' || !relatedId) {
+        throw new AppError(400, 'A return has no consume reference.', 'return_reference');
+      }
+      if (row.kit_id != null || part?.kit_kind === 'sealed_stud_set' || consume.kit_id != null) {
+        throw new AppError(400, 'A return of a sealed kit is invalid.', 'sealed_kit_return');
+      }
+      const quantity = Number(row.quantity_delta);
+      if (!Number.isFinite(quantity) || quantity <= 0) {
+        throw new AppError(400, 'A return quantity must be positive.', 'over_return');
+      }
+      const serialized = row.stock_unit_id != null || consume.stock_unit_id != null;
+      if (serialized) {
+        if (String(row.stock_unit_id ?? '') !== String(consume.stock_unit_id ?? '')) {
+          throw new AppError(400, 'A serialized return is outside its cycle.', 'cycle_mismatch');
+        }
+        const eventId = row.related_stock_event_id == null ? '' : String(row.related_stock_event_id);
+        const removal = events.find((event) => String(event.id) === eventId);
+        if (!removal || removal.event_kind !== 'removal' || String(removal.stock_unit_id ?? '') !== String(row.stock_unit_id)) {
+          throw new AppError(400, 'A serialized return is outside its cycle.', 'cycle_mismatch');
+        }
+        if (String(removal.related_movement_id ?? '') !== relatedId) {
+          throw new AppError(400, 'A serialized return is outside its cycle.', 'cycle_mismatch');
+        }
+        returnCountByConsume.set(relatedId, (returnCountByConsume.get(relatedId) ?? 0) + 1);
+        returnCountByEvent.set(eventId, (returnCountByEvent.get(eventId) ?? 0) + 1);
+        if (returnCountByConsume.get(relatedId)! > 1 || returnCountByEvent.get(eventId)! > 1) {
+          throw new AppError(400, 'A serialized cycle was returned more than once.', 'double_return');
+        }
+      }
+      returnedAgainst.set(relatedId, (returnedAgainst.get(relatedId) ?? 0) + quantity);
+      const taken = -Number(consume.quantity_delta);
+      if (returnedAgainst.get(relatedId)! > taken) {
+        throw new AppError(400, 'A return is greater than the consume it reverses.', 'over_return');
+      }
+    }
+    if (row.reason_code === 'consume_correction') {
+      const part = parts.get(String(row.part_id));
+      const actor = users.get(String(row.actor_user_id));
+      const relatedId = row.related_movement_id == null ? '' : String(row.related_movement_id);
+      const consume = byId.get(relatedId);
+      const kitId = row.kit_id == null ? '' : String(row.kit_id);
+      const reason = typeof row.reason_text === 'string' ? row.reason_text.trim() : '';
+      const quantity = Number(row.quantity_delta);
+      const install = events.some((event) => String(event.kit_id ?? '') === kitId && event.event_kind === 'installation');
+      const componentInstall = snapshot.tables.installations.some((installation) => {
+        const component = snapshot.tables.components.find((item) => String(item.id) === String(installation.component_id));
+        return component != null && String(component.kit_id ?? '') === kitId;
+      });
+      if (
+        row.movement_type !== 'adjust'
+        || !relatedId
+        || !consume
+        || consume.movement_type !== 'consume'
+        || String(consume.kit_id ?? '') !== kitId
+        || !kitId
+        || !reason
+        || actor?.role !== 'administrator'
+        || part?.kit_kind !== 'sealed_stud_set'
+        || row.related_stock_event_id != null
+        || !Number.isFinite(quantity)
+        || quantity !== -Number(consume.quantity_delta)
+        || install
+        || componentInstall
+      ) {
+        throw new AppError(400, 'A consume correction is invalid.', 'consume_correction');
+      }
+      correctionsByKit.set(kitId, (correctionsByKit.get(kitId) ?? 0) + 1);
+      if (correctionsByKit.get(kitId)! > 1) {
+        throw new AppError(400, 'A kit has more than one consume correction.', 'consume_correction');
       }
     }
   }
@@ -327,7 +467,14 @@ export function assertIntegrity(db: Store): void {
      FROM kits k
      JOIN parts p ON p.id = k.part_id
      LEFT JOIN components c ON c.kit_id = k.id
-     WHERE p.kit_kind = 'sealed_stud_set' AND k.status != 'sealed'
+     WHERE p.kit_kind = 'sealed_stud_set'
+       AND (
+         k.status = 'opened'
+         OR (
+           k.status IN ('consumed', 'scrapped')
+           AND EXISTS (SELECT 1 FROM stock_movements m WHERE m.kit_id = k.id AND m.movement_type = 'open_kit')
+         )
+       )
      GROUP BY k.id
      HAVING COUNT(c.id) != 5`,
   );
