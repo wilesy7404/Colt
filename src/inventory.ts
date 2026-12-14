@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { Store } from './db.ts';
 import { audit } from './audit.ts';
 import type { User } from './auth.ts';
 import { assertAdmin } from './auth.ts';
@@ -7,7 +7,7 @@ import { AppError } from './errors.ts';
 
 export type PartRow = {
   id: string;
-  catalog_number: string;
+  catalog_number: string | null;
   description: string;
   unit_of_measure: string;
   category: string;
@@ -39,7 +39,7 @@ export type KitRow = {
   updated_at: string;
 };
 
-export function onHand(db: DatabaseSync, partId: string): number {
+export function onHand(db: Store, partId: string): number {
   const row = one<{ qty: number }>(
     db,
     'SELECT COALESCE(SUM(quantity_delta), 0) AS qty FROM stock_movements WHERE part_id = ?',
@@ -48,7 +48,7 @@ export function onHand(db: DatabaseSync, partId: string): number {
   return row?.qty ?? 0;
 }
 
-export function sealedCount(db: DatabaseSync, partId: string): number {
+export function sealedCount(db: Store, partId: string): number {
   const row = one<{ c: number }>(
     db,
     `SELECT COUNT(*) AS c FROM kits WHERE part_id = ? AND status = 'sealed'`,
@@ -62,7 +62,7 @@ export function stockSignal(part: PartRow, quantity: number): 'unknown' | 'at_or
   return quantity <= part.reorder_threshold ? 'at_or_below_threshold' : 'above_threshold';
 }
 
-export function mapPart(db: DatabaseSync, part: PartRow) {
+export function mapPart(db: Store, part: PartRow) {
   const quantity = part.kit_kind === 'sealed_stud_set' ? sealedCount(db, part.id) : onHand(db, part.id);
   return {
     id: part.id,
@@ -87,21 +87,21 @@ export function mapPart(db: DatabaseSync, part: PartRow) {
   };
 }
 
-export function listParts(db: DatabaseSync) {
+export function listParts(db: Store) {
   return many<PartRow>(db, 'SELECT * FROM parts ORDER BY catalog_number').map((part) => mapPart(db, part));
 }
 
-export function getPart(db: DatabaseSync, id: string): PartRow {
+export function getPart(db: Store, id: string): PartRow {
   const part = one<PartRow>(db, 'SELECT * FROM parts WHERE id = ?', [id]);
   if (!part) throw new AppError(404, 'Part was not found.', 'not_found');
   return part;
 }
 
 export function createPart(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   input: {
-    catalogNumber: string;
+    catalogNumber: string | null;
     description: string;
     unitOfMeasure: string;
     category: string;
@@ -117,19 +117,22 @@ export function createPart(
   if (input.kitKind !== 'none' && input.kitKind !== 'sealed_stud_set') {
     throw new AppError(400, 'kitKind must be none or sealed_stud_set.', 'validation');
   }
+  const catalogNumber = input.catalogNumber?.trim() ? input.catalogNumber.trim() : null;
+  if (input.kitKind !== 'sealed_stud_set' && !catalogNumber) {
+    throw new AppError(400, 'catalogNumber is required.', 'validation');
+  }
   const id = newId();
   const createdAt = nowIso();
   const sealedSetSize = input.kitKind === 'sealed_stud_set' ? 5 : null;
   try {
     withTransaction(db, () => {
-      db.prepare(
+      db.run(
         `INSERT INTO parts (
           id, catalog_number, description, unit_of_measure, category, reorder_threshold, minimum_quantity,
           desired_quantity, supplier_name, purchasing_notes, kit_kind, sealed_set_size, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        id,
-        input.catalogNumber,
+      [id,
+        catalogNumber,
         input.description,
         input.unitOfMeasure,
         input.category,
@@ -141,8 +144,7 @@ export function createPart(
         input.kitKind,
         sealedSetSize,
         createdAt,
-        createdAt,
-      );
+        createdAt,]);
       audit(db, {
         actorUserId: actor.id,
         action: 'part_created',
@@ -157,12 +159,12 @@ export function createPart(
   return mapPart(db, getPart(db, id));
 }
 
-export function listKits(db: DatabaseSync) {
+export function listKits(db: Store) {
   const kits = many<KitRow>(db, 'SELECT * FROM kits ORDER BY created_at');
   return kits.map((kit) => mapKit(db, kit));
 }
 
-export function mapKit(db: DatabaseSync, kit: KitRow) {
+export function mapKit(db: Store, kit: KitRow) {
   const components = many<{ id: string; status: string; part_id: string }>(
     db,
     'SELECT id, status, part_id FROM components WHERE kit_id = ? ORDER BY created_at, id',
@@ -190,14 +192,14 @@ export function mapKit(db: DatabaseSync, kit: KitRow) {
   };
 }
 
-export function getKit(db: DatabaseSync, id: string): KitRow {
+export function getKit(db: Store, id: string): KitRow {
   const kit = one<KitRow>(db, 'SELECT * FROM kits WHERE id = ?', [id]);
   if (!kit) throw new AppError(404, 'Kit was not found.', 'not_found');
   return kit;
 }
 
 export function createKit(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   input: { partId: string; humanLabel: string; location: string; notes: string },
 ) {
@@ -211,18 +213,18 @@ export function createKit(
   const createdAt = nowIso();
   try {
     withTransaction(db, () => {
-      db.prepare(
+      db.run(
         `INSERT INTO kits (
           id, human_label, part_id, status, location, notes, opened_at, opened_by_user_id,
           consumed_at, consumed_by_transaction_id, created_at, updated_at
         ) VALUES (?, ?, ?, 'sealed', ?, ?, NULL, NULL, NULL, NULL, ?, ?)`,
-      ).run(kitId, input.humanLabel, part.id, input.location, input.notes, createdAt, createdAt);
-      db.prepare(
+      [kitId, input.humanLabel, part.id, input.location, input.notes, createdAt, createdAt]);
+      db.run(
         `INSERT INTO stock_movements (
           id, part_id, kit_id, movement_type, quantity_delta, authorized_negative_exception, exception_reason,
           maintenance_transaction_id, notes, actor_user_id, created_at
         ) VALUES (?, ?, ?, 'receive', 1, 0, NULL, NULL, ?, ?, ?)`,
-      ).run(movementId, part.id, kitId, 'Received sealed set', actor.id, createdAt);
+      [movementId, part.id, kitId, 'Received sealed set', actor.id, createdAt]);
       audit(db, {
         actorUserId: actor.id,
         action: 'kit_received',
@@ -237,7 +239,32 @@ export function createKit(
   return mapKit(db, getKit(db, kitId));
 }
 
-export function openKit(db: DatabaseSync, actor: User, kitId: string) {
+export function setPartCatalogNumber(db: Store, actor: User, id: string, catalogNumber: string) {
+  assertAdmin(actor, 'Only an administrator can edit a part number.');
+  const trimmed = catalogNumber.trim();
+  if (!trimmed) throw new AppError(400, 'catalogNumber cannot be empty.', 'validation');
+  const before = getPart(db, id);
+  const updatedAt = nowIso();
+  try {
+    withTransaction(db, () => {
+      const result = db.run('UPDATE parts SET catalog_number = ?, updated_at = ? WHERE id = ?', [trimmed, updatedAt, id]);
+      if (Number(result.changes) !== 1) throw new AppError(404, 'Part was not found.', 'not_found');
+      audit(db, {
+        actorUserId: actor.id,
+        action: 'part_updated',
+        entityType: 'part',
+        entityId: id,
+        before: { catalogNumber: before.catalog_number },
+        after: { catalogNumber: trimmed },
+      });
+    });
+  } catch (error) {
+    rethrowSqlite(error);
+  }
+  return mapPart(db, getPart(db, id));
+}
+
+export function openKit(db: Store, actor: User, kitId: string) {
   const kit = getKit(db, kitId);
   const part = getPart(db, kit.part_id);
   if (kit.status !== 'sealed') throw new AppError(409, 'Only a sealed set can be opened.', 'conflict');
@@ -249,20 +276,20 @@ export function openKit(db: DatabaseSync, actor: User, kitId: string) {
       for (let index = 1; index <= 5; index += 1) {
         const componentId = newId();
         componentIds.push(componentId);
-        db.prepare(
+        db.run(
           `INSERT INTO components (id, part_id, kit_id, status, physical_mark, notes, created_at, updated_at)
            VALUES (?, ?, ?, 'in_stock', '', ?, ?, ?)`,
-        ).run(componentId, part.id, kit.id, `Stud ${index} of sealed set ${kit.human_label}`, openedAt, openedAt);
+        [componentId, part.id, kit.id, `Stud ${index} of sealed set ${kit.human_label}`, openedAt, openedAt]);
       }
-      db.prepare(
+      db.run(
         `UPDATE kits SET status = 'opened', opened_at = ?, opened_by_user_id = ?, updated_at = ? WHERE id = ?`,
-      ).run(openedAt, actor.id, openedAt, kit.id);
-      db.prepare(
+      [openedAt, actor.id, openedAt, kit.id]);
+      db.run(
         `INSERT INTO stock_movements (
           id, part_id, kit_id, movement_type, quantity_delta, authorized_negative_exception, exception_reason,
           maintenance_transaction_id, notes, actor_user_id, created_at
         ) VALUES (?, ?, ?, 'open_kit', 0, 0, NULL, NULL, ?, ?, ?)`,
-      ).run(newId(), part.id, kit.id, 'Opened sealed set. Stock quantity is unchanged until a committed transaction consumes it.', actor.id, openedAt);
+      [newId(), part.id, kit.id, 'Opened sealed set. Stock quantity is unchanged until a committed transaction consumes it.', actor.id, openedAt]);
       audit(db, {
         actorUserId: actor.id,
         action: 'kit_opened',
@@ -279,15 +306,13 @@ export function openKit(db: DatabaseSync, actor: User, kitId: string) {
 }
 
 export function recordStockMovement(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   input: {
     partId: string;
     movementType: 'receive' | 'adjust';
     quantityDelta: number;
     notes: string;
-    authorizedNegativeException: boolean;
-    exceptionReason: string;
   },
 ) {
   assertAdmin(actor, 'Only an administrator can adjust stock.');
@@ -301,32 +326,26 @@ export function recordStockMovement(
   if (!Number.isFinite(input.quantityDelta) || input.quantityDelta === 0) {
     throw new AppError(400, 'quantityDelta must be a non-zero number.', 'validation');
   }
-  if (input.authorizedNegativeException && !input.exceptionReason.trim()) {
-    throw new AppError(400, 'An authorized negative exception needs a reason.', 'validation');
-  }
-  if (input.authorizedNegativeException && actor.role !== 'administrator') {
-    throw new AppError(403, 'Only an administrator can authorize negative stock.', 'forbidden');
-  }
   const id = newId();
   const createdAt = nowIso();
   try {
     withTransaction(db, () => {
-      db.prepare(
+      const onHandNow = onHand(db, part.id);
+      if (onHandNow + input.quantityDelta < 0) {
+        throw new AppError(409, 'That movement would make stock negative.', 'negative_stock');
+      }
+      db.run(
         `INSERT INTO stock_movements (
           id, part_id, kit_id, movement_type, quantity_delta, authorized_negative_exception, exception_reason,
           maintenance_transaction_id, notes, actor_user_id, created_at
-        ) VALUES (?, ?, NULL, ?, ?, ?, ?, NULL, ?, ?, ?)`,
-      ).run(
-        id,
+        ) VALUES (?, ?, NULL, ?, ?, 0, NULL, NULL, ?, ?, ?)`,
+      [id,
         part.id,
         input.movementType,
         input.quantityDelta,
-        input.authorizedNegativeException ? 1 : 0,
-        input.authorizedNegativeException ? input.exceptionReason.trim() : null,
         input.notes,
         actor.id,
-        createdAt,
-      );
+        createdAt,]);
       audit(db, {
         actorUserId: actor.id,
         action: 'stock_movement',
@@ -341,10 +360,10 @@ export function recordStockMovement(
   return one(db, 'SELECT * FROM stock_movements WHERE id = ?', [id]);
 }
 
-export function listStockMovements(db: DatabaseSync) {
+export function listStockMovements(db: Store) {
   return many(db, 'SELECT * FROM stock_movements ORDER BY created_at, id');
 }
 
-export function listComponents(db: DatabaseSync) {
+export function listComponents(db: Store) {
   return many(db, 'SELECT * FROM components ORDER BY created_at, id');
 }

@@ -1,6 +1,5 @@
-import type { DatabaseSync } from 'node:sqlite';
 import { assessVehicle } from './assessment.ts';
-import { many } from './db.ts';
+import { many, type Store } from './db.ts';
 import { worstStatus, type OverallStatus } from './status.ts';
 
 const CORNERS = ['LF', 'RF', 'LR', 'RR'] as const;
@@ -70,7 +69,7 @@ export type ComponentStatusEntry = {
   latestResult: ComponentStatusResult | null;
 };
 
-export function componentStatus(db: DatabaseSync, vehicleId: string) {
+export function componentStatus(db: Store, vehicleId: string) {
   const assessment = assessVehicle(db, vehicleId);
   const installed = many<InstallRow>(
     db,

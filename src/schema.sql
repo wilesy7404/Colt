@@ -74,7 +74,7 @@ CREATE TABLE component_categories (
 -- Catalog identity. A part number is not a physical component and not a kit.
 CREATE TABLE parts (
   id TEXT PRIMARY KEY,
-  catalog_number TEXT NOT NULL UNIQUE,
+  catalog_number TEXT UNIQUE,
   description TEXT NOT NULL,
   unit_of_measure TEXT NOT NULL,
   category TEXT NOT NULL DEFAULT '',
@@ -91,6 +91,10 @@ CREATE TABLE parts (
   ),
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
+  CHECK (
+    kit_kind = 'sealed_stud_set'
+    OR (catalog_number IS NOT NULL AND length(trim(catalog_number)) > 0)
+  ),
   CHECK (
     (kit_kind = 'none' AND sealed_set_size IS NULL)
     OR (kit_kind = 'sealed_stud_set' AND sealed_set_size = 5)
@@ -131,6 +135,19 @@ CREATE TABLE maintenance_rules (
   required_signoffs_json TEXT NOT NULL DEFAULT '[]',
   procedure_source TEXT NOT NULL CHECK (length(trim(procedure_source)) > 0),
   procedure_revision TEXT NOT NULL CHECK (length(trim(procedure_revision)) > 0),
+  source_type TEXT NOT NULL CHECK (source_type IN (
+    'team policy',
+    'team policy (community research)',
+    'community research',
+    'owner manual',
+    'sanctioning body rule',
+    'failure investigation',
+    'Colton decision 2026-10-25 (relayed by Sarg)',
+    'unspecified'
+  )),
+  policy_text TEXT NOT NULL DEFAULT '',
+  life_requirement TEXT NOT NULL DEFAULT 'not stated' CHECK (life_requirement IN ('not stated', 'none required')),
+  rule_kind TEXT NOT NULL DEFAULT 'vehicle' CHECK (rule_kind IN ('vehicle', 'sealed_stud_set')),
   safety_critical INTEGER NOT NULL DEFAULT 0 CHECK (safety_critical IN (0, 1)),
   rule_status TEXT NOT NULL DEFAULT 'draft' CHECK (rule_status IN ('draft', 'proposed', 'active', 'retired')),
   illustrative_draft INTEGER NOT NULL DEFAULT 0 CHECK (illustrative_draft IN (0, 1)),
@@ -289,6 +306,15 @@ CREATE TABLE inspections (
   created_at TEXT NOT NULL
 );
 
+-- An administrator resolution of a car-level failure. The failure row stays.
+CREATE TABLE inspection_resolutions (
+  id TEXT PRIMARY KEY,
+  inspection_id TEXT NOT NULL UNIQUE REFERENCES inspections(id),
+  evidence_json TEXT NOT NULL,
+  resolved_by_user_id TEXT NOT NULL REFERENCES users(id),
+  resolved_at TEXT NOT NULL
+);
+
 -- A baseline may exist only when established_by_transaction_id is already committed.
 CREATE TABLE service_baselines (
   id TEXT PRIMARY KEY,
@@ -314,7 +340,35 @@ CREATE TABLE defects (
   reported_by_user_id TEXT NOT NULL REFERENCES users(id),
   reported_at TEXT NOT NULL,
   resolved_at TEXT,
-  resolution_notes TEXT NOT NULL DEFAULT ''
+  resolution_notes TEXT NOT NULL DEFAULT '',
+  checklist_run_id TEXT,
+  checklist_run_item_id TEXT,
+  idempotency_key TEXT
+);
+
+-- One revision per row. Editing a value inserts a new revision; old rows stay.
+CREATE TABLE spec_values (
+  id TEXT PRIMARY KEY,
+  value_key TEXT NOT NULL,
+  revision TEXT NOT NULL,
+  value_text TEXT NOT NULL,
+  unit TEXT NOT NULL,
+  source_type TEXT NOT NULL CHECK (source_type IN (
+    'team policy',
+    'team policy (community research)',
+    'community research',
+    'owner manual',
+    'sanctioning body rule',
+    'failure investigation'
+  )),
+  source TEXT NOT NULL CHECK (length(trim(source)) > 0),
+  approved_by TEXT NOT NULL CHECK (length(trim(approved_by)) > 0),
+  approved_on TEXT NOT NULL CHECK (length(trim(approved_on)) > 0),
+  decision_label TEXT NOT NULL DEFAULT '',
+  supersedes_id TEXT REFERENCES spec_values(id),
+  created_by_user_id TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  UNIQUE (value_key, revision)
 );
 
 CREATE TABLE audit_records (
@@ -325,22 +379,6 @@ CREATE TABLE audit_records (
   entity_id TEXT NOT NULL,
   before_json TEXT,
   after_json TEXT,
-  created_at TEXT NOT NULL
-);
-
--- A fluid top-up is not an installation and does not establish a service baseline.
--- The row is written only inside the committed maintenance transaction that consumes the volume.
-CREATE TABLE top_ups (
-  id TEXT PRIMARY KEY,
-  maintenance_transaction_id TEXT NOT NULL UNIQUE REFERENCES maintenance_transactions(id),
-  part_id TEXT NOT NULL REFERENCES parts(id),
-  vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
-  position TEXT NOT NULL,
-  quantity REAL NOT NULL CHECK (quantity > 0),
-  unit TEXT NOT NULL CHECK (length(trim(unit)) > 0),
-  notes TEXT NOT NULL DEFAULT '',
-  recorded_by_user_id TEXT NOT NULL REFERENCES users(id),
-  performed_at TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
 
@@ -382,7 +420,6 @@ CREATE TABLE checklist_runs (
   close_idempotency_key TEXT
 );
 
--- One active run per checklist template and car. Completed and abandoned runs stay as history.
 CREATE UNIQUE INDEX idx_checklist_one_active_per_template_vehicle
 ON checklist_runs(template_id, vehicle_id)
 WHERE status = 'in_progress';
@@ -391,7 +428,6 @@ CREATE UNIQUE INDEX idx_checklist_close_idempotency
 ON checklist_runs(close_idempotency_key)
 WHERE close_idempotency_key IS NOT NULL;
 
--- Append-only lifecycle history. Rows are not updated or deleted.
 CREATE TABLE checklist_run_events (
   id TEXT PRIMARY KEY,
   run_id TEXT NOT NULL REFERENCES checklist_runs(id),
@@ -413,6 +449,20 @@ CREATE TABLE checklist_run_items (
   UNIQUE (run_id, template_item_id)
 );
 
+CREATE TABLE top_ups (
+  id TEXT PRIMARY KEY,
+  maintenance_transaction_id TEXT NOT NULL UNIQUE REFERENCES maintenance_transactions(id),
+  part_id TEXT NOT NULL REFERENCES parts(id),
+  vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
+  position TEXT NOT NULL,
+  quantity REAL NOT NULL CHECK (quantity > 0),
+  unit TEXT NOT NULL CHECK (length(trim(unit)) > 0),
+  notes TEXT NOT NULL DEFAULT '',
+  recorded_by_user_id TEXT NOT NULL REFERENCES users(id),
+  performed_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
 CREATE INDEX idx_components_kit ON components(kit_id);
 CREATE INDEX idx_stock_part ON stock_movements(part_id);
 CREATE INDEX idx_installations_component ON installations(component_id);
@@ -421,14 +471,6 @@ CREATE INDEX idx_audit_entity ON audit_records(entity_type, entity_id);
 CREATE INDEX idx_inspections_rule ON inspections(rule_id, vehicle_id);
 CREATE INDEX idx_top_ups_part ON top_ups(part_id);
 CREATE INDEX idx_checklist_run_events_run ON checklist_run_events(run_id);
+CREATE UNIQUE INDEX idx_defects_idempotency_key ON defects(idempotency_key) WHERE idempotency_key IS NOT NULL;
 
--- Links a defect opened from a closed checklist fail back to that run and item.
--- component_id stays null when the checklist item has no component. It is not copied onto every part.
-ALTER TABLE defects ADD COLUMN checklist_run_id TEXT REFERENCES checklist_runs(id);
-ALTER TABLE defects ADD COLUMN checklist_run_item_id TEXT REFERENCES checklist_run_items(id);
-ALTER TABLE defects ADD COLUMN idempotency_key TEXT;
-CREATE UNIQUE INDEX idx_defects_idempotency_key
-ON defects(idempotency_key)
-WHERE idempotency_key IS NOT NULL;
-
-INSERT INTO schema_meta (key, value) VALUES ('schema_version', '4');
+INSERT INTO schema_meta (key, value) VALUES ('schema_version', '7');

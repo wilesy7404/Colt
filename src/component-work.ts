@@ -1,11 +1,14 @@
-import type { DatabaseSync } from 'node:sqlite';
 import { audit } from './audit.ts';
 import type { User } from './auth.ts';
 import { assertAdmin } from './auth.ts';
 import { getCategory } from './categories.ts';
+import type { Store } from './db.ts';
 import { many, newId, nowIso, one, rethrowSqlite, withTransaction } from './db.ts';
 import { AppError } from './errors.ts';
 import { getPart, mapPart, onHand } from './inventory.ts';
+import { ruleUsesSealedStudSet } from './stud-rules.ts';
+
+export { ruleUsesSealedStudSet };
 
 const DISPOSITIONS = new Set(['reused', 'failed', 'scrapped', 'inspected', 'retained_as_evidence', 'unknown']);
 const DISPOSITION_STATUS: Record<string, string> = {
@@ -39,14 +42,8 @@ type RuleLike = {
   procedure_revision: string;
 };
 
-export function ruleUsesSealedStudSet(db: DatabaseSync, rule: { part_id: string | null }): boolean {
-  if (!rule.part_id) return false;
-  const part = one<{ kit_kind: string }>(db, 'SELECT kit_kind FROM parts WHERE id = ?', [rule.part_id]);
-  return part?.kit_kind === 'sealed_stud_set';
-}
-
 export function linkPartCategory(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   partId: string,
   input: { categoryId: string; trackingClass?: string },
@@ -73,29 +70,15 @@ export function linkPartCategory(
       before: { categoryId: part.category_id ?? null, trackingClass: part.tracking_class ?? null },
       after: { categoryId: category.id, trackingClass, refused: true },
     });
-    throw new AppError(
-      409,
-      'Tracking class cannot change once this part has stock or movements.',
-      'tracking_class_locked',
-    );
+    throw new AppError(409, 'Tracking class cannot change once this part has stock or movements.', 'tracking_class_locked');
   }
   const updatedAt = nowIso();
   try {
     withTransaction(db, () => {
-      const fresh = getPart(db, part.id);
-      if ((fresh.tracking_class ?? null) !== trackingClass && partHasStockOrMovements(db, fresh.id)) {
-        throw new AppError(
-          409,
-          'Tracking class cannot change once this part has stock or movements.',
-          'tracking_class_locked',
-        );
-      }
-      db.prepare(`UPDATE parts SET category_id = ?, tracking_class = ?, updated_at = ? WHERE id = ?`).run(
-        category.id,
+      db.run(`UPDATE parts SET category_id = ?, tracking_class = ?, updated_at = ? WHERE id = ?`, [category.id,
         trackingClass,
         updatedAt,
-        part.id,
-      );
+        part.id,]);
       audit(db, {
         actorUserId: actor.id,
         action: 'part_tracking_set',
@@ -111,15 +94,8 @@ export function linkPartCategory(
   return mapPart(db, getPart(db, part.id));
 }
 
-function partHasStockOrMovements(db: DatabaseSync, partId: string): boolean {
-  const movements = one<{ c: number }>(db, 'SELECT COUNT(*) AS c FROM stock_movements WHERE part_id = ?', [partId]);
-  const components = one<{ c: number }>(db, 'SELECT COUNT(*) AS c FROM components WHERE part_id = ?', [partId]);
-  const kits = one<{ c: number }>(db, 'SELECT COUNT(*) AS c FROM kits WHERE part_id = ?', [partId]);
-  return (movements?.c ?? 0) > 0 || (components?.c ?? 0) > 0 || (kits?.c ?? 0) > 0 || onHand(db, partId) !== 0;
-}
-
 export function createLooseComponent(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   input: { partId: string; physicalMark: string; notes: string },
 ) {
@@ -136,10 +112,10 @@ export function createLooseComponent(
   const createdAt = nowIso();
   try {
     withTransaction(db, () => {
-      db.prepare(
+      db.run(
         `INSERT INTO components (id, part_id, kit_id, status, physical_mark, notes, created_at, updated_at)
          VALUES (?, ?, NULL, 'in_stock', ?, ?, ?, ?)`,
-      ).run(id, part.id, input.physicalMark, input.notes, createdAt, createdAt);
+      [id, part.id, input.physicalMark, input.notes, createdAt, createdAt]);
       audit(db, {
         actorUserId: actor.id,
         action: 'component_created',
@@ -155,7 +131,7 @@ export function createLooseComponent(
 }
 
 export function validateGenericPayload(
-  db: DatabaseSync,
+  db: Store,
   kind: string,
   payload: unknown,
   rule: RuleLike,
@@ -218,7 +194,7 @@ export function validateGenericPayload(
 }
 
 export function applyGenericWork(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   transactionId: string,
   kind: string,
@@ -244,13 +220,12 @@ export function applyGenericWork(
       [body.oldComponentId, vehicleId, position],
     );
     if (!installation) throw new AppError(422, 'No active installation was found for the old component.', 'incomplete_transaction');
-    db.prepare(
+    db.run(
       `INSERT INTO removals (
         id, installation_id, component_id, removed_at, removed_by_user_id, lap_reading, engine_hours_reading,
         reason, disposition, failure_evidence_notes, notes, maintenance_transaction_id, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      newId(),
+    [newId(),
       installation.id,
       body.oldComponentId,
       body.performedAt,
@@ -262,23 +237,19 @@ export function applyGenericWork(
       typeof body.failureEvidenceNotes === 'string' ? body.failureEvidenceNotes : '',
       typeof body.notes === 'string' ? body.notes : '',
       transactionId,
+      createdAt,]);
+    db.run(`UPDATE installations SET status = 'superseded' WHERE id = ?`, [installation.id]);
+    db.run(`UPDATE components SET status = ?, updated_at = ? WHERE id = ?`, [DISPOSITION_STATUS[String(body.disposition)] ?? 'removed',
       createdAt,
-    );
-    db.prepare(`UPDATE installations SET status = 'superseded' WHERE id = ?`).run(installation.id);
-    db.prepare(`UPDATE components SET status = ?, updated_at = ? WHERE id = ?`).run(
-      DISPOSITION_STATUS[String(body.disposition)] ?? 'removed',
-      createdAt,
-      body.oldComponentId,
-    );
+      body.oldComponentId,]);
   }
   if (typeof body.componentId === 'string' && body.componentId) {
-    db.prepare(
+    db.run(
       `INSERT INTO installations (
         id, component_id, vehicle_id, position, installed_at, installed_by_user_id, lap_reading, engine_hours_reading,
         measurements_json, procedure_source, procedure_revision, notes, status, maintenance_transaction_id, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
-    ).run(
-      newId(),
+    [newId(),
       body.componentId,
       vehicleId,
       position,
@@ -291,34 +262,30 @@ export function applyGenericWork(
       rule.procedure_revision,
       typeof body.notes === 'string' ? body.notes : '',
       transactionId,
-      createdAt,
-    );
-    db.prepare(`UPDATE components SET status = 'installed', updated_at = ? WHERE id = ?`).run(createdAt, body.componentId);
+      createdAt,]);
+    db.run(`UPDATE components SET status = 'installed', updated_at = ? WHERE id = ?`, [createdAt, body.componentId]);
   }
-  db.prepare(
+  db.run(
     `INSERT INTO stock_movements (
       id, part_id, kit_id, movement_type, quantity_delta, authorized_negative_exception, exception_reason,
       maintenance_transaction_id, notes, catalog_number_snapshot, actor_user_id, created_at
     ) VALUES (?, ?, NULL, 'consume', ?, 0, NULL, ?, ?, ?, ?, ?)`,
-  ).run(
-    newId(),
+  [newId(),
     part.id,
     -quantity,
     transactionId,
     'Consumed on a committed maintenance transaction',
     part.catalog_number,
     actor.id,
-    createdAt,
-  );
+    createdAt,]);
   const hasInterval = rule.lap_interval !== null || rule.engine_hour_interval !== null || rule.calendar_interval_days !== null;
   if (!hasInterval) return;
-  db.prepare(
+  db.run(
     `INSERT INTO service_baselines (
       id, rule_id, vehicle_id, position, baseline_laps, baseline_engine_hours, baseline_date,
       established_by_transaction_id, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    newId(),
+  [newId(),
     rule.id,
     vehicleId,
     position,
@@ -326,111 +293,10 @@ export function applyGenericWork(
     rule.engine_hour_interval === null ? null : readingOrNull(body.engineHoursReading),
     body.performedAt,
     transactionId,
-    createdAt,
-  );
+    createdAt,]);
 }
 
-export function validateTopUpPayload(db: DatabaseSync, payload: unknown, rule: RuleLike): string | null {
-  const body = asRecord(payload);
-  if (!body) return 'Transaction payload must be an object.';
-  if (body.kitId || body.studs || body.wheel) {
-    return 'A top-up is not a sealed stud set. Stud positions and stud sets stay on the existing stud transaction.';
-  }
-  if (body.componentId || body.oldComponentId) {
-    return 'A top-up is not an installation. It does not take a component id.';
-  }
-  if (typeof body.partId !== 'string' || !body.partId) return 'partId is required.';
-  const part = loadBulkPart(db, body.partId);
-  if (!part) return 'Part was not found.';
-  if (part.kit_kind === 'sealed_stud_set') return 'Wheel-stud sets keep the existing sealed-set rules.';
-  if (part.tracking_class !== 'bulk') {
-    return 'A top-up is only for a bulk fluid. Counted and serialized parts stay on installation records.';
-  }
-  if (!part.category_id) return 'The part has no category tracking class.';
-  if (!rule.part_id && !rule.category) return 'The rule is not linked to a part or category, so it cannot record a top-up.';
-  if (rule.part_id && rule.part_id !== part.id) return 'The part does not match the part on the maintenance rule.';
-  if (rule.category && rule.category !== part.category_id) return 'The part category does not match the maintenance rule.';
-  if (typeof body.position !== 'string' || !body.position.trim()) return 'position is required.';
-  if (STUD_SLOT.test(body.position.trim())) {
-    return 'That position is a wheel-stud slot. Use a different position for this fluid.';
-  }
-  if (typeof body.quantity !== 'number' || !Number.isFinite(body.quantity) || body.quantity <= 0) {
-    return 'quantity must be a positive number. A bulk top-up may be a fraction. It is not defaulted.';
-  }
-  if (typeof body.unit !== 'string' || body.unit.trim() !== part.unit_of_measure) {
-    return 'unit must match the part unit of measure. A top-up does not invent a unit.';
-  }
-  if (onHand(db, part.id) < body.quantity) return 'Not enough stock is on hand. Nothing was consumed.';
-  return null;
-}
-
-export function applyTopUp(
-  db: DatabaseSync,
-  actor: User,
-  transactionId: string,
-  payload: unknown,
-  vehicleId: string,
-): void {
-  const body = asRecord(payload);
-  if (!body) throw new AppError(422, 'Transaction payload must be an object.', 'incomplete_transaction');
-  const part = loadBulkPart(db, String(body.partId));
-  if (!part || part.tracking_class !== 'bulk') {
-    throw new AppError(422, 'A top-up is only for a bulk fluid.', 'incomplete_transaction');
-  }
-  const committed = one<{ status: string }>(db, 'SELECT status FROM maintenance_transactions WHERE id = ?', [transactionId]);
-  if (committed?.status !== 'committed') {
-    throw new AppError(422, 'Stock changes only when the maintenance transaction commits.', 'incomplete_transaction');
-  }
-  const createdAt = nowIso();
-  const quantity = Number(body.quantity);
-  db.prepare(
-    `INSERT INTO top_ups (
-      id, maintenance_transaction_id, part_id, vehicle_id, position, quantity, unit, notes,
-      recorded_by_user_id, performed_at, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    newId(),
-    transactionId,
-    part.id,
-    vehicleId,
-    String(body.position).trim(),
-    quantity,
-    part.unit_of_measure,
-    typeof body.notes === 'string' ? body.notes : '',
-    actor.id,
-    body.performedAt,
-    createdAt,
-  );
-  db.prepare(
-    `INSERT INTO stock_movements (
-      id, part_id, kit_id, movement_type, quantity_delta, authorized_negative_exception, exception_reason,
-      maintenance_transaction_id, notes, catalog_number_snapshot, actor_user_id, created_at
-    ) VALUES (?, ?, NULL, 'consume', ?, 0, NULL, ?, ?, ?, ?, ?)`,
-  ).run(
-    newId(),
-    part.id,
-    -quantity,
-    transactionId,
-    'Consumed on a committed fluid top-up',
-    part.catalog_number,
-    actor.id,
-    createdAt,
-  );
-}
-
-export function listTopUps(db: DatabaseSync) {
-  return many(db, 'SELECT * FROM top_ups ORDER BY created_at');
-}
-
-function loadBulkPart(db: DatabaseSync, partId: string) {
-  return one<PartLink & { unit_of_measure: string }>(
-    db,
-    'SELECT id, catalog_number, kit_kind, category_id, tracking_class, unit_of_measure FROM parts WHERE id = ?',
-    [partId],
-  );
-}
-
-function loadLink(db: DatabaseSync, partId: string): PartLink | undefined {
+function loadLink(db: Store, partId: string): PartLink | undefined {
   return one<PartLink>(
     db,
     'SELECT id, catalog_number, kit_kind, category_id, tracking_class FROM parts WHERE id = ?',
@@ -449,7 +315,7 @@ function quantityProblem(tracking: Tracking, quantity: unknown): string | null {
   return null;
 }
 
-function componentProblem(db: DatabaseSync, componentId: string, partId: string): string | null {
+function componentProblem(db: Store, componentId: string, partId: string): string | null {
   const component = one<{ part_id: string; status: string; kit_id: string | null }>(
     db,
     'SELECT part_id, status, kit_id FROM components WHERE id = ?',
@@ -469,4 +335,89 @@ function readingOrNull(value: unknown): number | null {
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   return value as Record<string, unknown>;
+}
+
+function partHasStockOrMovements(db: Store, partId: string): boolean {
+  const movements = one<{ c: number }>(db, 'SELECT COUNT(*) AS c FROM stock_movements WHERE part_id = ?', [partId]);
+  const components = one<{ c: number }>(db, 'SELECT COUNT(*) AS c FROM components WHERE part_id = ?', [partId]);
+  const kits = one<{ c: number }>(db, 'SELECT COUNT(*) AS c FROM kits WHERE part_id = ?', [partId]);
+  return (movements?.c ?? 0) > 0 || (components?.c ?? 0) > 0 || (kits?.c ?? 0) > 0 || onHand(db, partId) !== 0;
+}
+
+export function validateTopUpPayload(db: Store, payload: unknown, rule: RuleLike): string | null {
+  const body = asRecord(payload);
+  if (!body) return 'Transaction payload must be an object.';
+  if (body.kitId || body.studs || body.wheel) {
+    return 'A top-up is not a sealed stud set. Stud positions and stud sets stay on the existing stud transaction.';
+  }
+  if (body.componentId || body.oldComponentId) return 'A top-up is not an installation. It does not take a component id.';
+  if (typeof body.partId !== 'string' || !body.partId) return 'partId is required.';
+  const part = one<PartLink & { unit_of_measure: string }>(
+    db,
+    'SELECT id, catalog_number, kit_kind, category_id, tracking_class, unit_of_measure FROM parts WHERE id = ?',
+    [body.partId],
+  );
+  if (!part) return 'Part was not found.';
+  if (part.kit_kind === 'sealed_stud_set') return 'Wheel-stud sets keep the existing sealed-set rules.';
+  if (part.tracking_class !== 'bulk') return 'A top-up is only for a bulk fluid. Counted and serialized parts stay on installation records.';
+  if (!part.category_id) return 'The part has no category tracking class.';
+  if (!rule.part_id && !rule.category) return 'The rule is not linked to a part or category, so it cannot record a top-up.';
+  if (rule.part_id && rule.part_id !== part.id) return 'The part does not match the part on the maintenance rule.';
+  if (rule.category && rule.category !== part.category_id) return 'The part category does not match the maintenance rule.';
+  if (typeof body.position !== 'string' || !body.position.trim()) return 'position is required.';
+  if (STUD_SLOT.test(body.position.trim())) return 'That position is a wheel-stud slot. Use a different position for this fluid.';
+  if (typeof body.quantity !== 'number' || !Number.isFinite(body.quantity) || body.quantity <= 0) {
+    return 'quantity must be a positive number. A bulk top-up may be a fraction. It is not defaulted.';
+  }
+  if (typeof body.unit !== 'string' || body.unit.trim() !== part.unit_of_measure) {
+    return 'unit must match the part unit of measure. A top-up does not invent a unit.';
+  }
+  if (onHand(db, part.id) < body.quantity) return 'Not enough stock is on hand. Nothing was consumed.';
+  return null;
+}
+
+export function applyTopUp(db: Store, actor: User, transactionId: string, payload: unknown, vehicleId: string): void {
+  const body = asRecord(payload);
+  if (!body) throw new AppError(422, 'Transaction payload must be an object.', 'incomplete_transaction');
+  const part = one<PartLink & { unit_of_measure: string }>(
+    db,
+    'SELECT id, catalog_number, kit_kind, category_id, tracking_class, unit_of_measure FROM parts WHERE id = ?',
+    [String(body.partId)],
+  );
+  if (!part || part.tracking_class !== 'bulk') throw new AppError(422, 'A top-up is only for a bulk fluid.', 'incomplete_transaction');
+  const committed = one<{ status: string }>(db, 'SELECT status FROM maintenance_transactions WHERE id = ?', [transactionId]);
+  if (committed?.status !== 'committed') {
+    throw new AppError(422, 'Stock changes only when the maintenance transaction commits.', 'incomplete_transaction');
+  }
+  const createdAt = nowIso();
+  db.run(
+    `INSERT INTO top_ups (
+      id, maintenance_transaction_id, part_id, vehicle_id, position, quantity, unit, notes,
+      recorded_by_user_id, performed_at, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      newId(),
+      transactionId,
+      part.id,
+      vehicleId,
+      String(body.position).trim(),
+      Number(body.quantity),
+      part.unit_of_measure,
+      typeof body.notes === 'string' ? body.notes : '',
+      actor.id,
+      body.performedAt,
+      createdAt,
+    ],
+  );
+  db.run(
+    `INSERT INTO stock_movements (
+      id, part_id, kit_id, movement_type, quantity_delta, authorized_negative_exception, exception_reason,
+      maintenance_transaction_id, notes, catalog_number_snapshot, actor_user_id, created_at
+    ) VALUES (?, ?, NULL, 'consume', ?, 0, NULL, ?, ?, ?, ?, ?)`,
+    [newId(), part.id, -Number(body.quantity), transactionId, 'Consumed on a committed fluid top-up', part.catalog_number, actor.id, createdAt],
+  );
+}
+
+export function listTopUps(db: Store) {
+  return many(db, 'SELECT * FROM top_ups ORDER BY created_at');
 }

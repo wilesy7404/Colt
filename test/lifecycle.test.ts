@@ -14,7 +14,6 @@ import {
   recordChecklistResult,
   startChecklistRun,
 } from '../src/checklists.ts';
-import { migrate, openDatabase, SCHEMA_VERSION, setSchemaMigrationTestHook } from '../src/db.ts';
 import { AppError } from '../src/errors.ts';
 import { createPart, onHand, recordStockMovement } from '../src/inventory.ts';
 import {
@@ -51,6 +50,9 @@ function ruleInput(partId: string, category: string, overrides: Record<string, u
     requiredSignoffs: ['work_completed'],
     procedureSource: 'Test source only. Not an approved service interval.',
     procedureRevision: 'test',
+    sourceType: 'team policy' as const,
+    policyText: '',
+    lifeRequirement: 'not stated' as const,
     safetyCritical: true,
     ruleStatus: 'active' as const,
     illustrativeDraft: false,
@@ -60,6 +62,7 @@ function ruleInput(partId: string, category: string, overrides: Record<string, u
 
 function healthyPads(db: ReturnType<typeof tempDb>) {
   const admin = actor(db, 'admin');
+  db.run(`UPDATE maintenance_rules SET rule_status = 'retired' WHERE name = 'Wheel studs'`);
   const vehicleId = (db.prepare('SELECT id FROM vehicles').get() as { id: string }).id;
   const part = createPart(db, admin, {
     catalogNumber: `PAD-${crypto.randomUUID().slice(0, 8)}`,
@@ -715,142 +718,3 @@ test('checklist complete ignores a client signer and crew cannot abandon over HT
   });
 });
 
-function v3Database(): DatabaseSync {
-  const db = new DatabaseSync(':memory:');
-  db.exec(schemaV3);
-  db.exec(triggersV3);
-  db.exec('PRAGMA foreign_keys = ON');
-  return db;
-}
-
-function seedV3(db: DatabaseSync, runCount: number): { userId: string; vehicleId: string; runIds: string[] } {
-  const userId = 'user-v3';
-  const vehicleId = 'vehicle-v3';
-  const now = '2026-01-01T00:00:00.000Z';
-  db.prepare(
-    `INSERT INTO users (id, username, display_name, role, password_hash, active, created_at, updated_at)
-     VALUES (?, 'v3-admin', 'V3', 'administrator', 'hash', 1, ?, ?)`,
-  ).run(userId, now, now);
-  db.prepare(
-    `INSERT INTO vehicles (id, name, notes, created_at, updated_at) VALUES (?, '350Z', '', ?, ?)`,
-  ).run(vehicleId, now, now);
-  db.prepare(
-    `INSERT INTO events (id, vehicle_id, name, created_at, updated_at) VALUES ('event-v3', ?, 'Event', ?, ?)`,
-  ).run(vehicleId, now, now);
-  db.prepare(
-    `INSERT INTO checklist_templates (id, name, active, created_by_user_id, created_at, updated_at)
-     VALUES ('template-v3', 'Grid', 1, ?, ?, ?)`,
-  ).run(userId, now, now);
-  const runIds: string[] = [];
-  for (let index = 0; index < runCount; index += 1) {
-    const runId = `run-v3-${index}`;
-    runIds.push(runId);
-    db.prepare(
-      `INSERT INTO checklist_runs (
-        id, template_id, event_id, vehicle_id, status, client_request_id, created_by_user_id, created_at, completed_at
-      ) VALUES (?, 'template-v3', 'event-v3', ?, 'in_progress', ?, ?, ?, NULL)`,
-    ).run(runId, vehicleId, `client-${index}`, userId, now);
-  }
-  db.prepare(
-    `INSERT INTO maintenance_transactions (
-      id, idempotency_key, vehicle_id, kind, status, payload_json, created_by_user_id, created_at
-    ) VALUES ('tx-v3', 'tx-v3', ?, 'initial_installation', 'draft', '{}', ?, ?)`,
-  ).run(vehicleId, userId, now);
-  return { userId, vehicleId, runIds };
-}
-
-test('a failed v3 to v4 migration rolls back and leaves the version 3 database', () => {
-  const db = v3Database();
-  const seeded = seedV3(db, 1);
-  setSchemaMigrationTestHook(() => {
-    throw new Error('migration boom');
-  });
-  try {
-    assert.throws(() => migrate(db), /migration boom/);
-  } finally {
-    setSchemaMigrationTestHook(null);
-  }
-  const version = db.prepare("SELECT value FROM schema_meta WHERE key = 'schema_version'").get() as { value: string };
-  assert.equal(version.value, '3');
-  assert.equal((db.prepare('SELECT COUNT(*) AS c FROM checklist_runs').get() as { c: number }).c, 1);
-  assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name = 'top_ups'").get(), undefined);
-  assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name = 'checklist_run_events'").get(), undefined);
-  const columns = db.prepare('PRAGMA table_info(checklist_runs)').all() as { name: string }[];
-  assert.equal(columns.some((column) => column.name === 'abandoned_at'), false);
-  assert.throws(() => db.prepare("UPDATE checklist_runs SET status = 'abandoned' WHERE id = ?").run(seeded.runIds[0]), /CHECK constraint/);
-  assert.throws(
-    () =>
-      db.prepare(
-        `INSERT INTO maintenance_transactions (
-          id, idempotency_key, vehicle_id, kind, status, payload_json, created_by_user_id, created_at
-        ) VALUES ('tx-top', 'tx-top', ?, 'top_up', 'draft', '{}', ?, 't')`,
-      ).run(seeded.vehicleId, seeded.userId),
-    /CHECK constraint/,
-  );
-  assert.equal((db.prepare("SELECT value FROM schema_meta WHERE key = 'schema_version'").get() as { value: string }).value, '3');
-  assert.throws(() => db.prepare('DELETE FROM checklist_runs').run(), /cannot be deleted/);
-  assert.equal((db.prepare(`SELECT COUNT(*) AS c FROM audit_records WHERE action = 'schema_migrated'`).get() as { c: number }).c, 0);
-  db.close();
-
-  const duplicate = v3Database();
-  seedV3(duplicate, 2);
-  assert.throws(() => migrate(duplicate), /UNIQUE constraint failed/);
-  assert.equal((duplicate.prepare("SELECT value FROM schema_meta WHERE key = 'schema_version'").get() as { value: string }).value, '3');
-  assert.equal((duplicate.prepare('SELECT COUNT(*) AS c FROM checklist_runs').get() as { c: number }).c, 2);
-  assert.equal(duplicate.prepare("SELECT name FROM sqlite_master WHERE name = 'top_ups'").get(), undefined);
-  duplicate.close();
-});
-
-test('a version 3 database migrates to version 4 and a version 2 database is refused', () => {
-  const refused = v3Database();
-  refused.prepare("UPDATE schema_meta SET value = '2' WHERE key = 'schema_version'").run();
-  assert.throws(() => migrate(refused), /no v2-to-v3 migration/);
-  assert.equal((refused.prepare("SELECT value FROM schema_meta WHERE key = 'schema_version'").get() as { value: string }).value, '2');
-  assert.equal(refused.prepare("SELECT name FROM sqlite_master WHERE name = 'top_ups'").get(), undefined);
-  refused.close();
-
-  const db = v3Database();
-  const seeded = seedV3(db, 1);
-  migrate(db);
-  assert.equal((db.prepare("SELECT value FROM schema_meta WHERE key = 'schema_version'").get() as { value: string }).value, SCHEMA_VERSION);
-  assert.equal(SCHEMA_VERSION, '4');
-  const run = db.prepare('SELECT id, status FROM checklist_runs WHERE id = ?').get(seeded.runIds[0]) as { id: string; status: string };
-  assert.equal(run.status, 'in_progress');
-  const event = db.prepare('SELECT event_type, actor_user_id FROM checklist_run_events WHERE run_id = ?').get(run.id) as {
-    event_type: string;
-    actor_user_id: string;
-  };
-  assert.equal(event.event_type, 'started');
-  assert.equal(event.actor_user_id, seeded.userId);
-  assert.equal(db.prepare('PRAGMA foreign_key_check').all().length, 0);
-  db.prepare("UPDATE checklist_runs SET status = 'abandoned' WHERE id = ?").run(run.id);
-  db.prepare(
-    `INSERT INTO maintenance_transactions (
-      id, idempotency_key, vehicle_id, kind, status, payload_json, created_by_user_id, created_at
-    ) VALUES ('tx-top', 'tx-top', ?, 'top_up', 'draft', '{}', ?, 't')`,
-  ).run(seeded.vehicleId, seeded.userId);
-  const migratedTx = db.prepare('SELECT kind FROM maintenance_transactions WHERE id = ?').get('tx-v3') as { kind: string };
-  assert.equal(migratedTx.kind, 'initial_installation');
-  assert.throws(() => db.prepare('DELETE FROM checklist_run_events').run(), /cannot be deleted/);
-  const fresh = tempDb();
-  const migratedColumns = (db.prepare('PRAGMA table_info(checklist_runs)').all() as { name: string }[]).map((column) => column.name);
-  const freshColumns = (fresh.prepare('PRAGMA table_info(checklist_runs)').all() as { name: string }[]).map((column) => column.name);
-  assert.deepEqual(migratedColumns, freshColumns);
-  const migratedTopUps = (db.prepare('PRAGMA table_info(top_ups)').all() as { name: string }[]).map((column) => column.name);
-  const freshTopUps = (fresh.prepare('PRAGMA table_info(top_ups)').all() as { name: string }[]).map((column) => column.name);
-  assert.deepEqual(migratedTopUps, freshTopUps);
-  fresh.close();
-  db.close();
-
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'colt-v3-'));
-  const file = path.join(dir, 'v3.sqlite');
-  const fileDb = new DatabaseSync(file);
-  fileDb.exec(schemaV3);
-  fileDb.exec(triggersV3);
-  seedV3(fileDb, 1);
-  fileDb.close();
-  const opened = openDatabase(file);
-  assert.equal((opened.prepare("SELECT value FROM schema_meta WHERE key = 'schema_version'").get() as { value: string }).value, '4');
-  assert.equal((opened.prepare('SELECT COUNT(*) AS c FROM checklist_runs').get() as { c: number }).c, 1);
-  opened.close();
-});

@@ -81,6 +81,16 @@
       <div class="row">
         <label>Source<input name="procedureSource" required placeholder="Document title"></label>
         <label>Revision<input name="procedureRevision" required placeholder="Revision or date"></label>
+        <label>Source type
+          <select name="sourceType" required>
+            <option value="team policy">team policy</option>
+            <option value="team policy (community research)">team policy (community research)</option>
+            <option value="community research">community research</option>
+            <option value="owner manual">owner manual</option>
+            <option value="sanctioning body rule">sanctioning body rule</option>
+            <option value="failure investigation">failure investigation</option>
+          </select>
+        </label>
       </div>
       <div class="row">
         <label>Lap interval<input name="lapInterval" inputmode="decimal" placeholder="Blank if not set"></label>
@@ -160,7 +170,7 @@ async function refresh() {
       rule.calendarIntervalDays === null ? 'calendar not set' : rule.calendarIntervalDays + ' days'
     ].join(' · ');
     const label = rule.label ? ' — ' + escapeHtml(rule.label) : '';
-    return '<p><strong>' + escapeHtml(rule.name) + '</strong> (' + escapeHtml(rule.ruleStatus) + ')' + label + '<br><span class="muted">' + escapeHtml(intervals) + '. Source: ' + escapeHtml(rule.procedureSource) + ' / ' + escapeHtml(rule.procedureRevision) + '</span></p>';
+    return '<p><strong>' + escapeHtml(rule.name) + '</strong> (' + escapeHtml(rule.ruleStatus) + ')' + label + '<br><span class="muted">' + escapeHtml(intervals) + '. Source: ' + escapeHtml(rule.procedureSource) + ' / ' + escapeHtml(rule.procedureRevision) + ' (' + escapeHtml(rule.sourceType) + ')</span></p>';
   }).join('') : '<p class="muted">No service rules. Nothing is assumed to be healthy.</p>';
   document.getElementById('rules').innerHTML = '<h2>Rules</h2>' + list;
 }
@@ -196,6 +206,7 @@ document.getElementById('ruleForm').addEventListener('submit', async (event) => 
       action: form.get('action'),
       procedureSource: form.get('procedureSource'),
       procedureRevision: form.get('procedureRevision'),
+      sourceType: form.get('sourceType'),
       ruleStatus: 'draft',
       lapInterval: lap,
       engineHourInterval: hours,

@@ -1,17 +1,26 @@
+import type { Store } from '../src/db.ts';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
-import type { DatabaseSync } from 'node:sqlite';
 import { createApp } from '../src/app.ts';
 import { findUserByUsername, LOCAL_DEV_ADMIN_PASSWORD, LOCAL_DEV_CREW_PASSWORD, type User } from '../src/auth.ts';
 import { prepareDatabase } from '../src/bootstrap.ts';
 import { createKit, createPart, openKit } from '../src/inventory.ts';
 import { createRule, listVehicles, type StudWorkPayload } from '../src/maintenance.ts';
 
-export function tempDb(): DatabaseSync {
-  return prepareDatabase(':memory:').db;
+export function tempDb(): Store {
+  const db = prepareDatabase(':memory:').db;
+  return Object.assign(db, {
+    prepare(sql: string) {
+      return {
+        get: (...params: unknown[]) => db.one(sql, params),
+        all: (...params: unknown[]) => db.many(sql, params),
+        run: (...params: unknown[]) => db.run(sql, params),
+      };
+    },
+  });
 }
 
-export function actor(db: DatabaseSync, username: 'admin' | 'crew'): User {
+export function actor(db: Store, username: 'admin' | 'crew'): User {
   const found = findUserByUsername(db, username);
   if (!found) throw new Error(`Missing seeded user ${username}`);
   return {
@@ -23,7 +32,7 @@ export function actor(db: DatabaseSync, username: 'admin' | 'crew'): User {
   };
 }
 
-export async function withServer(fn: (ctx: { db: DatabaseSync; base: string }) => Promise<void>): Promise<void> {
+export async function withServer(fn: (ctx: { db: Store; base: string }) => Promise<void>): Promise<void> {
   const db = tempDb();
   const server: Server = createApp(db);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
@@ -62,7 +71,7 @@ export async function login(base: string, username: 'admin' | 'crew'): Promise<s
   return body.token as string;
 }
 
-export function studFixture(db: DatabaseSync, label: string) {
+export function studFixture(db: Store, label: string) {
   const admin = actor(db, 'admin');
   const vehicle = listVehicles(db)[0];
   const part = createPart(db, admin, {
@@ -95,6 +104,9 @@ export function studFixture(db: DatabaseSync, label: string) {
     requiredSignoffs: ['work_completed'],
     procedureSource: 'Test fixture only. Not an approved service interval.',
     procedureRevision: 'test',
+    sourceType: 'team policy',
+    policyText: '',
+    lifeRequirement: 'not stated' as const,
     safetyCritical: true,
     ruleStatus: 'active',
     illustrativeDraft: false,

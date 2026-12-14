@@ -21,6 +21,12 @@ import { actor, api, login, studFixture, tempDb, withServer } from './helpers.ts
 import { createPart } from '../src/inventory.ts';
 import { createLooseComponent, linkPartCategory } from '../src/component-work.ts';
 
+function retireSeededStudRule(db: ReturnType<typeof tempDb>): void {
+  db.run(
+    `UPDATE maintenance_rules SET rule_status = 'retired' WHERE name = 'Wheel studs' AND rule_kind = 'sealed_stud_set' AND part_id IS NULL`,
+  );
+}
+
 function ruleInput(partId: string, category: string, overrides: Record<string, unknown> = {}) {
   return {
     name: 'Test rule',
@@ -40,6 +46,8 @@ function ruleInput(partId: string, category: string, overrides: Record<string, u
     requiredSignoffs: ['work_completed'],
     procedureSource: 'Test source only. Not an approved service interval.',
     procedureRevision: 'test',
+    sourceType: 'team policy',
+    policyText: '',
     safetyCritical: true,
     ruleStatus: 'active' as const,
     illustrativeDraft: false,
@@ -69,7 +77,7 @@ test('the category catalog is seeded with tracking classes and no intervals', ()
 test('proposed and empty rules stay unknown and a proposed rule cannot consume stock', () => {
   const db = tempDb();
   const admin = actor(db, 'admin');
-  const vehicleId = (db.prepare('SELECT id FROM vehicles').get() as { id: string }).id;
+  const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
   const part = createPart(db, admin, {
     catalogNumber: 'PAD-1',
     description: 'Brake pad',
@@ -142,7 +150,7 @@ test('proposed and empty rules stay unknown and a proposed rule cannot consume s
 test('a non-stud replacement is atomic and bulk volume can be partial', () => {
   const db = tempDb();
   const admin = actor(db, 'admin');
-  const vehicleId = (db.prepare('SELECT id FROM vehicles').get() as { id: string }).id;
+  const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
   const pads = createPart(db, admin, {
     catalogNumber: 'PAD-ATOMIC',
     description: 'Brake pad',
@@ -189,7 +197,7 @@ test('a non-stud replacement is atomic and bulk volume can be partial', () => {
   assert.throws(() => commitTransaction(db, admin, missing.id), /sign-off/);
   assert.equal(onHand(db, pads.id), 2);
   assert.equal(listBaselines(db).length, 0);
-  assert.equal((db.prepare('SELECT status FROM components WHERE id = ?').get(first.id) as { status: string }).status, 'in_stock');
+  assert.equal((db.one('SELECT status FROM components WHERE id = ?', [first.id]) as { status: string }).status, 'in_stock');
 
   const aborted = createDraftTransaction(db, admin, {
     idempotencyKey: 'pads-abort',
@@ -238,7 +246,7 @@ test('a non-stud replacement is atomic and bulk volume can be partial', () => {
   commitTransaction(db, admin, installed.id);
   assert.equal(onHand(db, pads.id), 1);
   assert.equal(listBaselines(db).length, 1);
-  assert.equal((db.prepare(`SELECT status FROM installations WHERE component_id = ?`).get(first.id) as { status: string }).status, 'active');
+  assert.equal((db.one(`SELECT status FROM installations WHERE component_id = ?`, [first.id]) as { status: string }).status, 'active');
 
   const half = createDraftTransaction(db, admin, {
     idempotencyKey: 'pads-half',
@@ -289,10 +297,10 @@ test('a non-stud replacement is atomic and bulk volume can be partial', () => {
   commitTransaction(db, admin, replaced.id);
   assert.equal(onHand(db, pads.id), 0);
   assert.equal(listBaselines(db).length, 2);
-  assert.equal((db.prepare('SELECT COUNT(*) AS c FROM removals').get() as { c: number }).c, 1);
-  assert.equal((db.prepare(`SELECT status FROM installations WHERE component_id = ?`).get(first.id) as { status: string }).status, 'superseded');
-  assert.throws(() => db.prepare('DELETE FROM installations WHERE component_id = ?').run(first.id), /cannot be deleted/);
-  assert.throws(() => db.prepare('DELETE FROM removals').run(), /cannot be deleted/);
+  assert.equal((db.one('SELECT COUNT(*) AS c FROM removals') as { c: number }).c, 1);
+  assert.equal((db.one(`SELECT status FROM installations WHERE component_id = ?`, [first.id]) as { status: string }).status, 'superseded');
+  assert.throws(() => db.run('DELETE FROM installations WHERE component_id = ?', [first.id]), /cannot be deleted/);
+  assert.throws(() => db.run('DELETE FROM removals'), /cannot be deleted/);
 
   const oil = createPart(db, admin, {
     catalogNumber: 'OIL-1',
@@ -379,9 +387,9 @@ test('a non-stud replacement is atomic and bulk volume can be partial', () => {
   commitTransaction(db, admin, oilDone.id);
   assert.equal(onHand(db, oil.id), 2.5);
   assert.equal(listBaselines(db).length, baselinesBeforeOil);
-  const snapshot = db.prepare(
+  const snapshot = db.one(
     `SELECT catalog_number_snapshot FROM stock_movements WHERE part_id = ? AND movement_type = 'consume'`,
-  ).get(oil.id) as { catalog_number_snapshot: string };
+  [oil.id]) as { catalog_number_snapshot: string };
   assert.equal(snapshot.catalog_number_snapshot, 'OIL-1');
   db.close();
 });
@@ -390,7 +398,7 @@ test('an empty-interval service is kept and a later interval uses that service',
   const db = tempDb();
   const admin = actor(db, 'admin');
   const crew = actor(db, 'crew');
-  const vehicleId = (db.prepare('SELECT id FROM vehicles').get() as { id: string }).id;
+  const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
   const part = createPart(db, admin, {
     catalogNumber: 'PAD-LATER',
     description: 'Brake pad',
@@ -475,9 +483,9 @@ test('an empty-interval service is kept and a later interval uses that service',
   assert.equal(saved.recordedSignoffs[0].userId, admin.id);
   assert.equal(onHand(db, part.id), 0);
   assert.equal(listBaselines(db).length, 0);
-  const audit = db.prepare(
+  const audit = db.one(
     `SELECT after_json FROM audit_records WHERE action = 'transaction_committed' AND entity_id = ?`,
-  ).get(draft.id) as { after_json: string };
+  [draft.id]) as { after_json: string };
   const service = JSON.parse(audit.after_json).service as { technicianUserId: string; quantity: number; partId: string };
   assert.equal(service.technicianUserId, admin.id);
   assert.equal(service.partId, part.id);
@@ -507,8 +515,9 @@ test('an empty-interval service is kept and a later interval uses that service',
 
 test('a pending safety-critical checklist item blocks readiness and a pending other item warns', () => {
   const db = tempDb();
+  retireSeededStudRule(db);
   const admin = actor(db, 'admin');
-  const vehicleId = (db.prepare('SELECT id FROM vehicles').get() as { id: string }).id;
+  const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
   const part = createPart(db, admin, {
     catalogNumber: 'PAD-READY',
     description: 'Brake pad',
@@ -603,8 +612,9 @@ test('a pending safety-critical checklist item blocks readiness and a pending ot
 
 test('a not-checked safety item blocks readiness and a not-checked other item warns', () => {
   const db = tempDb();
+  retireSeededStudRule(db);
   const admin = actor(db, 'admin');
-  const vehicleId = (db.prepare('SELECT id FROM vehicles').get() as { id: string }).id;
+  const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
   const part = createPart(db, admin, {
     catalogNumber: 'PAD-UNCHECKED',
     description: 'Brake pad',
@@ -711,7 +721,7 @@ test('only an administrator can clear a safety-critical checklist failure', () =
   const db = tempDb();
   const admin = actor(db, 'admin');
   const crew = actor(db, 'crew');
-  const vehicleId = (db.prepare('SELECT id FROM vehicles').get() as { id: string }).id;
+  const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
   const event = createEvent(db, admin, {
     vehicleId,
     name: 'Fail weekend',
@@ -745,11 +755,11 @@ test('only an administrator can clear a safety-critical checklist failure', () =
       return true;
     },
   );
-  const stillFailed = db.prepare('SELECT result FROM checklist_run_items WHERE id = ?').get(safetyRunItem.id) as { result: string };
+  const stillFailed = db.one('SELECT result FROM checklist_run_items WHERE id = ?', [safetyRunItem.id]) as { result: string };
   assert.equal(stillFailed.result, 'fail');
-  const rejected = db.prepare(
+  const rejected = db.one(
     `SELECT actor_user_id, action, after_json FROM audit_records WHERE entity_id = ? AND action = 'checklist_fail_clear_rejected'`,
-  ).get(safetyRunItem.id) as { actor_user_id: string; action: string; after_json: string };
+  [safetyRunItem.id]) as { actor_user_id: string; action: string; after_json: string };
   assert.equal(rejected.actor_user_id, crew.id);
   assert.equal(JSON.parse(rejected.after_json).attemptedResult, 'pass');
   const cleared = recordChecklistResult(db, admin, run.id, safetyRunItem.id, { result: 'pass', notes: 'Admin replaced the pad' });
@@ -760,26 +770,27 @@ test('only an administrator can clear a safety-critical checklist failure', () =
 test('usage, defects, and checklist results are not deletable', () => {
   const db = tempDb();
   const admin = actor(db, 'admin');
-  const vehicleId = (db.prepare('SELECT id FROM vehicles').get() as { id: string }).id;
-  db.prepare(
+  const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
+  db.run(
     `INSERT INTO sessions (
       id, vehicle_id, name, laps_completed, engine_hours_added, totals_before_were_unknown,
       client_request_id, recorded_by_user_id, recorded_at
     ) VALUES ('s1', ?, 'Practice', 1, 0, 1, 'c1', ?, 't')`,
-  ).run(vehicleId, admin.id);
-  db.prepare(
+  [vehicleId, admin.id]);
+  db.run(
     `INSERT INTO defects (
       id, vehicle_id, location_note, severity, notes, status, reported_by_user_id, reported_at
     ) VALUES ('d1', ?, 'LF', 'critical', 'play', 'open', ?, 't')`,
-  ).run(vehicleId, admin.id);
-  assert.throws(() => db.prepare(`DELETE FROM sessions WHERE id = 's1'`).run(), /cannot be deleted/);
-  assert.throws(() => db.prepare(`UPDATE sessions SET laps_completed = 9 WHERE id = 's1'`).run(), /cannot be changed/);
-  assert.throws(() => db.prepare(`DELETE FROM defects WHERE id = 'd1'`).run(), /cannot be deleted/);
+  [vehicleId, admin.id]);
+  assert.throws(() => db.run(`DELETE FROM sessions WHERE id = 's1'`), /cannot be deleted/);
+  assert.throws(() => db.run(`UPDATE sessions SET laps_completed = 9 WHERE id = 's1'`), /cannot be changed/);
+  assert.throws(() => db.run(`DELETE FROM defects WHERE id = 'd1'`), /cannot be deleted/);
   db.close();
 });
 
 test('race-day routes: usage is idempotent, defects and checklists block readiness, signers are the server user', async () => {
   await withServer(async ({ db, base }) => {
+    retireSeededStudRule(db);
     const adminToken = await login(base, 'admin');
     const crewToken = await login(base, 'crew');
     const admin = actor(db, 'admin');
@@ -894,7 +905,7 @@ test('race-day routes: usage is idempotent, defects and checklists block readine
     const afterCorrection = (await api(base, adminToken, 'GET', '/api/vehicles')).body.vehicles[0];
     assert.equal(afterCorrection.lapsTotal, 7);
     assert.equal(afterCorrection.engineHoursTotal, 2);
-    assert.throws(() => db.prepare('DELETE FROM sessions WHERE id = ?').run(first.body.session.id), /cannot be deleted/);
+    assert.throws(() => db.run('DELETE FROM sessions WHERE id = ?', [first.body.session.id]), /cannot be deleted/);
 
     const readyBefore = await api(base, crewToken, 'GET', `/api/vehicles/${vehicleId}/assessment`);
     const padItem = readyBefore.body.items.find((item: { ruleId: string }) => item.ruleId === rule.id);
@@ -934,7 +945,7 @@ test('race-day routes: usage is idempotent, defects and checklists block readine
     assert.equal((await api(base, adminToken, 'POST', `/api/defects/${defect.body.defect.id}/resolve`, { resolutionNotes: 'Admin replaced the pad' })).status, 200);
     const afterClose = await api(base, crewToken, 'GET', `/api/vehicles/${vehicleId}/assessment`);
     assert.equal(afterClose.body.readiness.blocksReady, false);
-    assert.throws(() => db.prepare('DELETE FROM defects WHERE id = ?').run(defect.body.defect.id), /cannot be deleted/);
+    assert.throws(() => db.run('DELETE FROM defects WHERE id = ?', [defect.body.defect.id]), /cannot be deleted/);
 
     assert.equal((await api(base, crewToken, 'POST', '/api/checklist-templates', { name: 'Pre-grid' })).status, 403);
     const template = await api(base, adminToken, 'POST', '/api/checklist-templates', { name: 'Pre-grid' });
@@ -986,7 +997,7 @@ test('race-day routes: usage is idempotent, defects and checklists block readine
     assert.equal(afterFail.body.readiness.blocksReady, true);
     assert.equal(afterFail.body.readiness.reasons.some((reason: string) => /checklist/i.test(reason)), true);
     assert.match(afterFail.body.readiness.disclaimer, /not a certification/i);
-    assert.throws(() => db.prepare('DELETE FROM checklist_runs WHERE id = ?').run(run.body.run.id), /cannot be deleted/);
+    assert.throws(() => db.run('DELETE FROM checklist_runs WHERE id = ?', [run.body.run.id]), /cannot be deleted/);
 
     const { part: studPart } = studFixture(db, 'untouched');
     assert.equal((await api(base, adminToken, 'POST', `/api/parts/${studPart.id}/tracking`, { categoryId: 'brake-pads' })).status, 409);

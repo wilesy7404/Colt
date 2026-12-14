@@ -1,11 +1,13 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { Store } from './db.ts';
 import { audit } from './audit.ts';
 import type { User } from './auth.ts';
 import { assertAdmin, findUserById } from './auth.ts';
 import { many, newId, nowIso, one, rethrowSqlite, withTransaction } from './db.ts';
 import { AppError } from './errors.ts';
-import { applyGenericWork, applyTopUp, ruleUsesSealedStudSet, validateGenericPayload, validateTopUpPayload } from './component-work.ts';
+import { applyGenericWork, applyTopUp, validateGenericPayload, validateTopUpPayload } from './component-work.ts';
+import { ruleUsesSealedStudSet } from './stud-rules.ts';
 import { getKit, getPart } from './inventory.ts';
+import { assertWritableSourceType } from './provenance.ts';
 import type { RuleAction } from './status.ts';
 import { findUsageByClientRequestId, usageMatches } from './usage.ts';
 
@@ -39,6 +41,10 @@ export type RuleRow = {
   required_signoffs_json: string;
   procedure_source: string;
   procedure_revision: string;
+  source_type: string;
+  policy_text: string;
+  life_requirement: 'not stated' | 'none required';
+  rule_kind: 'vehicle' | 'sealed_stud_set';
   safety_critical: number;
   rule_status: 'draft' | 'proposed' | 'active' | 'retired';
   illustrative_draft: number;
@@ -79,12 +85,10 @@ export type StudWorkPayload = {
   failureEvidenceNotes?: string;
 };
 
-const commitTestHooks = new Map<string, (db: DatabaseSync) => void>();
-
-export function setCommitTestHook(transactionId: string, hook: ((db: DatabaseSync) => void) | null): void {
-  if (hook) commitTestHooks.set(transactionId, hook);
-  else commitTestHooks.delete(transactionId);
-}
+export type CommitOptions = {
+  /** Test-only seam. Production routes do not pass this. */
+  beforeEffects?: (db: Store) => void;
+};
 
 type RuleWrite = {
   name: string;
@@ -104,10 +108,31 @@ type RuleWrite = {
   requiredSignoffs: string[];
   procedureSource: string;
   procedureRevision: string;
+  sourceType: string;
+  policyText: string;
+  lifeRequirement?: 'not stated' | 'none required';
+  ruleKind?: 'vehicle' | 'sealed_stud_set';
   safetyCritical: boolean;
   ruleStatus: 'draft' | 'proposed' | 'active' | 'retired';
   illustrativeDraft: boolean;
 };
+
+export function numericLifeConfigured(
+  rule: Pick<RuleRow, 'lap_interval' | 'engine_hour_interval' | 'calendar_interval_days'>,
+): boolean {
+  return rule.lap_interval !== null || rule.engine_hour_interval !== null || rule.calendar_interval_days !== null;
+}
+
+export function ruleLifeLabel(
+  rule: Pick<RuleRow, 'illustrative_draft' | 'lap_interval' | 'engine_hour_interval' | 'calendar_interval_days' | 'life_requirement'>,
+): string | null {
+  if (rule.illustrative_draft === 1) return 'ILLUSTRATIVE DRAFT — not an approved interval';
+  if (rule.life_requirement === 'none required') {
+    return 'No life interval is required. Status comes from inspections and failures.';
+  }
+  if (!numericLifeConfigured(rule)) return 'No numeric life interval — unknown, not a verified interval';
+  return null;
+}
 
 export function mapRule(rule: RuleRow) {
   return {
@@ -129,48 +154,68 @@ export function mapRule(rule: RuleRow) {
     requiredSignoffs: parseJson<string[]>(rule.required_signoffs_json, []),
     procedureSource: rule.procedure_source,
     procedureRevision: rule.procedure_revision,
+    sourceType: rule.source_type,
+    policyText: rule.policy_text,
+    lifeRequirement: rule.life_requirement,
+    ruleKind: rule.rule_kind,
+    numericLifeConfigured: numericLifeConfigured(rule),
+    verifiedInterval: false,
     safetyCritical: rule.safety_critical === 1,
     ruleStatus: rule.rule_status,
     illustrativeDraft: rule.illustrative_draft === 1,
-    label:
-      rule.illustrative_draft === 1
-        ? 'ILLUSTRATIVE DRAFT — not an approved interval'
-        : rule.rule_status === 'proposed'
-          ? 'PROPOSED — not an approved interval'
-          : null,
+    label: rule.rule_status === 'proposed' ? 'PROPOSED — not an approved interval' : ruleLifeLabel(rule),
     createdByUserId: rule.created_by_user_id,
     createdAt: rule.created_at,
     updatedAt: rule.updated_at,
   };
 }
 
-export function listRules(db: DatabaseSync) {
+export function listRules(db: Store) {
   return many<RuleRow>(db, 'SELECT * FROM maintenance_rules ORDER BY created_at').map(mapRule);
 }
 
-export function getRule(db: DatabaseSync, id: string): RuleRow {
+export function getRule(db: Store, id: string): RuleRow {
   const rule = one<RuleRow>(db, 'SELECT * FROM maintenance_rules WHERE id = ?', [id]);
   if (!rule) throw new AppError(404, 'Maintenance rule was not found.', 'not_found');
   return rule;
 }
 
-export function createRule(db: DatabaseSync, actor: User, input: RuleWrite) {
+export function createRule(db: Store, actor: User, input: RuleWrite) {
+  if (input.lifeRequirement === 'none required' && actor.role !== 'administrator') {
+    audit(db, {
+      actorUserId: actor.id,
+      action: 'rule_life_rejected',
+      entityType: 'maintenance_rule',
+      entityId: 'none',
+      after: { lifeRequirement: 'none required', reason: 'forbidden' },
+    });
+    throw new AppError(403, 'Only an administrator can set life to none required.', 'forbidden');
+  }
+  if (actor.role !== 'administrator') {
+    audit(db, {
+      actorUserId: actor.id,
+      action: 'rule_create_rejected',
+      entityType: 'maintenance_rule',
+      entityId: 'none',
+      after: { status: 403, ruleKind: input.ruleKind ?? 'vehicle' },
+    });
+    throw new AppError(403, 'Race-day users cannot create or change maintenance rules.', 'forbidden');
+  }
   assertAdmin(actor, 'Race-day users cannot create or change maintenance rules.');
   validateRuleWrite(db, input);
   const id = newId();
   const createdAt = nowIso();
   try {
     withTransaction(db, () => {
-      db.prepare(
+      db.run(
         `INSERT INTO maintenance_rules (
           id, name, part_id, category, action, lap_interval, engine_hour_interval, calendar_interval_days,
           warning_threshold_laps, warning_threshold_hours, warning_threshold_days,
           critical_threshold_laps, critical_threshold_hours, critical_threshold_days,
           required_measurements_json, required_signoffs_json, procedure_source, procedure_revision,
-          safety_critical, rule_status, illustrative_draft, created_by_user_id, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        id,
+          source_type, policy_text, life_requirement, rule_kind, safety_critical, rule_status, illustrative_draft, created_by_user_id, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id,
         input.name,
         input.partId,
         input.category,
@@ -188,13 +233,16 @@ export function createRule(db: DatabaseSync, actor: User, input: RuleWrite) {
         JSON.stringify(input.requiredSignoffs),
         input.procedureSource,
         input.procedureRevision,
+        input.sourceType,
+        input.policyText,
+        input.lifeRequirement === 'none required' ? 'none required' : 'not stated',
+        input.ruleKind === 'sealed_stud_set' ? 'sealed_stud_set' : 'vehicle',
         input.safetyCritical ? 1 : 0,
         input.ruleStatus,
         input.illustrativeDraft ? 1 : 0,
         actor.id,
         createdAt,
-        createdAt,
-      );
+        createdAt,]);
       audit(db, {
         actorUserId: actor.id,
         action: 'rule_created',
@@ -209,23 +257,48 @@ export function createRule(db: DatabaseSync, actor: User, input: RuleWrite) {
   return mapRule(getRule(db, id));
 }
 
-export function updateRule(db: DatabaseSync, actor: User, id: string, input: RuleWrite) {
+export function updateRule(db: Store, actor: User, id: string, input: RuleWrite) {
+  if (actor.role !== 'administrator') {
+    audit(db, {
+      actorUserId: actor.id,
+      action: 'rule_update_rejected',
+      entityType: 'maintenance_rule',
+      entityId: id,
+      after: { status: 403 },
+    });
+    throw new AppError(403, 'Race-day users cannot create or change maintenance rules.', 'forbidden');
+  }
   assertAdmin(actor, 'Race-day users cannot create or change maintenance rules.');
   const before = getRule(db, id);
+  if (before.rule_kind === 'sealed_stud_set' && input.ruleKind !== 'sealed_stud_set') {
+    const part = before.part_id
+      ? one<{ kit_kind: string }>(db, 'SELECT kit_kind FROM parts WHERE id = ?', [before.part_id])
+      : undefined;
+    if (before.part_id && (part?.kit_kind === 'sealed_stud_set' || !part)) {
+      audit(db, {
+        actorUserId: actor.id,
+        action: 'rule_kind_change_rejected',
+        entityType: 'maintenance_rule',
+        entityId: id,
+        before: { ruleKind: before.rule_kind, partId: before.part_id },
+        after: { ruleKind: input.ruleKind ?? 'vehicle', refused: true },
+      });
+      throw new AppError(409, 'A sealed stud rule linked to a sealed-stud part cannot change rule kind.', 'stud_rules_unchanged');
+    }
+  }
   validateRuleWrite(db, input);
   const updatedAt = nowIso();
   try {
     withTransaction(db, () => {
-      db.prepare(
+      db.run(
         `UPDATE maintenance_rules SET
           name = ?, part_id = ?, category = ?, action = ?, lap_interval = ?, engine_hour_interval = ?,
           calendar_interval_days = ?, warning_threshold_laps = ?, warning_threshold_hours = ?, warning_threshold_days = ?,
           critical_threshold_laps = ?, critical_threshold_hours = ?, critical_threshold_days = ?,
           required_measurements_json = ?, required_signoffs_json = ?, procedure_source = ?, procedure_revision = ?,
-          safety_critical = ?, rule_status = ?, illustrative_draft = ?, updated_at = ?
+          source_type = ?, policy_text = ?, life_requirement = ?, rule_kind = ?, safety_critical = ?, rule_status = ?, illustrative_draft = ?, updated_at = ?
          WHERE id = ?`,
-      ).run(
-        input.name,
+      [input.name,
         input.partId,
         input.category,
         input.action,
@@ -242,12 +315,15 @@ export function updateRule(db: DatabaseSync, actor: User, id: string, input: Rul
         JSON.stringify(input.requiredSignoffs),
         input.procedureSource,
         input.procedureRevision,
+        input.sourceType,
+        input.policyText,
+        input.lifeRequirement === 'none required' ? 'none required' : 'not stated',
+        input.ruleKind === 'sealed_stud_set' ? 'sealed_stud_set' : 'vehicle',
         input.safetyCritical ? 1 : 0,
         input.ruleStatus,
         input.illustrativeDraft ? 1 : 0,
         updatedAt,
-        id,
-      );
+        id,]);
       audit(db, {
         actorUserId: actor.id,
         action: 'rule_updated',
@@ -263,7 +339,7 @@ export function updateRule(db: DatabaseSync, actor: User, id: string, input: Rul
   return mapRule(getRule(db, id));
 }
 
-function validateRuleWrite(db: DatabaseSync, input: RuleWrite): void {
+function validateRuleWrite(db: Store, input: RuleWrite): void {
   if (!['inspect', 'replace', 'inspect_and_replace'].includes(input.action)) {
     throw new AppError(400, 'action must be inspect, replace, or inspect_and_replace.', 'validation');
   }
@@ -281,6 +357,25 @@ function validateRuleWrite(db: DatabaseSync, input: RuleWrite): void {
         : 'procedureSource and procedureRevision are required. This system does not supply them.',
       'validation',
     );
+  }
+  assertWritableSourceType(input.sourceType);
+  if (typeof input.policyText !== 'string') throw new AppError(400, 'policyText must be a string.', 'validation');
+  const lifeRequirement = input.lifeRequirement === 'none required' ? 'none required' : 'not stated';
+  if (lifeRequirement === 'none required') {
+    const hasInterval = [
+      input.lapInterval,
+      input.engineHourInterval,
+      input.calendarIntervalDays,
+      input.warningThresholdLaps,
+      input.warningThresholdHours,
+      input.warningThresholdDays,
+      input.criticalThresholdLaps,
+      input.criticalThresholdHours,
+      input.criticalThresholdDays,
+    ].some((value) => value !== null);
+    if (hasInterval) {
+      throw new AppError(400, 'none required life cannot be combined with a numeric interval.', 'validation');
+    }
   }
   for (const [key, value] of [
     ['lapInterval', input.lapInterval],
@@ -310,7 +405,7 @@ function validateRuleWrite(db: DatabaseSync, input: RuleWrite): void {
 }
 
 export function createDraftTransaction(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   input: { idempotencyKey: string; vehicleId: string; ruleId: string; kind: string; payload: unknown },
 ) {
@@ -333,12 +428,12 @@ export function createDraftTransaction(
   const id = newId();
   const createdAt = nowIso();
   withTransaction(db, () => {
-    db.prepare(
+    db.run(
       `INSERT INTO maintenance_transactions (
         id, idempotency_key, vehicle_id, rule_id, kind, status, payload_json, validation_error,
         created_by_user_id, created_at, committed_at, committed_by_user_id
       ) VALUES (?, ?, ?, ?, ?, 'draft', ?, NULL, ?, ?, NULL, NULL)`,
-    ).run(id, input.idempotencyKey, input.vehicleId, input.ruleId, input.kind, JSON.stringify(input.payload), actor.id, createdAt);
+    [id, input.idempotencyKey, input.vehicleId, input.ruleId, input.kind, JSON.stringify(input.payload), actor.id, createdAt]);
     audit(db, {
       actorUserId: actor.id,
       action: 'transaction_drafted',
@@ -350,7 +445,7 @@ export function createDraftTransaction(
   return getTransaction(db, id);
 }
 
-export function getTransaction(db: DatabaseSync, id: string) {
+export function getTransaction(db: Store, id: string) {
   const row = one<Record<string, unknown>>(db, 'SELECT * FROM maintenance_transactions WHERE id = ?', [id]);
   if (!row) throw new AppError(404, 'Maintenance transaction was not found.', 'not_found');
   return {
@@ -388,18 +483,18 @@ function mapTopUp(row: Record<string, unknown> | undefined) {
   };
 }
 
-export function abortTransaction(db: DatabaseSync, actor: User, id: string) {
+export function abortTransaction(db: Store, actor: User, id: string) {
   const current = getTransaction(db, id);
   if (current.status === 'aborted') return current;
   if (current.status !== 'draft') throw new AppError(409, 'Only a draft transaction can be aborted.', 'conflict');
   withTransaction(db, () => {
-    db.prepare(`UPDATE maintenance_transactions SET status = 'aborted', validation_error = NULL WHERE id = ?`).run(id);
+    db.run(`UPDATE maintenance_transactions SET status = 'aborted', validation_error = NULL WHERE id = ?`, [id]);
     audit(db, { actorUserId: actor.id, action: 'transaction_aborted', entityType: 'maintenance_transaction', entityId: id });
   });
   return getTransaction(db, id);
 }
 
-export function commitTransaction(db: DatabaseSync, actor: User, id: string) {
+export function commitTransaction(db: Store, actor: User, id: string, options: CommitOptions = {}) {
   const current = getTransaction(db, id);
   if (current.status === 'committed') return { transaction: current, alreadyCommitted: true };
   if (current.status !== 'draft') throw new AppError(409, 'Only a draft transaction can be committed.', 'conflict');
@@ -423,16 +518,16 @@ export function commitTransaction(db: DatabaseSync, actor: User, id: string) {
       };
       const firstError = validateCommit(db, fresh.kind, payload, rule, fresh.vehicle_id, actor);
       if (firstError) reject(firstError);
-      commitTestHooks.get(id)?.(db);
+      options.beforeEffects?.(db);
       const secondError = validateCommit(db, fresh.kind, payload, rule, fresh.vehicle_id, actor);
       if (secondError) reject(secondError);
       const committedAt = nowIso();
       const signoffs = fresh.kind === 'inspection_only' ? [] : recordedSignoffs(db, payload, actor, committedAt);
-      db.prepare(
+      db.run(
         `UPDATE maintenance_transactions
          SET status = 'committed', committed_at = ?, committed_by_user_id = ?, validation_error = NULL, recorded_signoffs_json = ?
          WHERE id = ? AND status = 'draft'`,
-      ).run(committedAt, actor.id, JSON.stringify(signoffs), id);
+      [committedAt, actor.id, JSON.stringify(signoffs), id]);
       if (fresh.kind === 'inspection_only') {
         insertInspection(db, actor, inspectionFromPayload(payload, fresh.vehicle_id, String(fresh.rule_id), id));
       } else if (fresh.kind === 'top_up') {
@@ -451,12 +546,10 @@ export function commitTransaction(db: DatabaseSync, actor: User, id: string) {
               technicianUserId: actor.id,
               partId: typeof body.partId === 'string' ? body.partId : null,
               quantity: typeof body.quantity === 'number' ? body.quantity : null,
-              unit: fresh.kind === 'top_up' && typeof body.unit === 'string' ? body.unit : null,
               position: typeof body.position === 'string' ? body.position : null,
               componentId: typeof body.componentId === 'string' ? body.componentId : null,
               lapReading: typeof body.lapReading === 'number' ? body.lapReading : null,
               engineHoursReading: typeof body.engineHoursReading === 'number' ? body.engineHoursReading : null,
-              ...(fresh.kind === 'top_up' ? { record: 'top_up', resetsInterval: false, installationRecorded: false } : {}),
             }
           : undefined;
       audit(db, {
@@ -486,7 +579,14 @@ export function commitTransaction(db: DatabaseSync, actor: User, id: string) {
     }
     if (error instanceof AppError && error.status === 422) {
       const message = validationMessage ?? error.message;
-      db.prepare('UPDATE maintenance_transactions SET validation_error = ? WHERE id = ? AND status = ?').run(message, id, 'draft');
+      db.run('UPDATE maintenance_transactions SET validation_error = ? WHERE id = ? AND status = ?', [message, id, 'draft']);
+      audit(db, {
+        actorUserId: actor.id,
+        action: 'transaction_validation_recorded',
+        entityType: 'maintenance_transaction',
+        entityId: id,
+        after: { validationError: message },
+      });
       if (isRejectedSigner(message)) {
         audit(db, {
           actorUserId: actor.id,
@@ -498,13 +598,11 @@ export function commitTransaction(db: DatabaseSync, actor: User, id: string) {
       }
     }
     rethrowSqlite(error);
-  } finally {
-    commitTestHooks.delete(id);
   }
   return { transaction: getTransaction(db, id), alreadyCommitted: false };
 }
 
-export function effectCounts(db: DatabaseSync): { baselines: number; consumes: number; installations: number } {
+export function effectCounts(db: Store): { baselines: number; consumes: number; installations: number } {
   const baselines = one<{ c: number }>(db, 'SELECT COUNT(*) AS c FROM service_baselines')?.c ?? 0;
   const consumes = one<{ c: number }>(
     db,
@@ -523,7 +621,7 @@ function isRejectedSigner(message: string): boolean {
 }
 
 function validateCommit(
-  db: DatabaseSync,
+  db: Store,
   kind: string,
   payload: unknown,
   rule: RuleRow,
@@ -541,7 +639,8 @@ function validateCommit(
     return validateTopUpCloseout(db, payload, rule, actor);
   }
   if (ruleUsesSealedStudSet(db, rule)) {
-    if (rule.lap_interval === null && rule.engine_hour_interval === null && rule.calendar_interval_days === null) {
+    const lifeMissing = rule.lap_interval === null && rule.engine_hour_interval === null && rule.calendar_interval_days === null;
+    if (lifeMissing && rule.life_requirement !== 'none required') {
       return 'The rule has no lap, engine-hour, or calendar interval. Refusing to invent one.';
     }
     return validateStudPayload(db, kind, payload, rule, vehicleId, actor);
@@ -551,7 +650,7 @@ function validateCommit(
   return validateGenericCloseout(db, payload, rule, actor);
 }
 
-function validateGenericCloseout(db: DatabaseSync, payload: unknown, rule: RuleRow, actor: User): string | null {
+function validateGenericCloseout(db: Store, payload: unknown, rule: RuleRow, actor: User): string | null {
   const body = asRecord(payload);
   if (!body) return 'Transaction payload must be an object.';
   if (!isTimestamp(body.performedAt)) return 'performedAt is required and cannot be in the future.';
@@ -577,7 +676,7 @@ function validateGenericCloseout(db: DatabaseSync, payload: unknown, rule: RuleR
   return measurementProblems(rule, asRecord(body.measurements) ?? {});
 }
 
-function validateTopUpCloseout(db: DatabaseSync, payload: unknown, rule: RuleRow, actor: User): string | null {
+function validateTopUpCloseout(db: Store, payload: unknown, rule: RuleRow, actor: User): string | null {
   const body = asRecord(payload);
   if (!body) return 'Transaction payload must be an object.';
   if (!isTimestamp(body.performedAt)) return 'performedAt is required and cannot be in the future.';
@@ -603,7 +702,7 @@ function validateInspectionPayload(payload: unknown): string | null {
 }
 
 function validateStudPayload(
-  db: DatabaseSync,
+  db: Store,
   kind: string,
   payload: unknown,
   rule: RuleRow,
@@ -712,7 +811,7 @@ function measurementProblems(rule: RuleRow, measurements: Record<string, unknown
 }
 
 function applyStudWork(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   transactionId: string,
   kind: string,
@@ -732,13 +831,12 @@ function applyStudWork(
         [stud.oldComponentId, vehicleId, position],
       );
       if (!installation) throw new AppError(422, `No active installation was found at ${position}.`, 'incomplete_transaction');
-      db.prepare(
+      db.run(
         `INSERT INTO removals (
           id, installation_id, component_id, removed_at, removed_by_user_id, lap_reading, engine_hours_reading,
           reason, disposition, failure_evidence_notes, notes, maintenance_transaction_id, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        newId(),
+      [newId(),
         installation.id,
         stud.oldComponentId,
         payload.performedAt,
@@ -750,22 +848,18 @@ function applyStudWork(
         payload.failureEvidenceNotes ?? '',
         payload.notes ?? '',
         transactionId,
+        createdAt,]);
+      db.run(`UPDATE installations SET status = 'superseded' WHERE id = ?`, [installation.id]);
+      db.run(`UPDATE components SET status = ?, updated_at = ? WHERE id = ?`, [DISPOSITION_STATUS[String(payload.disposition)] ?? 'removed',
         createdAt,
-      );
-      db.prepare(`UPDATE installations SET status = 'superseded' WHERE id = ?`).run(installation.id);
-      db.prepare(`UPDATE components SET status = ?, updated_at = ? WHERE id = ?`).run(
-        DISPOSITION_STATUS[String(payload.disposition)] ?? 'removed',
-        createdAt,
-        stud.oldComponentId,
-      );
+        stud.oldComponentId,]);
     }
-    db.prepare(
+    db.run(
       `INSERT INTO installations (
         id, component_id, vehicle_id, position, installed_at, installed_by_user_id, lap_reading, engine_hours_reading,
         measurements_json, procedure_source, procedure_revision, notes, status, maintenance_transaction_id, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
-    ).run(
-      newId(),
+    [newId(),
       stud.componentId,
       vehicleId,
       position,
@@ -778,9 +872,8 @@ function applyStudWork(
       rule.procedure_revision,
       payload.notes ?? '',
       transactionId,
-      createdAt,
-    );
-    db.prepare(`UPDATE components SET status = 'installed', updated_at = ? WHERE id = ?`).run(createdAt, stud.componentId);
+      createdAt,]);
+    db.run(`UPDATE components SET status = 'installed', updated_at = ? WHERE id = ?`, [createdAt, stud.componentId]);
   }
   const remaining = one<{ c: number }>(
     db,
@@ -790,26 +883,25 @@ function applyStudWork(
   if (!remaining || remaining.c !== 0) {
     throw new AppError(422, 'The sealed set still has in-stock studs, so it was not consumed.', 'incomplete_transaction');
   }
-  const consumed = db.prepare(
+  const consumed = db.run(
     `UPDATE kits SET status = 'consumed', consumed_at = ?, consumed_by_transaction_id = ?, updated_at = ? WHERE id = ? AND status = 'opened'`,
-  ).run(payload.performedAt, transactionId, createdAt, payload.kitId);
+  [payload.performedAt, transactionId, createdAt, payload.kitId]);
   if (Number(consumed.changes) !== 1) {
     throw new AppError(422, 'The sealed set could not be consumed because it was no longer opened.', 'incomplete_transaction');
   }
   const kit = getKit(db, payload.kitId);
-  db.prepare(
+  db.run(
     `INSERT INTO stock_movements (
       id, part_id, kit_id, movement_type, quantity_delta, authorized_negative_exception, exception_reason,
       maintenance_transaction_id, notes, actor_user_id, created_at
     ) VALUES (?, ?, ?, 'consume', -1, 0, NULL, ?, ?, ?, ?)`,
-  ).run(newId(), kit.part_id, kit.id, transactionId, 'Consumed sealed set on committed maintenance transaction', actor.id, createdAt);
-  db.prepare(
+  [newId(), kit.part_id, kit.id, transactionId, 'Consumed sealed set on committed maintenance transaction', actor.id, createdAt]);
+  db.run(
     `INSERT INTO service_baselines (
       id, rule_id, vehicle_id, position, baseline_laps, baseline_engine_hours, baseline_date,
       established_by_transaction_id, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    newId(),
+  [newId(),
     rule.id,
     vehicleId,
     payload.wheel,
@@ -817,12 +909,185 @@ function applyStudWork(
     rule.engine_hour_interval === null ? null : payload.engineHoursReading,
     payload.performedAt,
     transactionId,
-    createdAt,
+    createdAt,]);
+}
+
+const STUD_CORNERS = ['LF', 'RF', 'LR', 'RR'] as const;
+
+export function resolveUnscopedFail(
+  db: Store,
+  actor: User,
+  inspectionId: string,
+  input: { passInspectionIds?: string[]; replacedKitIds?: string[] },
+): { id: string } {
+  if (actor.role !== 'administrator') {
+    audit(db, {
+      actorUserId: actor.id,
+      action: 'inspection_resolve_rejected',
+      entityType: 'inspection',
+      entityId: inspectionId,
+      after: { status: 403, reason: 'Only an administrator can resolve a car-level failure.' },
+    });
+    throw new AppError(403, 'Only an administrator can resolve a car-level failure.', 'forbidden');
+  }
+  let rejection: string | null = null;
+  try {
+    return withTransaction(db, () => {
+      const inspection = one<{
+        id: string;
+        vehicle_id: string;
+        rule_id: string | null;
+        component_id: string | null;
+        result: string;
+        performed_at: string;
+      }>(
+        db,
+        'SELECT id, vehicle_id, rule_id, component_id, result, performed_at FROM inspections WHERE id = ?',
+        [inspectionId],
+      );
+      if (!inspection || inspection.component_id !== null || inspection.result !== 'fail' || !inspection.rule_id) {
+        rejection = 'Only a failure that names no component can be resolved this way.';
+        throw new AppError(422, rejection, 'incomplete_transaction');
+      }
+      if (one(db, 'SELECT id FROM inspection_resolutions WHERE inspection_id = ?', [inspectionId])) {
+        rejection = 'That failure is already resolved.';
+        throw new AppError(409, rejection, 'conflict');
+      }
+      const passes = input.passInspectionIds ?? [];
+      const replaced = input.replacedKitIds ?? [];
+      if ((passes.length > 0) === (replaced.length > 0)) {
+        rejection = 'Name either current-set passes for every corner, or the replaced sets the failure applied to.';
+        throw new AppError(422, rejection, 'incomplete_transaction');
+      }
+      const evidence = passes.length > 0
+        ? currentPassEvidence(db, inspection, passes)
+        : replacedSetEvidence(db, inspection, replaced);
+      if (typeof evidence === 'string') {
+        rejection = evidence;
+        throw new AppError(422, evidence, 'incomplete_transaction');
+      }
+      const resolvedAt = nowIso();
+      const id = newId();
+      db.run(
+        `INSERT INTO inspection_resolutions (id, inspection_id, evidence_json, resolved_by_user_id, resolved_at)
+         VALUES (?, ?, ?, ?, ?)`,
+        [id, inspectionId, JSON.stringify(evidence), actor.id, resolvedAt],
+      );
+      audit(db, {
+        actorUserId: actor.id,
+        action: 'inspection_resolved',
+        entityType: 'inspection',
+        entityId: inspectionId,
+        after: { resolvedByUserId: actor.id, resolvedAt, evidence },
+      });
+      return { id };
+    });
+  } catch (error) {
+    if (error instanceof AppError && (error.status === 422 || error.status === 409)) {
+      audit(db, {
+        actorUserId: actor.id,
+        action: 'inspection_resolve_rejected',
+        entityType: 'inspection',
+        entityId: inspectionId,
+        after: { status: error.status, reason: rejection ?? error.message },
+      });
+    }
+    throw error;
+  }
+}
+
+function currentKitId(db: Store, vehicleId: string, corner: string): string | null {
+  const row = one<{ kit_id: string | null }>(
+    db,
+    `SELECT c.kit_id AS kit_id
+     FROM installations i
+     JOIN components c ON c.id = i.component_id
+     WHERE i.vehicle_id = ? AND i.status = 'active' AND i.position LIKE ?
+     LIMIT 1`,
+    [vehicleId, `${corner}-%`],
   );
+  return row?.kit_id ?? null;
+}
+
+function currentPassEvidence(
+  db: Store,
+  failure: { id: string; vehicle_id: string; rule_id: string | null; performed_at: string },
+  passIds: string[],
+): { kind: 'current_passes'; passInspectionIds: string[] } | string {
+  const covered = new Set<string>();
+  for (const passId of passIds) {
+    const pass = one<{
+      id: string;
+      vehicle_id: string;
+      rule_id: string | null;
+      component_id: string | null;
+      result: string;
+      performed_at: string;
+    }>(
+      db,
+      'SELECT id, vehicle_id, rule_id, component_id, result, performed_at FROM inspections WHERE id = ?',
+      [passId],
+    );
+    if (!pass || pass.result !== 'pass' || pass.rule_id !== failure.rule_id || pass.vehicle_id !== failure.vehicle_id || !pass.component_id) {
+      return 'Each reference must be a passing inspection of this rule on this car.';
+    }
+    if (Date.parse(pass.performed_at) < Date.parse(failure.performed_at)) {
+      return 'A pass recorded before the failure is stale.';
+    }
+    const kit = one<{ kit_id: string | null }>(db, 'SELECT kit_id FROM components WHERE id = ?', [pass.component_id]);
+    if (!kit?.kit_id) return 'A pass on a removed set does not resolve the failure.';
+    const corner = STUD_CORNERS.find((item) => currentKitId(db, failure.vehicle_id, item) === kit.kit_id);
+    if (!corner) return 'A pass on a removed set does not resolve the failure.';
+    covered.add(corner);
+  }
+  for (const corner of STUD_CORNERS) {
+    if (!covered.has(corner)) return `A pass on the current set is required at ${corner}.`;
+  }
+  return { kind: 'current_passes', passInspectionIds: passIds };
+}
+
+function replacedSetEvidence(
+  db: Store,
+  failure: { vehicle_id: string; performed_at: string },
+  kitIds: string[],
+): { kind: 'replaced_sets'; replacedKitIds: string[] } | string {
+  const failAt = Date.parse(failure.performed_at);
+  const covered = new Set<string>();
+  for (const kitId of kitIds) {
+    if (STUD_CORNERS.some((corner) => currentKitId(db, failure.vehicle_id, corner) === kitId)) {
+      return 'That set is still installed.';
+    }
+    const rows = db.many<{ position: string; installed_at: string; removed_at: string | null }>(
+      `SELECT i.position AS position, i.installed_at AS installed_at, r.removed_at AS removed_at
+       FROM installations i
+       JOIN components c ON c.id = i.component_id
+       LEFT JOIN removals r ON r.installation_id = i.id
+       WHERE i.vehicle_id = ? AND c.kit_id = ?`,
+      [failure.vehicle_id, kitId],
+    );
+    if (rows.length === 0) return 'A replaced set named in the resolution is not on this car.';
+    const corner = STUD_CORNERS.find((item) => rows.some((row) => row.position.startsWith(`${item}-`)));
+    if (!corner) return 'A replaced set named in the resolution is not on this car.';
+    const atCorner = rows.filter((row) => row.position.startsWith(`${corner}-`));
+    const installedWhenFailed = atCorner.some((row) => {
+      const installedAt = Date.parse(row.installed_at);
+      const removedAt = row.removed_at === null ? null : Date.parse(row.removed_at);
+      return installedAt <= failAt && (removedAt === null || removedAt >= failAt);
+    });
+    const removedAtOrAfterFail = atCorner.some((row) => row.removed_at !== null && Date.parse(row.removed_at) >= failAt);
+    if (!installedWhenFailed || !removedAtOrAfterFail) {
+      return 'That set was not installed at the corner when the failure was recorded, or it was removed before the failure.';
+    }
+    covered.add(corner);
+  }
+  for (const corner of STUD_CORNERS) {
+    if (!covered.has(corner)) return `Name the replaced set the failure applied to at ${corner}.`;
+  }
+  return { kind: 'replaced_sets', replacedKitIds: kitIds };
 }
 
 export function recordInspection(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   input: {
     vehicleId: string;
@@ -857,7 +1122,7 @@ export function recordInspection(
 }
 
 function insertInspection(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   input: {
     vehicleId: string;
@@ -874,13 +1139,12 @@ function insertInspection(
   },
 ): string {
   const id = newId();
-  db.prepare(
+  db.run(
     `INSERT INTO inspections (
       id, vehicle_id, event_id, session_id, rule_id, component_id, inspection_kind, result, measurements_json,
       notes, performed_by_user_id, performed_at, maintenance_transaction_id, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    id,
+  [id,
     input.vehicleId,
     input.eventId,
     input.sessionId,
@@ -893,8 +1157,7 @@ function insertInspection(
     actor.id,
     input.performedAt,
     input.maintenanceTransactionId,
-    nowIso(),
-  );
+    nowIso(),]);
   audit(db, {
     actorUserId: actor.id,
     action: 'inspection_recorded',
@@ -923,7 +1186,7 @@ function inspectionFromPayload(payload: unknown, vehicleId: string, ruleId: stri
 }
 
 export function recordSession(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   input: {
     vehicleId: string;
@@ -964,18 +1227,18 @@ export function recordSession(
   const hoursTotal = (vehicle.engine_hours_total ?? 0) + input.engineHoursAdded;
   const id = newId();
   withTransaction(db, () => {
-    db.prepare(
+    db.run(
       `UPDATE vehicles
        SET laps_total = ?, engine_hours_total = ?, usage_tracking_started_at = COALESCE(usage_tracking_started_at, ?), updated_at = ?
        WHERE id = ?`,
-    ).run(lapsTotal, hoursTotal, recordedAt, recordedAt, vehicle.id);
-    db.prepare(
+    [lapsTotal, hoursTotal, recordedAt, recordedAt, vehicle.id]);
+    db.run(
       `INSERT INTO sessions (
         id, vehicle_id, event_id, name, laps_completed, engine_hours_added, laps_total_after, engine_hours_total_after,
         totals_before_were_unknown, meter_note, notes, client_request_id, corrects_session_id,
         replacement_laps, replacement_engine_hours, recorded_by_user_id, recorded_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)`,
-    ).run(
+    [
       id,
       vehicle.id,
       input.eventId,
@@ -990,7 +1253,7 @@ export function recordSession(
       clientRequestId,
       actor.id,
       recordedAt,
-    );
+    ]);
     audit(db, {
       actorUserId: actor.id,
       action: 'session_recorded',
@@ -1011,7 +1274,7 @@ export function recordSession(
 }
 
 export function createEvent(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   input: {
     vehicleId: string;
@@ -1031,12 +1294,11 @@ export function createEvent(
   const id = newId();
   const createdAt = nowIso();
   withTransaction(db, () => {
-    db.prepare(
+    db.run(
       `INSERT INTO events (
         id, vehicle_id, name, series, location, starts_on, ends_on, expected_laps, expected_engine_hours, notes, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      id,
+    [id,
       input.vehicleId,
       input.name.trim(),
       input.series,
@@ -1047,19 +1309,18 @@ export function createEvent(
       input.expectedEngineHours,
       input.notes,
       createdAt,
-      createdAt,
-    );
+      createdAt,]);
     audit(db, { actorUserId: actor.id, action: 'event_created', entityType: 'event', entityId: id });
   });
   return one(db, 'SELECT * FROM events WHERE id = ?', [id]);
 }
 
-export function listEvents(db: DatabaseSync) {
+export function listEvents(db: Store) {
   return many(db, 'SELECT * FROM events ORDER BY created_at');
 }
 
 export function reportDefect(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   input: {
     vehicleId: string;
@@ -1086,11 +1347,11 @@ export function reportDefect(
   const id = newId();
   const reportedAt = nowIso();
   withTransaction(db, () => {
-    db.prepare(
+    db.run(
       `INSERT INTO defects (
         id, vehicle_id, component_id, category_id, location_note, severity, notes, status, reported_by_user_id, reported_at, resolved_at, resolution_notes
       ) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, NULL, '')`,
-    ).run(id, input.vehicleId, input.componentId, input.categoryId, input.locationNote.trim(), input.severity, input.notes.trim(), actor.id, reportedAt);
+    [id, input.vehicleId, input.componentId, input.categoryId, input.locationNote.trim(), input.severity, input.notes.trim(), actor.id, reportedAt]);
     audit(db, {
       actorUserId: actor.id,
       action: 'defect_reported',
@@ -1102,7 +1363,7 @@ export function reportDefect(
   return one(db, 'SELECT * FROM defects WHERE id = ?', [id]);
 }
 
-export function resolveDefect(db: DatabaseSync, actor: User, id: string, resolutionNotes: string) {
+export function resolveDefect(db: Store, actor: User, id: string, resolutionNotes: string) {
   const defect = one<{ id: string; status: string; severity: string }>(
     db,
     'SELECT id, status, severity FROM defects WHERE id = ?',
@@ -1115,11 +1376,9 @@ export function resolveDefect(db: DatabaseSync, actor: User, id: string, resolut
   }
   const resolvedAt = nowIso();
   withTransaction(db, () => {
-    db.prepare(`UPDATE defects SET status = 'resolved', resolved_at = ?, resolution_notes = ? WHERE id = ?`).run(
-      resolvedAt,
+    db.run(`UPDATE defects SET status = 'resolved', resolved_at = ?, resolution_notes = ? WHERE id = ?`, [resolvedAt,
       resolutionNotes.trim(),
-      id,
-    );
+      id,]);
     audit(db, {
       actorUserId: actor.id,
       action: 'defect_resolved',
@@ -1131,11 +1390,11 @@ export function resolveDefect(db: DatabaseSync, actor: User, id: string, resolut
   return one(db, 'SELECT * FROM defects WHERE id = ?', [id]);
 }
 
-export function listDefects(db: DatabaseSync) {
+export function listDefects(db: Store) {
   return many(db, 'SELECT * FROM defects ORDER BY reported_at DESC');
 }
 
-export function getVehicle(db: DatabaseSync, id: string) {
+export function getVehicle(db: Store, id: string) {
   const vehicle = one<{
     id: string;
     name: string;
@@ -1172,12 +1431,12 @@ export function mapVehicle(vehicle: ReturnType<typeof getVehicle>) {
   };
 }
 
-export function listVehicles(db: DatabaseSync) {
+export function listVehicles(db: Store) {
   return many<{ id: string }>(db, 'SELECT id FROM vehicles ORDER BY created_at').map((row) => mapVehicle(getVehicle(db, row.id)));
 }
 
 export function createVehicle(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   input: { name: string; year: number | null; make: string; model: string; notes: string },
 ) {
@@ -1186,42 +1445,42 @@ export function createVehicle(
   const id = newId();
   const createdAt = nowIso();
   withTransaction(db, () => {
-    db.prepare(
+    db.run(
       `INSERT INTO vehicles (
         id, name, year, make, model, notes, laps_total, engine_hours_total, usage_tracking_started_at, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)`,
-    ).run(id, input.name.trim(), input.year, input.make, input.model, input.notes, createdAt, createdAt);
+    [id, input.name.trim(), input.year, input.make, input.model, input.notes, createdAt, createdAt]);
     audit(db, { actorUserId: actor.id, action: 'vehicle_created', entityType: 'vehicle', entityId: id });
   });
   return mapVehicle(getVehicle(db, id));
 }
 
-export function listInstallations(db: DatabaseSync) {
+export function listInstallations(db: Store) {
   return many(db, 'SELECT * FROM installations ORDER BY created_at');
 }
 
-export function listRemovals(db: DatabaseSync) {
+export function listRemovals(db: Store) {
   return many(db, 'SELECT * FROM removals ORDER BY created_at');
 }
 
-export function listInspections(db: DatabaseSync) {
+export function listInspections(db: Store) {
   return many(db, 'SELECT * FROM inspections ORDER BY performed_at');
 }
 
-export function listSessions(db: DatabaseSync) {
+export function listSessions(db: Store) {
   return many(db, 'SELECT * FROM sessions ORDER BY recorded_at');
 }
 
-export function listBaselines(db: DatabaseSync) {
+export function listBaselines(db: Store) {
   return many(db, 'SELECT * FROM service_baselines ORDER BY created_at');
 }
 
-export function listAudit(db: DatabaseSync, actor: User) {
+export function listAudit(db: Store, actor: User) {
   assertAdmin(actor, 'Only an administrator can read the audit log.');
   return many(db, 'SELECT * FROM audit_records ORDER BY created_at');
 }
 
-function signoffProblems(db: DatabaseSync, signoffs: unknown, rule: RuleRow, actor: User): string | null {
+function signoffProblems(db: Store, signoffs: unknown, rule: RuleRow, actor: User): string | null {
   const parsed = parseSignoffs(signoffs);
   if (typeof parsed === 'string') return parsed;
   const requiredSignoffs = parseJson<string[]>(rule.required_signoffs_json, []);
@@ -1236,7 +1495,7 @@ function signoffProblems(db: DatabaseSync, signoffs: unknown, rule: RuleRow, act
 }
 
 function recordedSignoffs(
-  db: DatabaseSync,
+  db: Store,
   payload: unknown,
   actor: User,
   signedAt: string,
@@ -1252,7 +1511,7 @@ function recordedSignoffs(
 }
 
 function resolveSigner(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   entry: { userId: string | null; adminVerified: boolean },
 ): { userId: string } | string {

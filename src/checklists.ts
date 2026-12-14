@@ -1,36 +1,37 @@
-import type { DatabaseSync } from 'node:sqlite';
 import { audit } from './audit.ts';
 import type { User } from './auth.ts';
 import { assertAdmin } from './auth.ts';
 import { getCategory } from './categories.ts';
+import type { Store } from './db.ts';
 import { many, newId, nowIso, one, withTransaction } from './db.ts';
 import { AppError } from './errors.ts';
 
 const RESULTS = new Set(['pass', 'fail', 'not_checked']);
-const checklistCloseHooks = new Map<string, (db: DatabaseSync) => void>();
+const checklistCloseHooks = new Map<string, (db: Store) => void>();
 
-export function setChecklistCloseTestHook(runId: string, hook: ((db: DatabaseSync) => void) | null): void {
+export function setChecklistCloseTestHook(runId: string, hook: ((db: Store) => void) | null): void {
   if (hook) checklistCloseHooks.set(runId, hook);
   else checklistCloseHooks.delete(runId);
 }
 
-export function createChecklistTemplate(db: DatabaseSync, actor: User, input: { name: string; notes: string }) {
+export function createChecklistTemplate(db: Store, actor: User, input: { name: string; notes: string }) {
   assertAdmin(actor, 'Only an administrator can define checklist templates.');
   if (!input.name.trim()) throw new AppError(400, 'Checklist name is required.', 'validation');
   const id = newId();
   const createdAt = nowIso();
   withTransaction(db, () => {
-    db.prepare(
+    db.run(
       `INSERT INTO checklist_templates (id, name, notes, active, created_by_user_id, created_at, updated_at)
        VALUES (?, ?, ?, 1, ?, ?, ?)`,
-    ).run(id, input.name.trim(), input.notes, actor.id, createdAt, createdAt);
+      [id, input.name.trim(), input.notes, actor.id, createdAt, createdAt],
+    );
     audit(db, { actorUserId: actor.id, action: 'checklist_template_created', entityType: 'checklist_template', entityId: id });
   });
   return getTemplate(db, id);
 }
 
 export function addChecklistItem(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   templateId: string,
   input: { prompt: string; safetyCritical: boolean; categoryId: string | null; componentId?: string | null },
@@ -52,10 +53,11 @@ export function addChecklistItem(
   const id = newId();
   const createdAt = nowIso();
   withTransaction(db, () => {
-    db.prepare(
+    db.run(
       `INSERT INTO checklist_template_items (id, template_id, sort_order, prompt, safety_critical, category_id, component_id, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(id, templateId, sort?.n ?? 1, input.prompt.trim(), input.safetyCritical ? 1 : 0, input.categoryId, componentId, createdAt);
+      [id, templateId, sort?.n ?? 1, input.prompt.trim(), input.safetyCritical ? 1 : 0, input.categoryId, componentId, createdAt],
+    );
     audit(db, {
       actorUserId: actor.id,
       action: 'checklist_item_defined',
@@ -67,12 +69,12 @@ export function addChecklistItem(
   return one(db, 'SELECT * FROM checklist_template_items WHERE id = ?', [id]);
 }
 
-export function listChecklistTemplates(db: DatabaseSync) {
+export function listChecklistTemplates(db: Store) {
   const templates = many<{ id: string }>(db, 'SELECT id FROM checklist_templates ORDER BY created_at');
   return templates.map((row) => getTemplate(db, row.id));
 }
 
-export function getTemplate(db: DatabaseSync, id: string) {
+export function getTemplate(db: Store, id: string) {
   const template = one<Record<string, unknown>>(db, 'SELECT * FROM checklist_templates WHERE id = ?', [id]);
   if (!template) throw new AppError(404, 'Checklist template was not found.', 'not_found');
   const items = many(db, 'SELECT * FROM checklist_template_items WHERE template_id = ? ORDER BY sort_order, id', [id]);
@@ -80,7 +82,7 @@ export function getTemplate(db: DatabaseSync, id: string) {
 }
 
 export function startChecklistRun(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   input: { eventId: string; templateId: string; clientRequestId: string },
 ) {
@@ -108,46 +110,44 @@ export function startChecklistRun(
   const createdAt = nowIso();
   try {
     withTransaction(db, () => {
-    const active = one<{ id: string }>(
-      db,
-      `SELECT id FROM checklist_runs WHERE template_id = ? AND vehicle_id = ? AND status = 'in_progress'`,
-      [template.id, event.vehicle_id],
-    );
-    if (active) {
-      throw new AppError(
-        409,
-        'This checklist already has an active run for this car. Complete or abandon it before starting another.',
-        'conflict',
+      const active = one<{ id: string }>(
+        db,
+        `SELECT id FROM checklist_runs WHERE template_id = ? AND vehicle_id = ? AND status = 'in_progress'`,
+        [template.id, event.vehicle_id],
       );
-    }
-    db.prepare(
-      `INSERT INTO checklist_runs (
-        id, template_id, event_id, vehicle_id, status, client_request_id, created_by_user_id, created_at, completed_at
-      ) VALUES (?, ?, ?, ?, 'in_progress', ?, ?, ?, NULL)`,
-    ).run(id, template.id, event.id, event.vehicle_id, input.clientRequestId.trim(), actor.id, createdAt);
-    const insertItem = db.prepare(
-      `INSERT INTO checklist_run_items (id, run_id, template_item_id, result, notes, signed_by_user_id, signed_at, component_id)
-       VALUES (?, ?, ?, 'pending', '', NULL, NULL, ?)`,
-    );
-    for (const item of items) insertItem.run(newId(), id, item.id, item.component_id);
-    insertRunEvent(db, id, 'started', actor.id, createdAt);
-    audit(db, {
-      actorUserId: actor.id,
-      action: 'checklist_run_started',
-      entityType: 'checklist_run',
-      entityId: id,
-      after: { eventId: event.id, templateId: template.id, status: 'in_progress' },
+      if (active) {
+        throw new AppError(409, 'This checklist already has an active run for this car. Complete or abandon it before starting another.', 'conflict');
+      }
+      db.run(
+        `INSERT INTO checklist_runs (
+          id, template_id, event_id, vehicle_id, status, client_request_id, created_by_user_id, created_at, completed_at
+        ) VALUES (?, ?, ?, ?, 'in_progress', ?, ?, ?, NULL)`,
+        [id, template.id, event.id, event.vehicle_id, input.clientRequestId.trim(), actor.id, createdAt],
+      );
+      for (const item of items) {
+        db.run(
+          `INSERT INTO checklist_run_items (id, run_id, template_item_id, result, notes, signed_by_user_id, signed_at, component_id)
+           VALUES (?, ?, ?, 'pending', '', NULL, NULL, ?)`,
+          [newId(), id, item.id, item.component_id],
+        );
+      }
+      db.run(
+        `INSERT INTO checklist_run_events (id, run_id, event_type, actor_user_id, created_at, notes) VALUES (?, ?, 'started', ?, ?, '')`,
+        [newId(), id, actor.id, createdAt],
+      );
+      audit(db, {
+        actorUserId: actor.id,
+        action: 'checklist_run_started',
+        entityType: 'checklist_run',
+        entityId: id,
+        after: { eventId: event.id, templateId: template.id, status: 'in_progress' },
+      });
     });
-  });
   } catch (error) {
     if (error instanceof AppError) throw error;
     const message = error instanceof Error ? error.message : String(error);
     if (/UNIQUE constraint failed: checklist_runs\.template_id, checklist_runs\.vehicle_id/i.test(message)) {
-      throw new AppError(
-        409,
-        'This checklist already has an active run for this car. Complete or abandon it before starting another.',
-        'conflict',
-      );
+      throw new AppError(409, 'This checklist already has an active run for this car. Complete or abandon it before starting another.', 'conflict');
     }
     throw error;
   }
@@ -155,7 +155,7 @@ export function startChecklistRun(
 }
 
 export function recordChecklistResult(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   runId: string,
   itemId: string,
@@ -188,11 +188,12 @@ export function recordChecklistResult(
   const signedAt = nowIso();
   const clearingSafetyFail = item.safety_critical === 1 && item.result === 'fail' && input.result !== 'fail';
   withTransaction(db, () => {
-    db.prepare(
+    db.run(
       `UPDATE checklist_run_items
        SET result = ?, notes = ?, signed_by_user_id = ?, signed_at = ?
        WHERE id = ?`,
-    ).run(input.result, input.notes, actor.id, signedAt, item.id);
+      [input.result, input.notes, actor.id, signedAt, item.id],
+    );
     audit(db, {
       actorUserId: actor.id,
       action: 'checklist_item_signed',
@@ -205,82 +206,12 @@ export function recordChecklistResult(
   return one(db, 'SELECT * FROM checklist_run_items WHERE id = ?', [item.id]);
 }
 
-export function completeChecklistRun(db: DatabaseSync, actor: User, runId: string, idempotencyKey?: string) {
-  const run = one<{ id: string; status: string; vehicle_id: string }>(
-    db,
-    'SELECT id, status, vehicle_id FROM checklist_runs WHERE id = ?',
-    [runId],
-  );
-  if (!run) throw new AppError(404, 'Checklist run was not found.', 'not_found');
-  if (run.status === 'completed') return getRun(db, runId);
-  if (run.status !== 'in_progress') throw new AppError(409, 'That checklist run is not in progress.', 'conflict');
-  const unresolved = safetyUnresolved(db, runId);
-  if (unresolved.pending > 0 || unresolved.notChecked > 0) {
-    audit(db, {
-      actorUserId: actor.id,
-      action: 'checklist_run_complete_rejected',
-      entityType: 'checklist_run',
-      entityId: runId,
-      before: { status: 'in_progress' },
-      after: {
-        refused: true,
-        pendingSafety: unresolved.pending,
-        notCheckedSafety: unresolved.notChecked,
-        reason: 'safety_critical_pending_or_not_checked',
-      },
-    });
-    throw new AppError(
-      409,
-      'Cannot complete this run while a safety-critical item is pending or not checked. The run stays active and the car stays blocked.',
-      'checklist_incomplete',
-    );
-  }
-  const completedAt = nowIso();
-  const closeKey = checklistCloseKey(runId, idempotencyKey);
-  try {
-    withTransaction(db, () => {
-      const fresh = one<{ status: string }>(db, 'SELECT status FROM checklist_runs WHERE id = ?', [runId]);
-      if (!fresh) throw new AppError(404, 'Checklist run was not found.', 'not_found');
-      if (fresh.status === 'completed') return;
-      if (fresh.status !== 'in_progress') throw new AppError(409, 'That checklist run is not in progress.', 'conflict');
-      const again = safetyUnresolved(db, runId);
-      if (again.pending > 0 || again.notChecked > 0) {
-        throw new AppError(
-          409,
-          'Cannot complete this run while a safety-critical item is pending or not checked. The run stays active and the car stays blocked.',
-          'checklist_incomplete',
-        );
-      }
-      assertCloseKeyAvailable(db, runId, closeKey);
-      db.prepare(
-        `UPDATE checklist_runs
-         SET status = 'completed', completed_at = ?, completed_by_user_id = ?, close_idempotency_key = ?
-         WHERE id = ? AND status = 'in_progress'`,
-      ).run(completedAt, actor.id, closeKey, runId);
-      insertRunEvent(db, runId, 'completed', actor.id, completedAt);
-      openCriticalDefectsForSafetyFails(db, actor, runId, run.vehicle_id, closeKey);
-      audit(db, {
-        actorUserId: actor.id,
-        action: 'checklist_run_completed',
-        entityType: 'checklist_run',
-        entityId: runId,
-        before: { status: 'in_progress' },
-        after: { status: 'completed', completedByUserId: actor.id, certifiesSafety: false },
-      });
-      checklistCloseHooks.get(runId)?.(db);
-    });
-  } finally {
-    checklistCloseHooks.delete(runId);
-  }
-  return getRun(db, runId);
+export function completeChecklistRun(db: Store, actor: User, runId: string, idempotencyKey?: string) {
+  return closeChecklistRun(db, actor, runId, 'completed', idempotencyKey);
 }
 
-export function abandonChecklistRun(db: DatabaseSync, actor: User, runId: string, idempotencyKey?: string) {
-  const run = one<{ id: string; status: string; vehicle_id: string }>(
-    db,
-    'SELECT id, status, vehicle_id FROM checklist_runs WHERE id = ?',
-    [runId],
-  );
+export function abandonChecklistRun(db: Store, actor: User, runId: string, idempotencyKey?: string) {
+  const run = one<{ id: string; status: string }>(db, 'SELECT id, status FROM checklist_runs WHERE id = ?', [runId]);
   if (!run) throw new AppError(404, 'Checklist run was not found.', 'not_found');
   if (actor.role !== 'administrator') {
     audit(db, {
@@ -293,46 +224,15 @@ export function abandonChecklistRun(db: DatabaseSync, actor: User, runId: string
     });
     throw new AppError(403, 'Only an administrator can abandon a checklist run.', 'forbidden');
   }
-  if (run.status === 'abandoned') return getRun(db, runId);
-  if (run.status !== 'in_progress') throw new AppError(409, 'That checklist run is not in progress.', 'conflict');
-  const abandonedAt = nowIso();
-  const closeKey = checklistCloseKey(runId, idempotencyKey);
-  try {
-    withTransaction(db, () => {
-      const fresh = one<{ status: string }>(db, 'SELECT status FROM checklist_runs WHERE id = ?', [runId]);
-      if (!fresh) throw new AppError(404, 'Checklist run was not found.', 'not_found');
-      if (fresh.status === 'abandoned') return;
-      if (fresh.status !== 'in_progress') throw new AppError(409, 'That checklist run is not in progress.', 'conflict');
-      assertCloseKeyAvailable(db, runId, closeKey);
-      db.prepare(
-        `UPDATE checklist_runs
-         SET status = 'abandoned', abandoned_at = ?, abandoned_by_user_id = ?, close_idempotency_key = ?
-         WHERE id = ? AND status = 'in_progress'`,
-      ).run(abandonedAt, actor.id, closeKey, runId);
-      insertRunEvent(db, runId, 'abandoned', actor.id, abandonedAt);
-      openCriticalDefectsForSafetyFails(db, actor, runId, run.vehicle_id, closeKey);
-      audit(db, {
-        actorUserId: actor.id,
-        action: 'checklist_run_abandoned',
-        entityType: 'checklist_run',
-        entityId: runId,
-        before: { status: 'in_progress' },
-        after: { status: 'abandoned', abandonedByUserId: actor.id },
-      });
-      checklistCloseHooks.get(runId)?.(db);
-    });
-  } finally {
-    checklistCloseHooks.delete(runId);
-  }
-  return getRun(db, runId);
+  return closeChecklistRun(db, actor, runId, 'abandoned', idempotencyKey);
 }
 
-export function listChecklistRuns(db: DatabaseSync) {
+export function listChecklistRuns(db: Store) {
   const runs = many<{ id: string }>(db, 'SELECT id FROM checklist_runs ORDER BY created_at');
   return runs.map((row) => getRun(db, row.id));
 }
 
-export function getRun(db: DatabaseSync, id: string) {
+export function getRun(db: Store, id: string) {
   const run = one<Record<string, unknown> & { id: string; event_id: string; template_id: string }>(
     db,
     'SELECT * FROM checklist_runs WHERE id = ?',
@@ -348,15 +248,11 @@ export function getRun(db: DatabaseSync, id: string) {
      ORDER BY t.sort_order, i.id`,
     [id],
   );
-  const events = many(
-    db,
-    'SELECT * FROM checklist_run_events WHERE run_id = ? ORDER BY created_at, id',
-    [id],
-  );
+  const events = many(db, 'SELECT * FROM checklist_run_events WHERE run_id = ? ORDER BY created_at, id', [id]);
   return { ...run, items, events, certifiesSafety: false };
 }
 
-export function checklistReadinessSignals(db: DatabaseSync, vehicleId: string): {
+export function checklistReadinessSignals(db: Store, vehicleId: string): {
   failedSafety: number;
   pendingSafety: number;
   pendingNonCritical: number;
@@ -392,34 +288,107 @@ export function checklistReadinessSignals(db: DatabaseSync, vehicleId: string): 
   };
 }
 
-function checklistCloseKey(runId: string, idempotencyKey: string | undefined): string {
-  const trimmed = idempotencyKey?.trim() ?? '';
-  return trimmed || `checklist-close:${runId}`;
-}
-
-function assertCloseKeyAvailable(db: DatabaseSync, runId: string, closeKey: string): void {
-  const taken = one<{ id: string }>(
-    db,
-    'SELECT id FROM checklist_runs WHERE close_idempotency_key = ? AND id != ?',
-    [closeKey, runId],
-  );
-  if (taken) throw new AppError(409, 'That idempotency key was already used for a different checklist close.', 'conflict');
-}
-
-function openCriticalDefectsForSafetyFails(
-  db: DatabaseSync,
+function closeChecklistRun(
+  db: Store,
   actor: User,
   runId: string,
-  vehicleId: string,
-  closeKey: string,
-): void {
-  const fails = many<{
-    id: string;
-    notes: string;
-    component_id: string | null;
-    prompt: string;
-    category_id: string | null;
-  }>(
+  next: 'completed' | 'abandoned',
+  idempotencyKey: string | undefined,
+) {
+  const run = one<{ id: string; status: string; vehicle_id: string }>(
+    db,
+    'SELECT id, status, vehicle_id FROM checklist_runs WHERE id = ?',
+    [runId],
+  );
+  if (!run) throw new AppError(404, 'Checklist run was not found.', 'not_found');
+  if (run.status === next) return getRun(db, runId);
+  if (run.status !== 'in_progress') throw new AppError(409, 'That checklist run is not in progress.', 'conflict');
+  if (next === 'completed') {
+    const unresolved = safetyUnresolved(db, runId);
+    if (unresolved.pending > 0 || unresolved.notChecked > 0) {
+      audit(db, {
+        actorUserId: actor.id,
+        action: 'checklist_run_complete_rejected',
+        entityType: 'checklist_run',
+        entityId: runId,
+        before: { status: 'in_progress' },
+        after: { refused: true, pendingSafety: unresolved.pending, notCheckedSafety: unresolved.notChecked },
+      });
+      throw new AppError(
+        409,
+        'Cannot complete this run while a safety-critical item is pending or not checked. The run stays active and the car stays blocked.',
+        'checklist_incomplete',
+      );
+    }
+  }
+  const closedAt = nowIso();
+  const closeKey = (idempotencyKey?.trim() || `checklist-close:${runId}`);
+  try {
+    withTransaction(db, () => {
+      const fresh = one<{ status: string }>(db, 'SELECT status FROM checklist_runs WHERE id = ?', [runId]);
+      if (!fresh) throw new AppError(404, 'Checklist run was not found.', 'not_found');
+      if (fresh.status === next) return;
+      if (fresh.status !== 'in_progress') throw new AppError(409, 'That checklist run is not in progress.', 'conflict');
+      const taken = one<{ id: string }>(
+        db,
+        'SELECT id FROM checklist_runs WHERE close_idempotency_key = ? AND id != ?',
+        [closeKey, runId],
+      );
+      if (taken) throw new AppError(409, 'That idempotency key was already used for a different checklist close.', 'conflict');
+      if (next === 'completed') {
+        db.run(
+          `UPDATE checklist_runs SET status = 'completed', completed_at = ?, completed_by_user_id = ?, close_idempotency_key = ? WHERE id = ? AND status = 'in_progress'`,
+          [closedAt, actor.id, closeKey, runId],
+        );
+      } else {
+        db.run(
+          `UPDATE checklist_runs SET status = 'abandoned', abandoned_at = ?, abandoned_by_user_id = ?, close_idempotency_key = ? WHERE id = ? AND status = 'in_progress'`,
+          [closedAt, actor.id, closeKey, runId],
+        );
+      }
+      db.run(
+        `INSERT INTO checklist_run_events (id, run_id, event_type, actor_user_id, created_at, notes) VALUES (?, ?, ?, ?, ?, '')`,
+        [newId(), runId, next, actor.id, closedAt],
+      );
+      openCriticalDefectsForSafetyFails(db, actor, runId, run.vehicle_id, closeKey);
+      audit(db, {
+        actorUserId: actor.id,
+        action: next === 'completed' ? 'checklist_run_completed' : 'checklist_run_abandoned',
+        entityType: 'checklist_run',
+        entityId: runId,
+        before: { status: 'in_progress' },
+        after: {
+          status: next,
+          closedByUserId: actor.id,
+          completedByUserId: next === 'completed' ? actor.id : null,
+          abandonedByUserId: next === 'abandoned' ? actor.id : null,
+          certifiesSafety: false,
+        },
+      });
+      checklistCloseHooks.get(runId)?.(db);
+    });
+  } finally {
+    checklistCloseHooks.delete(runId);
+  }
+  return getRun(db, runId);
+}
+
+function safetyUnresolved(db: Store, runId: string): { pending: number; notChecked: number } {
+  const row = one<{ pending: number; not_checked: number }>(
+    db,
+    `SELECT
+       COALESCE(SUM(CASE WHEN t.safety_critical = 1 AND i.result = 'pending' THEN 1 ELSE 0 END), 0) AS pending,
+       COALESCE(SUM(CASE WHEN t.safety_critical = 1 AND i.result = 'not_checked' THEN 1 ELSE 0 END), 0) AS not_checked
+     FROM checklist_run_items i
+     JOIN checklist_template_items t ON t.id = i.template_item_id
+     WHERE i.run_id = ?`,
+    [runId],
+  );
+  return { pending: row?.pending ?? 0, notChecked: row?.not_checked ?? 0 };
+}
+
+function openCriticalDefectsForSafetyFails(db: Store, actor: User, runId: string, vehicleId: string, closeKey: string): void {
+  const fails = many<{ id: string; notes: string; component_id: string | null; prompt: string; category_id: string | null }>(
     db,
     `SELECT i.id AS id, i.notes AS notes, i.component_id AS component_id, t.prompt AS prompt, t.category_id AS category_id
      FROM checklist_run_items i
@@ -428,32 +397,29 @@ function openCriticalDefectsForSafetyFails(
      ORDER BY t.sort_order, i.id`,
     [runId],
   );
-  const insert = db.prepare(
-    `INSERT INTO defects (
-      id, vehicle_id, component_id, category_id, location_note, severity, notes, status,
-      reported_by_user_id, reported_at, resolved_at, resolution_notes,
-      checklist_run_id, checklist_run_item_id, idempotency_key
-    ) VALUES (?, ?, ?, ?, ?, 'critical', ?, 'open', ?, ?, NULL, '', ?, ?, ?)`,
-  );
   for (const item of fails) {
     const defectKey = `${closeKey}:${item.id}`;
-    const existing = one<{ id: string }>(db, 'SELECT id FROM defects WHERE idempotency_key = ?', [defectKey]);
-    if (existing) continue;
+    if (one(db, 'SELECT id FROM defects WHERE idempotency_key = ?', [defectKey])) continue;
     const id = newId();
-    const reportedAt = nowIso();
-    const notes = item.notes.trim() || 'Safety-critical checklist item failed.';
-    insert.run(
-      id,
-      vehicleId,
-      item.component_id,
-      item.category_id,
-      item.prompt.trim(),
-      notes,
-      actor.id,
-      reportedAt,
-      runId,
-      item.id,
-      defectKey,
+    db.run(
+      `INSERT INTO defects (
+        id, vehicle_id, component_id, category_id, location_note, severity, notes, status,
+        reported_by_user_id, reported_at, resolved_at, resolution_notes,
+        checklist_run_id, checklist_run_item_id, idempotency_key
+      ) VALUES (?, ?, ?, ?, ?, 'critical', ?, 'open', ?, ?, NULL, '', ?, ?, ?)`,
+      [
+        id,
+        vehicleId,
+        item.component_id,
+        item.category_id,
+        item.prompt.trim(),
+        item.notes.trim() || 'Safety-critical checklist item failed.',
+        actor.id,
+        nowIso(),
+        runId,
+        item.id,
+        defectKey,
+      ],
     );
     audit(db, {
       actorUserId: actor.id,
@@ -470,31 +436,4 @@ function openCriticalDefectsForSafetyFails(
       },
     });
   }
-}
-
-function safetyUnresolved(db: DatabaseSync, runId: string): { pending: number; notChecked: number } {
-  const row = one<{ pending: number; not_checked: number }>(
-    db,
-    `SELECT
-       COALESCE(SUM(CASE WHEN t.safety_critical = 1 AND i.result = 'pending' THEN 1 ELSE 0 END), 0) AS pending,
-       COALESCE(SUM(CASE WHEN t.safety_critical = 1 AND i.result = 'not_checked' THEN 1 ELSE 0 END), 0) AS not_checked
-     FROM checklist_run_items i
-     JOIN checklist_template_items t ON t.id = i.template_item_id
-     WHERE i.run_id = ?`,
-    [runId],
-  );
-  return { pending: row?.pending ?? 0, notChecked: row?.not_checked ?? 0 };
-}
-
-function insertRunEvent(
-  db: DatabaseSync,
-  runId: string,
-  eventType: 'started' | 'completed' | 'abandoned',
-  actorUserId: string,
-  createdAt: string,
-): void {
-  db.prepare(
-    `INSERT INTO checklist_run_events (id, run_id, event_type, actor_user_id, created_at, notes)
-     VALUES (?, ?, ?, ?, ?, '')`,
-  ).run(newId(), runId, eventType, actorUserId, createdAt);
 }

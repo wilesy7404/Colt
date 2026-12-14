@@ -25,6 +25,7 @@ import { actor, tempDb } from './helpers.ts';
 function readyCar(db: ReturnType<typeof tempDb>) {
   const admin = actor(db, 'admin');
   const crew = actor(db, 'crew');
+  db.run(`UPDATE maintenance_rules SET rule_status = 'retired' WHERE name = 'Wheel studs'`);
   const vehicleId = (db.prepare('SELECT id FROM vehicles').get() as { id: string }).id;
   const part = createPart(db, admin, {
     catalogNumber: `PAD-${crypto.randomUUID().slice(0, 8)}`,
@@ -67,6 +68,9 @@ function readyCar(db: ReturnType<typeof tempDb>) {
     requiredSignoffs: ['work_completed'],
     procedureSource: 'Test source only. Not an approved service interval.',
     procedureRevision: 'test',
+    sourceType: 'team policy',
+    policyText: '',
+    lifeRequirement: 'not stated',
     safetyCritical: true,
     ruleStatus: 'active',
     illustrativeDraft: false,

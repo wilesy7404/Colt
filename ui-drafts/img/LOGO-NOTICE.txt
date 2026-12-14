@@ -1,0 +1,10 @@
+Team mark (DM Racing) supplied by Colton via Sarg, 2026-12-14. Do not modify.
+
+The wordmark text is Archivo (SIL OFL 1.1) converted to outlines. No Archivo font file is bundled.
+Full license: ../fonts/OFL-archivo.txt
+
+Copyright 2020 The Archivo Project Authors (https://github.com/Omnibus-Type/Archivo)
+
+This Font Software is licensed under the SIL Open Font License, Version 1.1.
+This license is available with a FAQ at:
+http://scripts.sil.org/OFL

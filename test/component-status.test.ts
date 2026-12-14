@@ -25,6 +25,7 @@ import { actor, api, login, studFixture, studPayload, tempDb, withServer } from 
 test('component status is derived from installations, assessment, defects, and the latest result', () => {
   const db = tempDb();
   const admin = actor(db, 'admin');
+  db.run(`UPDATE maintenance_rules SET rule_status = 'retired' WHERE name = 'Wheel studs'`);
   const vehicleId = (db.prepare('SELECT id FROM vehicles').get() as { id: string }).id;
   const part = createPart(db, admin, {
     catalogNumber: 'PAD-VIEW',
@@ -66,6 +67,9 @@ test('component status is derived from installations, assessment, defects, and t
     requiredSignoffs: ['work_completed'],
     procedureSource: 'Test source only. Not an approved service interval.',
     procedureRevision: 'test',
+    sourceType: 'team policy',
+    policyText: '',
+    lifeRequirement: 'not stated',
     safetyCritical: true,
     ruleStatus: 'active',
     illustrativeDraft: false,
@@ -243,6 +247,9 @@ test('component status is derived from installations, assessment, defects, and t
     requiredSignoffs: ['work_completed'],
     procedureSource: 'Test source only. Not an approved service interval.',
     procedureRevision: 'test',
+    sourceType: 'team policy',
+    policyText: '',
+    lifeRequirement: 'not stated',
     safetyCritical: false,
     ruleStatus: 'active',
     illustrativeDraft: false,
@@ -295,6 +302,7 @@ test('component status is derived from installations, assessment, defects, and t
       payload: studPayload(fixture.kit, studAdmin.id, { lapReading: 10, engineHoursReading: 1 }),
     }).id,
   );
+  studDb.run(`UPDATE maintenance_rules SET rule_status = 'retired' WHERE name = 'Wheel studs' AND id != ?`, [fixture.rule.id]);
   const studs = componentStatus(studDb, fixture.vehicle.id);
   const leftFront = studs.areas.find((area) => area.corner === 'LF');
   assert.ok(leftFront);
