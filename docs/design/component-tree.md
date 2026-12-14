@@ -226,7 +226,7 @@ Existing category keys are marked so a reviewer can see which sample rows match 
 | `SAMPLE-safety` | | `safety` | system | | Safety |
 | `SAMPLE-body` | | `body` | system | | Body |
 
-The other three corners repeat the LF rows with `RF`, `LR`, and `RR`. They are the same kind of sample. Electrical, safety, and body have no children in this draft. Adding a child is an approval, not a guess. Brake fluid sits under brakes because that is its `group_key` today. Moving it under fluids is a re-parent after approval, not a second parent.
+The other three corners repeat the LF rows with `RF`, `LR`, and `RR`. They are the same kind of sample. Electrical, safety, and body have no children in this draft. Adding a child is an approval, not a guess. Brake fluid sits under brakes in this early sketch because that is its `group_key` today. Section 13 is the owner’s serviceable tree and replaces that parent, along with the coilover-spring-top-mount shape and the separate wheel-stud root.
 
 ## 7. Identity, OEM numbers, and verification
 
@@ -383,7 +383,86 @@ The database holds this car. `*.sqlite*` is already gitignored. Also never commi
 
 The tree and the part page work with no OEM data. A node is complete with a display name, a position when it has one, an optional tag id, the rollup status, and its history, defects, and checklist results. Create, tag, inspect, and replace do not read brand, part number, or OEM number. Those three are optional enrichment. Empty enrichment is a blank field. It is not an error, a warning, `needs_action`, `watch`, or `no_data`.
 
-Which systems appear first, and which extra fields the page shows, wait on the owner (open questions).
+Which systems appear first, and which extra fields the page shows, wait on the owner (open questions). Section 13 names the serviceable systems. It does not choose page order beyond that list.
+
+## 13. Bare-bones serviceable tree (owner spec)
+
+This is the serviceable tree, not a full catalog. Generic names only. No brand, no part number, and no statement of what is fitted on the car. Section 8 stays a fictional fitment drill. It is not this tree.
+
+The other side of each L row repeats with the matching position. Front side L is `LF` and front side R is `RF`. Rear side L is `LR` and rear side R is `RR`, the same corner codes as hubs and stud sets. Fuel pumps are not wheel corners: a pump node carries `L` or `R`, and a second in-tank pump is another node. The position check gains `L` and `R` for that case. Listing the position pattern does not mean both pumps are on the car.
+
+| Stable key | Parent | Position | Kind | Name |
+| --- | --- | --- | --- | --- |
+| `engine` | | | system | Engine |
+| `engine.oil` | `engine` | | fluid | Engine oil |
+| `engine.oil-filter` | `engine` | | slot | Oil filter |
+| `engine.belts` | `engine` | | slot | Belts |
+| `engine.pulleys` | `engine` | | slot | Pulleys |
+| `fuel` | | | system | Fuel |
+| `fuel.tank` | `fuel` | | slot | Fuel tank |
+| `fuel.pump` | `fuel` | `L` | slot | Fuel pump |
+| `exhaust` | | | assembly | Exhaust |
+| `driveshaft` | | | slot | Driveshaft |
+| `rear-diff` | | | system | Rear diff |
+| `rear-diff.unit` | `rear-diff` | | slot | Rear diff |
+| `rear-diff.fluid` | `rear-diff` | | fluid | Diff fluid |
+| `rear-axle` | | | system | Rear axle |
+| `rear-axle.l` | `rear-axle` | `LR` | slot | Rear axle L |
+| `rear-hub` | | | system | Rear hub |
+| `rear-hub.l` | `rear-hub` | `LR` | assembly | Rear hub L |
+| `rear-hub.l.stud-set` | `rear-hub.l` | `LR` | sealed_stud_set | Rear hub L stud set |
+| `rear-suspension` | | | system | Rear suspension |
+| `rear-suspension.l` | `rear-suspension` | `LR` | assembly | Rear suspension L |
+| `rear-suspension.l.arms` | `rear-suspension.l` | `LR` | slot | Arms |
+| `rear-suspension.l.coilover` | `rear-suspension.l` | `LR` | slot | Coilover |
+| `rear-brakes` | | | system | Rear brakes |
+| `rear-brakes.l` | `rear-brakes` | `LR` | assembly | Rear brakes L |
+| `rear-brakes.l.rotor` | `rear-brakes.l` | `LR` | slot | Rotor |
+| `rear-brakes.l.pads` | `rear-brakes.l` | `LR` | slot | Pads |
+| `rear-brakes.l.caliper` | `rear-brakes.l` | `LR` | slot | Caliper |
+| `front-suspension` | | | system | Front suspension |
+| `front-suspension.l` | `front-suspension` | `LF` | assembly | Front suspension L |
+| `front-suspension.l.arms` | `front-suspension.l` | `LF` | slot | Arms |
+| `front-suspension.l.coilover` | `front-suspension.l` | `LF` | slot | Coilover |
+| `front-hub` | | | system | Front hub |
+| `front-hub.l` | `front-hub` | `LF` | assembly | Front hub L |
+| `front-hub.l.stud-set` | `front-hub.l` | `LF` | sealed_stud_set | Front hub L stud set |
+| `front-brakes` | | | system | Front brakes |
+| `front-brakes.l` | `front-brakes` | `LF` | assembly | Front brakes L |
+| `front-brakes.l.rotor` | `front-brakes.l` | `LF` | slot | Rotor |
+| `front-brakes.l.pads` | `front-brakes.l` | `LF` | slot | Pads |
+| `front-brakes.l.caliper` | `front-brakes.l` | `LF` | slot | Caliper |
+| `fluids` | | | system | Fluids |
+| `fluids.brake-fluid` | `fluids` | | fluid | Brake fluid |
+| `fluids.coolant` | `fluids` | | fluid | Coolant |
+
+Engine oil and diff fluid are taggable nodes under Engine and Rear diff. Brake fluid and coolant are the Fluids nodes. Further routine engine items are added only when the owner names them. An oil cooler, if fitted, is an `added` child of Engine (section 8). It is not in the table.
+
+Intake and exhaust manifolds are not nodes. Work on them is recorded on Engine. There is no front axle node. Rear diff has no bushing nodes: solid-mount bushings are treated as never replaced. The coilover is one node (shock and spring), not a spring child and not a top mount. Exhaust is one assembly. What sits under it is open. The stud set on each hub stays one sealed set of five. It is not five stud nodes, and it is not a separate top-level system.
+
+**What this replaces.** Section 6’s single suspension tree, coilover-plus-spring-plus-top-mount, brake-pad assembly, fluids list, combined engine-and-drivetrain root, and `wheel-studs` root are an earlier sketch. Section 13 is the tree to build. Brake fluid’s parent is Fluids, not Brakes. Section 8’s strut, spring, and bushing rows show the fitment rules only. They are not serviceable nodes in this spec. Catalog categories that this list does not name, including transmission fluid and tires, stay category rows. They are not nodes here.
+
+### Wear
+
+`wear_measurements` is append-only. A row is `wear_pct` from 0 to 100, a required source or method string, `measured_at`, and `recorded_by_user_id`. The server writes the time and the signed-in user. A client-supplied user or time is dropped. Update and delete are refused. A measurement does not consume stock and does not move a service baseline.
+
+No row means the part shows NO DATA. That absence is not 100 and not `ok`. A stored 0 is a measurement someone entered. It is not the default for a blank part.
+
+A system shows the average of its measured serviceable descendants, and a count such as "3 of 7 measured". The count’s 7 is included descendants only. `removed`, `not_fitted`, and `replaced` nodes are left out of the average and out of the count. Unmeasured parts are left out of the average and still count in the 7. Grouping nodes are not averaged as if they were parts. The driveshaft, the diff unit, a coilover, and a stud set are parts. The average is not an average of child averages.
+
+The system indicator is the worst included child status, not the average. A red or amber child shows on the system when the average is low. Thresholds that turn a percentage into red or amber are per node kind, null until an administrator sets them, edited only by an administrator, and audited. This doc seeds no threshold numbers. A later sample row is labeled `SAMPLE — not a wear threshold` and is not policy.
+
+Wear becomes a status word only when that kind has both thresholds and the latest measurement:
+
+| Latest `wear_pct` | Wear word |
+| --- | --- |
+| No measurement | `no_data` |
+| Measurement, thresholds null | `no_data` (the percentage may still be shown) |
+| At or above red | `needs_action` |
+| At or above amber, below red | `watch` |
+| Below amber | `ok` |
+
+The node’s status is the worst of that wear word and the section 2 word (inspections, intervals, checklist, defects), ordered `needs_action` > `watch` > `no_data` > `ok`. A defect does not write `wear_pct`. Wear does not close a defect. An open critical defect is still `needs_action` when wear is `ok` or missing. Missing wear on any included child keeps the system off `ok`.
 
 ## Open questions / decisions needed
 
@@ -391,10 +470,10 @@ Which systems appear first, and which extra fields the page shows, wait on the o
 2. **Tree schema number** once that choice is made.
 3. **Max depth 8.** Confirm or replace the cap.
 4. **Status map.** Confirm `approaching` and `needs_review` as `watch`, and safety-item pending as `needs_action`.
-5. **Brake fluid's parent.** `brakes` (today's group) or `fluids`. One parent either way.
+5. **Brake fluid's parent.** Section 13 puts it under Fluids. Confirm that against today's `brakes` group key.
 6. **Four stud-set nodes in the migration,** or only after this sample is approved.
-7. **Which sample rows are real.** Coilover, spring, top mount, electrical, safety, and body are unapproved shapes. Corner slots for pads, rotors, and tires are the shape in `docs/test-plans/components-and-maintenance.md`, and that plan is still future work.
-8. **Engine and drivetrain** are one category id today (`engine-drivetrain`). The sample keeps that single root. Splitting them is a new pair of roots, not a map of an existing key.
+7. **Which sample rows are real.** Section 6’s spring, top mount, electrical, safety, and body rows are not the section 13 tree. The coilover there is one node per side. Tires stay a category until the owner adds them.
+8. **Engine and drivetrain** are one category id today (`engine-drivetrain`). Section 13 splits the serviceable tree into Engine, Fuel, Exhaust, Driveshaft, and Rear diff. That split is not a map of the old key.
 9. **Other systems** (steering, fuel, clutch, cooling hardware distinct from coolant) are not listed because this repo does not say they are on the car.
 10. **Retired nodes left out of the parent rollup,** and retire refused while a child is live or an install is active.
 11. **Default `depth=1`.**
@@ -406,8 +485,11 @@ Which systems appear first, and which extra fields the page shows, wait on the o
 17. **Check digit.** This design prints `DM-` plus six digits and no check digit. Confirm before labels are ordered.
 18. **Race-day tag assign.** Lookup is allowed. Assign, move, and retire are admin. Confirm if a pre-printed tag may be stuck on during a race-day job.
 19. **`data/local/` gitignore.** The line is proposed. This branch does not add it.
-20. **Which systems come first.** The owner has not said which systems the tree and the part pages should show before the others.
-21. **Which fields the part page shows.** The minimum is display name, position, optional tag, rollup status, history, defects, and checklist results. Anything beyond that is pending owner input. OEM, brand, and part number stay optional either way.
+20. **Which systems come first.** Section 13 is the serviceable set, in the order listed. Page order beyond that list is still open.
+21. **Which fields the part page shows.** The minimum is display name, position, optional tag, rollup status, history, defects, and checklist results. Wear percentage and the measured count are the section 13 additions. Anything else is pending. OEM, brand, and part number stay optional.
+22. **Exhaust model.** Section 13 is one assembly node. What belongs under it is pending.
+23. **Wear method per kind.** Each measurement stores a source or method string. Which method applies to pads, rotors, fluid, studs, and the other kinds is pending. This doc does not name one.
+24. **Wear thresholds.** Red and amber are per kind, administrator-set, and audited. No number is seeded. The owner’s values are pending, as is how wear will be measured before those values exist.
 
 ## Limitations
 
@@ -428,4 +510,7 @@ Which systems appear first, and which extra fields the page shows, wait on the o
 - Untagged parts do not change status. Tag counts are a separate pair of numbers.
 - The local build file is not implemented. Until `data/local/` is ignored, a real sheet placed there could be committed by mistake. Do not add that file.
 - VIN, trim, and build month are unknown. The OEM map in section 7 is a shape, not a catalog for a confirmed car.
-- The part page's extra fields, and which systems come first, are not chosen. Section 12 is the minimum that already works.
+- The part page's extra fields are not chosen. Section 12 is the minimum that already works. Section 13 adds wear and the measured count on top of that minimum.
+- Section 13 is a serviceable list, not the whole car. It omits manifolds, front axles, and diff bushings on purpose. It has no brands and no fitment for the real car.
+- No wear percentage and no red or amber number appear in this doc. A measurement with no threshold stays `no_data`. The average cannot hide a worse child.
+- Section 6 and the bushing rows in section 8 are earlier sketches. Where they disagree with section 13, section 13 is the tree.
