@@ -27,13 +27,13 @@ export const WHEEL_STUD_POLICY_TEXT =
 export const WHEEL_STUD_LIFE_REQUIREMENT = 'none required' as const;
 
 export const LUG_NUT_TORQUE_KEY = 'lug_nut_torque';
-/** First seeded revision. Its source text is the superseded 2004 page label. */
 export const LUG_NUT_TORQUE_REVISION = 'v1';
-/** Source-only revision. The stored torque value stays 80 ft-lb. */
+/** Revision id for an administrator replacing a stored 2004 page label. Not seeded. */
 export const LUG_NUT_TORQUE_SOURCE_REVISION = '2003-manual-p6-5';
 export const LUG_NUT_TORQUE_VALUE = '80';
 export const LUG_NUT_TORQUE_UNIT = 'ft-lb';
 export const LUG_NUT_TORQUE_SOURCE_TYPE = 'owner manual' as const;
+/** Previous citation. The seed does not write this. An existing row keeps it until an administrator posts a revision. */
 export const LUG_NUT_TORQUE_SOURCE_PRIOR =
   "2004 Nissan 350Z owner's manual p. 6-6 (third-party copy on carmanualsonline.info, not Nissan-hosted), 80 ft-lb (108 N·m); value approved by Colton Wiles on 2026-10-25";
 export const LUG_NUT_TORQUE_SOURCE =
@@ -88,8 +88,7 @@ type SpecRow = {
   approved_on: string;
   decision_label: string;
   supersedes_id: string | null;
-  created_by_user_id: string | null;
-  system_generated: number;
+  created_by_user_id: string;
   created_at: string;
 };
 
@@ -108,7 +107,6 @@ export function mapSpec(row: SpecRow) {
     decisionLabel: row.decision_label,
     supersedesId: row.supersedes_id,
     createdByUserId: row.created_by_user_id,
-    systemGenerated: row.system_generated === 1,
     createdAt: row.created_at,
   };
 }
@@ -177,8 +175,8 @@ export function reviseSpec(
       db.run(
         `INSERT INTO spec_values (
           id, value_key, revision, value_text, unit, source_type, source, approved_by, approved_on,
-          decision_label, supersedes_id, created_by_user_id, system_generated, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+          decision_label, supersedes_id, created_by_user_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           id,
           valueKey,
@@ -215,27 +213,15 @@ export function seedProvenance(db: Store): void {
     db,
     `SELECT id FROM users WHERE role = 'administrator' AND active = 1 ORDER BY created_at LIMIT 1`,
   );
-  if (admin) {
-    const existingRule = one<{ id: string }>(db, 'SELECT id FROM maintenance_rules WHERE procedure_source = ?', [
-      WHEEL_STUD_PROCEDURE_SOURCE,
-    ]);
-    const existingSpec = one<{ id: string }>(db, 'SELECT id FROM spec_values WHERE value_key = ?', [LUG_NUT_TORQUE_KEY]);
-    if (!existingRule || !existingSpec) {
-      seedMissingProvenance(db, admin.id, existingRule?.id, existingSpec?.id);
-    }
-  }
-  appendLugNutTorqueSourceRevision(db);
-}
-
-function seedMissingProvenance(
-  db: Store,
-  adminId: string,
-  existingRuleId: string | undefined,
-  existingSpecId: string | undefined,
-): void {
+  if (!admin) return;
+  const existingRule = one<{ id: string }>(db, 'SELECT id FROM maintenance_rules WHERE procedure_source = ?', [
+    WHEEL_STUD_PROCEDURE_SOURCE,
+  ]);
+  const existingSpec = one<{ id: string }>(db, 'SELECT id FROM spec_values WHERE value_key = ?', [LUG_NUT_TORQUE_KEY]);
+  if (existingRule && existingSpec) return;
   const createdAt = nowIso();
   withTransaction(db, () => {
-    if (!existingRuleId) {
+    if (!existingRule) {
       const id = newId();
       db.run(
         `INSERT INTO maintenance_rules (
@@ -254,26 +240,26 @@ function seedMissingProvenance(
           WHEEL_STUD_SOURCE_TYPE,
           WHEEL_STUD_POLICY_TEXT,
           WHEEL_STUD_LIFE_REQUIREMENT,
-          adminId,
+          admin.id,
           createdAt,
           createdAt,
         ],
       );
       audit(db, {
-        actorUserId: adminId,
+        actorUserId: admin.id,
         action: 'rule_created',
         entityType: 'maintenance_rule',
         entityId: id,
         after: { name: WHEEL_STUD_RULE_NAME, sourceType: WHEEL_STUD_SOURCE_TYPE, seeded: true },
       });
     }
-    if (!existingSpecId) {
+    if (!existingSpec) {
       const id = newId();
       db.run(
         `INSERT INTO spec_values (
           id, value_key, revision, value_text, unit, source_type, source, approved_by, approved_on,
-          decision_label, supersedes_id, created_by_user_id, system_generated, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, ?)`,
+          decision_label, supersedes_id, created_by_user_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
         [
           id,
           LUG_NUT_TORQUE_KEY,
@@ -281,81 +267,21 @@ function seedMissingProvenance(
           LUG_NUT_TORQUE_VALUE,
           LUG_NUT_TORQUE_UNIT,
           LUG_NUT_TORQUE_SOURCE_TYPE,
-          LUG_NUT_TORQUE_SOURCE_PRIOR,
+          LUG_NUT_TORQUE_SOURCE,
           LUG_NUT_TORQUE_APPROVED_BY,
           LUG_NUT_TORQUE_APPROVED_ON,
           LUG_NUT_TORQUE_DECISION,
-          adminId,
+          admin.id,
           createdAt,
         ],
       );
       audit(db, {
-        actorUserId: adminId,
+        actorUserId: admin.id,
         action: 'spec_value_revised',
         entityType: 'spec_value',
         entityId: id,
         after: { valueKey: LUG_NUT_TORQUE_KEY, revision: LUG_NUT_TORQUE_REVISION, seeded: true },
       });
     }
-  });
-}
-
-/**
- * Appends the 2003 owner's-manual source when the current lug-torque row is still
- * the 2004 page label at 80 ft-lb. The new row has no user. A changed value or a
- * different source is left as the administrator saved it.
- */
-export function appendLugNutTorqueSourceRevision(db: Store): void {
-  const columns = db.many<{ name: string }>('PRAGMA table_info(spec_values)');
-  if (!columns.some((column) => column.name === 'system_generated')) return;
-  const previous = one<SpecRow>(
-    db,
-    `SELECT * FROM spec_values s
-     WHERE s.value_key = ?
-       AND NOT EXISTS (SELECT 1 FROM spec_values newer WHERE newer.supersedes_id = s.id)
-     ORDER BY created_at DESC
-     LIMIT 1`,
-    [LUG_NUT_TORQUE_KEY],
-  );
-  if (!previous) return;
-  if (previous.source !== LUG_NUT_TORQUE_SOURCE_PRIOR) return;
-  if (previous.value_text !== LUG_NUT_TORQUE_VALUE || previous.unit !== LUG_NUT_TORQUE_UNIT) return;
-  const already = one<{ id: string }>(db, 'SELECT id FROM spec_values WHERE value_key = ? AND revision = ?', [
-    LUG_NUT_TORQUE_KEY,
-    LUG_NUT_TORQUE_SOURCE_REVISION,
-  ]);
-  if (already) return;
-  const id = newId();
-  const createdAt = nowIso();
-  withTransaction(db, () => {
-    db.run(
-      `INSERT INTO spec_values (
-        id, value_key, revision, value_text, unit, source_type, source, approved_by, approved_on,
-        decision_label, supersedes_id, created_by_user_id, system_generated, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 1, ?)`,
-      [
-        id,
-        LUG_NUT_TORQUE_KEY,
-        LUG_NUT_TORQUE_SOURCE_REVISION,
-        previous.value_text,
-        previous.unit,
-        previous.source_type,
-        LUG_NUT_TORQUE_SOURCE,
-        previous.approved_by,
-        previous.approved_on,
-        previous.decision_label,
-        previous.id,
-        createdAt,
-      ],
-    );
-    const stored = one<SpecRow>(db, 'SELECT * FROM spec_values WHERE id = ?', [id]);
-    audit(db, {
-      actorUserId: null,
-      action: 'spec_value_revised',
-      entityType: 'spec_value',
-      entityId: id,
-      before: mapSpec(previous),
-      after: stored ? mapSpec(stored) : null,
-    });
   });
 }

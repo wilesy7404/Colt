@@ -446,12 +446,9 @@ CREATE TABLE spec_values (
   approved_on TEXT NOT NULL CHECK (length(trim(approved_on)) > 0),
   decision_label TEXT NOT NULL DEFAULT '',
   supersedes_id TEXT REFERENCES spec_values(id),
-  created_by_user_id TEXT REFERENCES users(id),
-  system_generated INTEGER NOT NULL DEFAULT 0 CHECK (system_generated IN (0, 1)),
+  created_by_user_id TEXT NOT NULL REFERENCES users(id),
   created_at TEXT NOT NULL,
-  UNIQUE (value_key, revision),
-  CHECK (created_by_user_id IS NOT NULL OR system_generated = 1),
-  CHECK (system_generated = 0 OR created_by_user_id IS NULL)
+  UNIQUE (value_key, revision)
 );
 
 CREATE TABLE audit_records (
@@ -562,4 +559,4 @@ CREATE INDEX idx_top_ups_part ON top_ups(part_id);
 CREATE INDEX idx_checklist_run_events_run ON checklist_run_events(run_id);
 CREATE UNIQUE INDEX idx_defects_idempotency_key ON defects(idempotency_key) WHERE idempotency_key IS NOT NULL;
 
-INSERT INTO schema_meta (key, value) VALUES ('schema_version', '9');
+INSERT INTO schema_meta (key, value) VALUES ('schema_version', '8');

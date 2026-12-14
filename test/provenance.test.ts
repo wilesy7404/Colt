@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict';
+import type { AddressInfo } from 'node:net';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { assessVehicle } from '../src/assessment.ts';
-import { prepareDatabase } from '../src/bootstrap.ts';
+import { createApp } from '../src/app.ts';
+import { hashPassword, LOCAL_DEV_ADMIN_PASSWORD } from '../src/auth.ts';
 import { SCHEMA_VERSION, migrate, openDatabase, openUnmigrated } from '../src/db.ts';
 import { createPart, setPartCatalogNumber } from '../src/inventory.ts';
 import { createDraftTransaction, createRule, listRules, recordInspection, commitTransaction } from '../src/maintenance.ts';
 import {
-  appendLugNutTorqueSourceRevision,
-  derivedDisplay,
   LUG_NUT_TORQUE_SOURCE,
   LUG_NUT_TORQUE_SOURCE_PRIOR,
   LUG_NUT_TORQUE_SOURCE_REVISION,
@@ -84,11 +84,10 @@ test('torque carries its own provenance and an admin edit is a new revision', as
     assert.equal(current.status, 200);
     assert.equal(current.body.specValue.valueText, '80');
     assert.equal(current.body.specValue.unit, 'ft-lb');
-    assert.equal(current.body.specValue.revision, LUG_NUT_TORQUE_SOURCE_REVISION);
+    assert.equal(current.body.specValue.revision, 'v1');
     assert.equal(current.body.specValue.sourceType, 'owner manual');
     assert.equal(current.body.specValue.source, LUG_NUT_TORQUE_SOURCE);
-    assert.equal(current.body.specValue.systemGenerated, true);
-    assert.equal(current.body.specValue.createdByUserId, null);
+    assert.equal(typeof current.body.specValue.createdByUserId, 'string');
     assert.equal(current.body.specValue.approvedBy, 'Colton Wiles');
     assert.equal(current.body.specValue.approvedOn, '2026-10-25');
     assert.equal(current.body.specValue.decisionLabel, 'Colton decision 2026-10-25');
@@ -124,8 +123,7 @@ test('torque carries its own provenance and an admin edit is a new revision', as
     ) as { id: string; revision: string; supersedes_id: string | null }[];
     const byRevision = new Map(rows.map((row) => [row.revision, row]));
     assert.equal(byRevision.get('v1')?.supersedes_id, null);
-    assert.equal(byRevision.get(LUG_NUT_TORQUE_SOURCE_REVISION)?.supersedes_id, byRevision.get('v1')?.id);
-    assert.equal(byRevision.get('v2')?.supersedes_id, byRevision.get(LUG_NUT_TORQUE_SOURCE_REVISION)?.id);
+    assert.equal(byRevision.get('v2')?.supersedes_id, byRevision.get('v1')?.id);
     const audit = db.one(
       `SELECT actor_user_id FROM audit_records WHERE action = 'spec_value_revised' AND after_json LIKE '%"revision":"v2"%'`,
     ) as { actor_user_id: string };
@@ -134,148 +132,75 @@ test('torque carries its own provenance and an admin edit is a new revision', as
   });
 });
 
-test('the 2003 lug source is shown and the 2004 label stays in history at 80 ft-lb', () => {
-  const db = tempDb();
-  const rows = db.many(
-    `SELECT id, revision, source, value_text, unit, system_generated, created_by_user_id, supersedes_id
-     FROM spec_values WHERE value_key = 'lug_nut_torque'`,
-  ) as {
-    id: string;
-    revision: string;
-    source: string;
-    value_text: string;
-    unit: string;
-    system_generated: number;
-    created_by_user_id: string | null;
-    supersedes_id: string | null;
-  }[];
-  assert.equal(rows.length, 2);
-  const prior = rows.find((row) => row.revision === 'v1');
-  const current = rows.find((row) => row.revision === LUG_NUT_TORQUE_SOURCE_REVISION);
-  assert.ok(prior);
-  assert.ok(current);
-  assert.equal(prior.source, LUG_NUT_TORQUE_SOURCE_PRIOR);
-  assert.equal(prior.value_text, '80');
-  assert.equal(prior.unit, 'ft-lb');
-  assert.equal(prior.system_generated, 0);
-  assert.equal(typeof prior.created_by_user_id, 'string');
-  assert.equal(current.source, LUG_NUT_TORQUE_SOURCE);
-  assert.equal(current.value_text, '80');
-  assert.equal(current.unit, 'ft-lb');
-  assert.equal(current.system_generated, 1);
-  assert.equal(current.created_by_user_id, null);
-  assert.equal(current.supersedes_id, prior.id);
-  const derived = derivedDisplay(current.value_text, current.unit);
-  assert.equal(derived?.valueText, '108');
-  assert.equal(derived?.unit, 'N·m');
-  const audit = db.one(
-    `SELECT actor_user_id FROM audit_records WHERE action = 'spec_value_revised' AND entity_id = ?`,
-    [current.id],
-  ) as { actor_user_id: string | null };
-  assert.equal(audit.actor_user_id, null);
-  appendLugNutTorqueSourceRevision(db);
-  assert.equal((db.one(`SELECT COUNT(*) AS c FROM spec_values WHERE value_key = 'lug_nut_torque'`) as { c: number }).c, 2);
-  db.close();
-});
-
-test('a lug torque value other than 80 ft-lb does not receive the 2003 source revision', () => {
+test('an administrator applies the 2003 lug citation over the stored 2004 label', async () => {
   const db = openDatabase(':memory:');
   const now = '2026-01-01T00:00:00.000Z';
+  const adminId = 'user-admin';
   db.run(
     `INSERT INTO users (id, username, display_name, role, password_hash, active, created_at, updated_at)
-     VALUES ('user-guard', 'admin', 'Admin', 'administrator', 'hash', 1, ?, ?)`,
-    [now, now],
-  );
-  db.run(
-    `INSERT INTO spec_values (
-      id, value_key, revision, value_text, unit, source_type, source, approved_by, approved_on,
-      decision_label, supersedes_id, created_by_user_id, system_generated, created_at
-    ) VALUES ('spec-guard', 'lug_nut_torque', 'v1', '90', 'ft-lb', 'owner manual', ?, 'Colton Wiles', '2026-10-25', 'Colton decision 2026-10-25', NULL, 'user-guard', 0, ?)`,
-    [LUG_NUT_TORQUE_SOURCE_PRIOR, now],
-  );
-  appendLugNutTorqueSourceRevision(db);
-  assert.equal((db.one(`SELECT COUNT(*) AS c FROM spec_values`) as { c: number }).c, 1);
-  assert.equal((db.one(`SELECT value_text, source FROM spec_values`) as { value_text: string; source: string }).value_text, '90');
-  assert.equal((db.one(`SELECT source FROM spec_values`) as { source: string }).source, LUG_NUT_TORQUE_SOURCE_PRIOR);
-  db.close();
-});
-
-test('an existing database keeps its vehicle year and records the 2003 source with no user', () => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'maint-v8-torque-'));
-  const dbPath = path.join(directory, 'v8.sqlite');
-  const db = openUnmigrated(dbPath);
-  const schema = fs
-    .readFileSync(new URL('../src/schema.sql', import.meta.url), 'utf8')
-    .replace(
-      `  created_by_user_id TEXT REFERENCES users(id),
-  system_generated INTEGER NOT NULL DEFAULT 0 CHECK (system_generated IN (0, 1)),
-  created_at TEXT NOT NULL,
-  UNIQUE (value_key, revision),
-  CHECK (created_by_user_id IS NOT NULL OR system_generated = 1),
-  CHECK (system_generated = 0 OR created_by_user_id IS NULL)`,
-      `  created_by_user_id TEXT NOT NULL REFERENCES users(id),
-  created_at TEXT NOT NULL,
-  UNIQUE (value_key, revision)`,
-    )
-    .replace("('schema_version', '9')", "('schema_version', '8')");
-  db.exec(schema);
-  db.exec(fs.readFileSync(new URL('../src/triggers.sql', import.meta.url), 'utf8'));
-  const now = '2026-01-01T00:00:00.000Z';
-  db.run(
-    `INSERT INTO users (id, username, display_name, role, password_hash, active, created_at, updated_at)
-     VALUES ('user-8', 'admin', 'Admin', 'administrator', 'hash', 1, ?, ?)`,
-    [now, now],
-  );
-  db.run(
-    `INSERT INTO vehicles (
-      id, name, year, make, model, notes, laps_total, engine_hours_total, usage_tracking_started_at, created_at, updated_at
-    ) VALUES ('veh-8', '350Z', 2004, 'Nissan', '350Z', 'already seeded', NULL, NULL, NULL, ?, ?)`,
-    [now, now],
+     VALUES (?, 'admin', 'Administrator', 'administrator', ?, 1, ?, ?)`,
+    [adminId, hashPassword(LOCAL_DEV_ADMIN_PASSWORD), now, now],
   );
   db.run(
     `INSERT INTO spec_values (
       id, value_key, revision, value_text, unit, source_type, source, approved_by, approved_on,
       decision_label, supersedes_id, created_by_user_id, created_at
-    ) VALUES ('spec-8', 'lug_nut_torque', 'v1', '80', 'ft-lb', 'owner manual', ?, 'Colton Wiles', '2026-10-25', 'Colton decision 2026-10-25', NULL, 'user-8', ?)`,
-    [LUG_NUT_TORQUE_SOURCE_PRIOR, now],
+    ) VALUES ('spec-2004', 'lug_nut_torque', 'v1', '80', 'ft-lb', 'owner manual', ?, 'Colton Wiles', '2026-10-25', 'Colton decision 2026-10-25', NULL, ?, ?)`,
+    [LUG_NUT_TORQUE_SOURCE_PRIOR, adminId, now],
   );
-  db.close();
-
-  const opened = prepareDatabase(dbPath).db;
-  assert.equal((opened.one(`SELECT year FROM vehicles WHERE id = 'veh-8'`) as { year: number }).year, 2004);
-  const rows = opened.many(
-    `SELECT id, revision, source, value_text, system_generated, created_by_user_id, supersedes_id
-     FROM spec_values WHERE value_key = 'lug_nut_torque'`,
-  ) as {
-    id: string;
-    revision: string;
-    source: string;
-    value_text: string;
-    system_generated: number;
-    created_by_user_id: string | null;
-    supersedes_id: string | null;
-  }[];
-  const prior = rows.find((row) => row.revision === 'v1');
-  const current = rows.find((row) => row.revision === LUG_NUT_TORQUE_SOURCE_REVISION);
-  assert.ok(prior);
-  assert.ok(current);
-  assert.equal(prior.source, LUG_NUT_TORQUE_SOURCE_PRIOR);
-  assert.equal(prior.value_text, '80');
-  assert.equal(prior.system_generated, 0);
-  assert.equal(prior.created_by_user_id, 'user-8');
-  assert.equal(current.source, LUG_NUT_TORQUE_SOURCE);
-  assert.equal(current.value_text, '80');
-  assert.equal(current.system_generated, 1);
-  assert.equal(current.created_by_user_id, null);
-  assert.equal(current.supersedes_id, prior.id);
-  const audit = opened.one(
-    `SELECT actor_user_id FROM audit_records WHERE entity_type = 'spec_value' AND entity_id = (
-       SELECT id FROM spec_values WHERE revision = ?
-     )`,
-    [LUG_NUT_TORQUE_SOURCE_REVISION],
-  ) as { actor_user_id: string | null };
-  assert.equal(audit.actor_user_id, null);
-  opened.close();
+  const server = createApp(db);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const address = server.address() as AddressInfo;
+  const base = `http://127.0.0.1:${address.port}`;
+  try {
+    const token = await login(base, 'admin');
+    const revised = await api(base, token, 'POST', '/api/spec-values/lug_nut_torque/revisions', {
+      revision: LUG_NUT_TORQUE_SOURCE_REVISION,
+      valueText: '80',
+      unit: 'ft-lb',
+      sourceType: 'owner manual',
+      source: LUG_NUT_TORQUE_SOURCE,
+      approvedBy: 'Colton Wiles',
+      approvedOn: '2026-10-25',
+    });
+    assert.equal(revised.status, 201);
+    assert.equal(revised.body.specValue.valueText, '80');
+    assert.equal(revised.body.specValue.unit, 'ft-lb');
+    assert.equal(revised.body.specValue.derived.valueText, '108');
+    assert.equal(revised.body.specValue.source, LUG_NUT_TORQUE_SOURCE);
+    assert.equal(revised.body.specValue.revision, LUG_NUT_TORQUE_SOURCE_REVISION);
+    assert.equal(revised.body.specValue.createdByUserId, adminId);
+    const rows = db.many(
+      `SELECT id, revision, source, value_text, supersedes_id, created_by_user_id
+       FROM spec_values WHERE value_key = 'lug_nut_torque'`,
+    ) as {
+      id: string;
+      revision: string;
+      source: string;
+      value_text: string;
+      supersedes_id: string | null;
+      created_by_user_id: string;
+    }[];
+    const prior = rows.find((row) => row.revision === 'v1');
+    const current = rows.find((row) => row.revision === LUG_NUT_TORQUE_SOURCE_REVISION);
+    assert.ok(prior);
+    assert.ok(current);
+    assert.equal(prior.source, LUG_NUT_TORQUE_SOURCE_PRIOR);
+    assert.equal(prior.value_text, '80');
+    assert.equal(prior.supersedes_id, null);
+    assert.equal(current.source, LUG_NUT_TORQUE_SOURCE);
+    assert.equal(current.value_text, '80');
+    assert.equal(current.supersedes_id, prior.id);
+    assert.equal(current.created_by_user_id, adminId);
+    const audit = db.one(
+      `SELECT actor_user_id FROM audit_records WHERE action = 'spec_value_revised' AND entity_id = ?`,
+      [current.id],
+    ) as { actor_user_id: string };
+    assert.equal(audit.actor_user_id, adminId);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    db.close();
+  }
 });
 
 test('a new rule must name a source type, and unspecified cannot be saved again', () => {

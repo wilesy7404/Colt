@@ -1,6 +1,6 @@
 # Wheel studs on a 2003 Nissan 350Z
 
-This car is a 2003 Nissan 350Z (owner correction 2026-12-14). Nissan maintenance-schedule pages cited below are the 2004 model-year pages as previously fetched.
+This car is a 2003 Nissan 350Z. Some cited sources are for the 2004 model year; those citations keep the year the source published.
 
 Research date: 2026-10-25. On that date every URL in the source table was requested again. A plain client got HTTP 403 from `members.drivenasa.com` (the CCR PDF), `www.arp-bolts.com`, `community.drivenasa.com`, `carmanualsonline.info`, and `z1motorsports.com`. Each of those pages was then read from a successful page fetch the same day. The CCR file header is **2026.3 EDITION** (`https://members.drivenasa.com/rules/ccr.pdf`), and sections 11.4.2, 11.4.3, 15.18, and 16.3 were read in that file. Every other source-table URL returned HTTP 200. The old 2025.4 S3 URL (`https://nasa-assets.s3.amazonaws.com/document/document/282/2025.4_NASACCR.pdf`) returned HTTP 403 on this pass and is not cited.
 
