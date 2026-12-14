@@ -109,6 +109,48 @@ BEGIN
   SELECT RAISE(ABORT, 'checklist results cannot be deleted');
 END;
 
+CREATE TRIGGER checklist_run_events_no_delete
+BEFORE DELETE ON checklist_run_events
+BEGIN
+  SELECT RAISE(ABORT, 'checklist run history cannot be deleted');
+END;
+
+CREATE TRIGGER checklist_run_events_append_only
+BEFORE UPDATE ON checklist_run_events
+BEGIN
+  SELECT RAISE(ABORT, 'checklist run history is append-only');
+END;
+
+CREATE TRIGGER top_ups_no_delete
+BEFORE DELETE ON top_ups
+BEGIN
+  SELECT RAISE(ABORT, 'top-up history cannot be deleted');
+END;
+
+CREATE TRIGGER top_ups_append_only
+BEFORE UPDATE ON top_ups
+BEGIN
+  SELECT RAISE(ABORT, 'top-up history is append-only');
+END;
+
+-- Migrated databases cannot gain a CHECK via ALTER TABLE. These triggers are the same
+-- allowed values as the CREATE TABLE check on a fresh database.
+CREATE TRIGGER rule_kind_allowed
+BEFORE INSERT ON maintenance_rules
+FOR EACH ROW
+WHEN NEW.rule_kind NOT IN ('vehicle', 'sealed_stud_set')
+BEGIN
+  SELECT RAISE(ABORT, 'rule_kind must be vehicle or sealed_stud_set');
+END;
+
+CREATE TRIGGER rule_kind_allowed_update
+BEFORE UPDATE OF rule_kind ON maintenance_rules
+FOR EACH ROW
+WHEN NEW.rule_kind NOT IN ('vehicle', 'sealed_stud_set')
+BEGIN
+  SELECT RAISE(ABORT, 'rule_kind must be vehicle or sealed_stud_set');
+END;
+
 -- New categories cannot relabel a sealed stud set. Stud bags keep kit_kind.
 CREATE TRIGGER parts_tracking_matches_category
 BEFORE UPDATE OF category_id, tracking_class ON parts

@@ -3,15 +3,17 @@ import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { BACKUP_TABLES, checksumTables, exportSnapshot, restoreSnapshot, type Snapshot } from '../src/backup.ts';
 import { addChecklistItem, createChecklistTemplate, recordChecklistResult, startChecklistRun } from '../src/checklists.ts';
+import { linkPartCategory } from '../src/component-work.ts';
 import { openDatabase } from '../src/db.ts';
 import { AppError } from '../src/errors.ts';
 import { createUser, login as loginUser, LOCAL_DEV_CREW_PASSWORD } from '../src/auth.ts';
-import { approveCatalogItem, createKit, createPart } from '../src/inventory.ts';
+import { approveCatalogItem, createKit, createPart, recordStockMovement } from '../src/inventory.ts';
 import { receiveSerializedUnit } from '../src/ledger.ts';
 import {
   commitTransaction,
   createDraftTransaction,
   createEvent,
+  createRule,
   recordInspection,
   recordSession,
   reportDefect,
@@ -166,6 +168,73 @@ test('export and restore round-trip every table except the new restore audit row
   const runItem = run.items.find((item) => item.template_item_id === templateItem.id);
   if (!runItem) throw new Error('checklist run did not copy the template item');
   recordChecklistResult(db, admin, run.id, runItem.id, { result: 'pass', notes: 'Round trip' });
+  const oil = createPart(db, admin, {
+    catalogNumber: 'OIL-BACKUP',
+    description: 'Engine oil',
+    unitOfMeasure: 'quart',
+    category: '',
+    reorderThreshold: null,
+    minimumQuantity: null,
+    desiredQuantity: null,
+    supplierName: '',
+    purchasingNotes: '',
+    kitKind: 'none',
+  });
+  linkPartCategory(db, admin, oil.id, { categoryId: 'engine-oil' });
+  approveCatalogItem(db, admin, oil.id, 'Test fixture approval. Not a real source.');
+  recordStockMovement(db, admin, {
+    partId: oil.id,
+    movementType: 'receive',
+    quantityDelta: 2,
+    notes: '',
+    authorizedNegativeException: false,
+    exceptionReason: '',
+  });
+  const oilRule = createRule(db, admin, {
+    name: 'Backup oil top-up',
+    partId: oil.id,
+    category: 'engine-oil',
+    action: 'replace',
+    lapInterval: null,
+    engineHourInterval: null,
+    calendarIntervalDays: null,
+    warningThresholdLaps: null,
+    warningThresholdHours: null,
+    warningThresholdDays: null,
+    criticalThresholdLaps: null,
+    criticalThresholdHours: null,
+    criticalThresholdDays: null,
+    requiredMeasurements: [],
+    requiredSignoffs: ['work_completed'],
+    procedureSource: 'Test source only. Not an approved service interval.',
+    procedureRevision: 'test',
+    sourceType: 'team policy',
+    policyText: '',
+    lifeRequirement: 'not stated',
+    safetyCritical: false,
+    ruleStatus: 'active',
+    illustrativeDraft: false,
+  });
+  commitTransaction(
+    db,
+    admin,
+    createDraftTransaction(db, admin, {
+      idempotencyKey: 'backup-oil-top-up',
+      vehicleId: fixture.vehicle.id,
+      ruleId: oilRule.id,
+      kind: 'top_up',
+      payload: {
+        partId: oil.id,
+        position: 'engine',
+        quantity: 0.5,
+        unit: 'quart',
+        performedAt: new Date().toISOString(),
+        measurements: {},
+        signoffs: ['work_completed'],
+        notes: 'Round trip top-up',
+      },
+    }).id,
+  );
   recordSession(db, admin, {
     vehicleId: fixture.vehicle.id,
     eventId: null,

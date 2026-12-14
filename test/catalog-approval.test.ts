@@ -61,7 +61,7 @@ test('editing an approved part number resets approval to draft and keeps the old
   assert.equal(updated.catalogStatus, 'draft');
   assert.equal(updated.approvalSource, source);
   const audit = db.one(
-    `SELECT before_json, after_json FROM audit_records WHERE entity_id = ? AND action = 'part_updated' ORDER BY created_at DESC LIMIT 1`,
+    `SELECT before_json, after_json FROM audit_records WHERE entity_id = ? AND action = 'part_updated' ORDER BY created_at DESC, rowid DESC LIMIT 1`,
     [part.id],
   ) as { before_json: string; after_json: string };
   const before = JSON.parse(audit.before_json) as { catalogStatus: string; approvalSource: string; catalogNumber: string };
@@ -74,7 +74,7 @@ test('editing an approved part number resets approval to draft and keeps the old
   const again = approveCatalogItem(db, admin, part.id, 'A later approval source. Not a real source.');
   assert.equal(again.catalogStatus, 'approved');
   const reapproved = db.one(
-    `SELECT before_json FROM audit_records WHERE entity_id = ? AND action = 'catalog_approved' ORDER BY rowid DESC LIMIT 1`,
+    `SELECT before_json FROM audit_records WHERE entity_id = ? AND action = 'catalog_approved' ORDER BY created_at DESC, rowid DESC LIMIT 1`,
     [part.id],
   ) as { before_json: string };
   assert.equal(JSON.parse(reapproved.before_json).approvalSource, source);
