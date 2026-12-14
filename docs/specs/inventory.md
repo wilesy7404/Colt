@@ -156,7 +156,7 @@ One physical unit has its own id. Tires use this class. A set of tires is an opt
 | Usage | `usage_count` is optional. `usage_label` is optional text for what that count means, such as heat cycles if the team uses that name. Null means not recorded, not zero. Nothing in this spec increments the tally or stores a limit, lifetime, or maximum. |
 | Consume | The named unit, only inside a committed maintenance transaction. |
 
-Retiring a serialized unit removes it from on-hand. It is not the wheel-stud scrap rule. A tire may be returned to `in_stock` by a `return` movement. A scrapped wheel-stud bag may not.
+Retiring a serialized unit removes it from on-hand. It is not the wheel-stud scrap rule. A tire may be returned to `in_stock` by a `return` movement only while it is `installed`, and only once. A `retired` tire cannot be returned. A `scrapped` wheel-stud bag cannot be returned. The checks are in [Returns](#81-returns). A failed check leaves stock unchanged.
 
 ## 6. Identity
 
@@ -256,11 +256,11 @@ Append-only. A mistake is a new movement. Restore does not overwrite or destroy 
 | `occurred_at` | timestamp | R | Server commit time. | When. |
 | `reason_code` | string | R | Non-empty. | Why, short. |
 | `reason_text` | text | R | Non-empty. | Why, in words. |
-| `maintenance_transaction_id` | ref(MaintenanceTransaction) | C | Required for `consume`. Required for `scrap` and `return` when that movement is part of a maintenance commit. Empty for `receive` and `adjust`. Empty when an admin scraps an unused sealed bag, or posts a return outside a job. | Job, when the movement belongs to one. |
+| `maintenance_transaction_id` | ref(MaintenanceTransaction) | C | Required for `consume`. Required for `scrap` and `return` when that movement is part of a maintenance commit. Empty for `receive` and `adjust`. Empty when an admin scraps an unused sealed bag, or posts a return outside a job. An empty job id does not relax the return checks in [Returns](#81-returns). | Job, when the movement belongs to one. |
 | `supplier_id` | ref(Supplier) | O | Optional on `receive`. | |
-| `related_movement_id` | ref(StockMovement) | O | Prior movement this one corrects. The prior row stays. | |
+| `related_movement_id` | ref(StockMovement) | C | Required on every `return`. It must reference the `consume` movement, or the removal movement, that this return reverses. Any other target is rejected. On other movement types it may name a prior movement this row corrects. The prior row stays. | Movement this row reverses or corrects. |
 
-`adjust` and `return` require a reason. They are not a silent edit. They do not reset a service baseline.
+`adjust` and `return` require a reason. They are not a silent edit. They do not reset a service baseline. A `return` also passes [Returns](#81-returns) or the commit is rejected.
 
 ### 7.4 `MaintenanceTransaction`
 
@@ -383,7 +383,7 @@ Committed movements are the source of truth. Stock-unit state is a projection up
 | `receive` | Positive. One sealed bag is +1. | Admin | New stock. Several sealed bags are several stock units, not one unit with quantity greater than 1. Counted stock adds an integer. A bulk receive names the quantity and creates one container in `sealed`. A serialized receive creates one unit in `in_stock`. |
 | `consume` | Negative. One sealed bag or one serialized unit is -1. | The maintenance commit | Removes the consumed amount from on-hand. |
 | `adjust` | Non-zero, either sign. | Admin | A correction with a reason. Not a consume and not an install. |
-| `return` | Positive. | Admin, or the maintenance commit when a unit comes back off the car | Puts stock back. |
+| `return` | Positive. Not greater than the quantity still out on the referenced movement. | Admin, or the maintenance commit when a unit comes back off the car | Puts stock back only when [Returns](#81-returns) passes. Otherwise the commit is rejected and stock is unchanged. |
 | `scrap` | -1 if the wheel-stud bag was `sealed`, else 0. | The stud removal, or an admin scrapping an unused bag | Wheel-stud bags only. End state `scrapped`. |
 
 On-hand by class:
@@ -397,7 +397,19 @@ On-hand by class:
 
 A movement that would take any of those figures below zero is rejected. Nothing is partially applied. There is no exception record.
 
-`adjust` cannot split a sealed bag into pieces, cannot change `nominal_set_size`, and cannot create a per-stud count. `return` cannot put a `scrapped` wheel-stud bag back into `sealed` or `installed`.
+`adjust` cannot split a sealed bag into pieces, cannot change `nominal_set_size`, and cannot create a per-stud count.
+
+### 8.1 Returns
+
+These checks are validation invariants. If any one fails, the commit is rejected. Nothing is written: no movement, no state change, and no stock effect. An admin return outside a job uses the same checks. A missing maintenance transaction does not waive them. A return inside a maintenance transaction that fails one check rejects that whole transaction.
+
+1. `related_movement_id` is present and references the `consume` movement, or the removal movement, that this return reverses. The removal movement is the `StockMovement` recorded with that removal. It is not a new movement type. A reference to any other movement is rejected. The referenced row is not rewritten.
+2. A serialized unit or a sealed unit can be returned only from `installed`. `retired` and `scrapped` are rejected. `in_stock` and `sealed` are rejected, because that unit is not out.
+3. A serialized unit or a sealed unit cannot be returned twice. A second `return` for that `stock_unit_id` is rejected.
+4. The return quantity cannot exceed the quantity taken out by the referenced movement, minus the quantities of earlier committed returns against that same movement. This applies to measured bulk and counted items as well as to serialized and sealed units. A non-positive return quantity is rejected.
+5. A wheel-stud bag in `scrapped` cannot be returned to `sealed` or `installed`. Loose studs are not created to make the return fit.
+
+A successful return of an `installed` sealed bag or serialized unit moves that unit back to `sealed` or `in_stock`. Counted and bulk stock have no per-unit `installed` state. They still require the reference and the quantity check.
 
 Idempotency: the same key and the same request hash return the original result and apply nothing again. The same key with a different hash is a conflict. A crash leaves either the full commit or no effects.
 
@@ -440,7 +452,7 @@ For every catalog item except the wheel-stud item, `desired_stock`, `warning_thr
 
 When a threshold is set, `reorder_warning` is on when on-hand is less than or equal to `warning_threshold`. The comparison is inclusive.
 
-Wheel studs, Owner decision, 2026-10-25: `desired_stock` is 4 and `warning_threshold` is 4, in sealed bags. The warning is on at 4 and at every lower count. Installed and scrapped bags do not count. `min_stock` stays null. Do not copy 4 onto other categories. Do not change the inclusive comparison to a strict less-than.
+Wheel studs, Colton decision, 2026-10-25 (relayed by Sarg): `desired_stock` is 4 and `warning_threshold` is 4, in sealed bags. The warning is on at 4 and at every lower count. Installed and scrapped bags do not count. `min_stock` stays null. Do not copy 4 onto other categories. Do not change the inclusive comparison to a strict less-than.
 
 The warning does not use lead time. The words `a few days` are not a number of days.
 
@@ -457,7 +469,7 @@ Owner decision, 2026-10-25, including the later clarification that the bag is la
 - A hub replacement installs one sealed bag on one corner, `LF`, `RF`, `LR`, or `RR`. Bags are never mixed on a hub. A partial bag is rejected. The bag ends `installed`.
 - If that corner already has an installed bag, or an unknown-history set with no later removal, this same commit removes and scraps that set. If the corner is occupied and the commit omits that removal, the commit is rejected and nothing is consumed. Do not invent a removal for a corner that has no recorded set.
 - A transaction may name more than one corner. Each corner needs its own whole sealed bag. One failure rejects the bundle.
-- A removed bag's only disposition is `scrapped`. `reused` is not a disposition. There is no path back to `sealed` or `installed`. `return` cannot restore it. Loose studs never exist.
+- A removed bag's only disposition is `scrapped`. `reused` is not a disposition. A `scrapped` bag has no path back to `sealed` or `installed`. `return` cannot restore it. An `installed` bag may be returned once, and only by reversing the `consume` that installed it, under [Returns](#81-returns). Loose studs never exist.
 - Which hole broke is optional `stud_hole_index` 1 through 5 on that set's `FailureEvidence` only. A failure removal requires one evidence row in the same commit. Further evidence requirements, and further removal-reason codes, are UNKNOWN.
 - `removal_without_install` scraps the recorded set, writes no consume and no baseline, creates no bag when history is unknown, and is not permission to install a partial bag later.
 - Sets already on the car at startup are one `opening_identification` per corner the team actually identifies: unknown history, no stock unit id, no invented label, date, reading, procedure, or baseline, no stud rows, and no consume. A later replacement scraps that recorded set and installs one new bag.
@@ -478,7 +490,7 @@ Forecasts, if a later phase builds them, are estimates. They are not a guarantee
 
 ## 13. Permissions, audit, and retention
 
-Admin, enforced on the server, is required to approve a catalog item, edit reorder policy, receive stock, adjust stock, return stock, and scrap an unused wheel-stud bag. Only an Admin can close a critical defect. **default, adjustable by team policy.** A race-day user cannot close one until a later policy says otherwise.
+Admin, enforced on the server, is required to approve a catalog item, edit reorder policy, receive stock, adjust stock, return stock, and scrap an unused wheel-stud bag. Only an Admin can close a critical defect. Lead decision (Race Maint Lead), 2026-10-25. **default, adjustable by team policy.** A race-day user cannot close one until a later policy says otherwise. An admin return still has to pass [Returns](#81-returns).
 
 Race-day, enforced on the server, may submit drafts and the consuming maintenance transaction, including a wheel-stud corner replacement, and may record `opening_identification` and `removal_without_install`. Those records must not invent history and must not install a partial bag. Race-day must not change intervals, reorder numbers, or catalog approval, and must not post `adjust`.
 
@@ -490,16 +502,24 @@ User creation, login, and logout are recorded in `AuditEvent`. Each row stores t
 
 ### 13.2 Restore
 
+This section wins over the in-place `restoreSnapshot` in `src/backup.ts` on current master. That function deletes the tables in the same database and loads the backup there. Race Backend will align `src/backup.ts` in its data-access-layer PR.
+
 Restore only ever goes into an empty instance. The restore API refuses when the store is not empty and fails closed: it writes nothing and deletes nothing.
 
-Disaster recovery is a CLI command, in this order:
+For a store that already has data, disaster recovery is a CLI command, in this order:
 
-1. Snapshot the current database.
-2. Move the existing database aside to an archived file. That file is never deleted.
-3. Restore into a fresh, empty store.
-4. Write a restore `AuditEvent` on that store. `archive_reference` points at the archived file. The row records the actor, the server time, and a reason.
+1. Snapshot and archive the existing database. The archived file is never deleted.
+2. Restore into a fresh, empty store.
+3. Write a restore `AuditEvent` on that store. `archive_reference` points at the archived file. The row records the actor, the server time, and a reason.
 
-Ledger rows and audit history are not overwritten and not destroyed. The history that was on the previous store stays in the archive. Restore is not a way to correct one baseline or one movement.
+Before writing anything into that fresh store, restore validates the backup. Any of the following rejects the backup entirely. The restore writes nothing and deletes nothing:
+
+- Negative stock.
+- A `consume` with no committed maintenance transaction.
+- A `scrapped` or `retired` unit that is back in stock.
+- Missing or broken audit history.
+
+Ledger rows and audit history are not overwritten and not destroyed. The history that was on the previous store stays in the archive. Restore is not a way to correct one baseline or one movement, and it is not an exception to permanent history.
 
 Production data starts empty. Do not import the prototype's local storage seed, demo quantity, or demo reorder value.
 
@@ -510,10 +530,10 @@ Production data starts empty. Do not import the prototype's local storage seed, 
 3. On-hand is the ledger fold for that tracking class. It is not an editable column.
 4. `consume` exists only on a committed maintenance transaction. The transaction's movements commit together or not at all.
 5. On-hand does not go negative. Phase 1 has no exception path. Wheel-stud stock never has one.
-6. `adjust` and `return` append a movement. They do not rewrite history. A scrapped wheel-stud bag is not returned to stock.
+6. `adjust` and `return` append a movement. They do not rewrite history. Every `return` references the consume or removal it reverses, and a failed return check leaves stock unchanged. A scrapped or retired unit is not returned to stock. A serialized or sealed unit is not returned twice.
 7. Reorder quantities are admin-set, except the wheel-stud desired stock of 4 and inclusive warning threshold of 4, counted in sealed bags only.
 8. No interval, torque, lifetime, heat-cycle limit, capacity, pack size, part number, or brand is shipped as a verified value, other than the documented wheel-stud manufacturer, description, bag of five, and spare target of 4.
-9. The ledger and the audit table are append-only. Restore archives the previous database and does not destroy it.
+9. The ledger and the audit table are append-only. Restore goes into an empty store. A store that already has data is snapshotted and archived, never deleted, and the backup is rejected entirely before any write if stock would be negative, a consume has no committed maintenance transaction, a scrapped or retired unit is back in stock, or audit history is missing or broken.
 10. Replaying an idempotency key does not apply a commit twice.
 
 ## 15. Open questions
@@ -540,6 +560,15 @@ These are normative. They do not invent part numbers, brands, reorder points, ca
 5. **Reorder.** Only the wheel-stud item has numbers in this spec: desired 4, warning at 4 or fewer, sealed bags only. Every other policy stays blank until an admin sets it.
 6. **Technician and time.** `technician_user_id` defaults to the committing user. Both are stored. `performed_at` is user-entered, never in the future, and drives calendar intervals. Server time is `AuditEvent.at`.
 7. **Measurements and sign-offs.** `none required` is an explicit value. `not stated` fails closed.
-8. **Critical defects.** Only an Admin can close one. **default, adjustable by team policy.**
-9. **Restore.** Empty instance only. The API fails closed on a non-empty store. The CLI snapshots, archives without deleting, restores into a fresh store, and writes an audit row that points at the archive.
+8. **Critical defects.** Only an Admin can close one. Lead decision (Race Maint Lead), 2026-10-25. **default, adjustable by team policy.**
+9. **Restore.** Empty instance only. This wins over the in-place `restoreSnapshot` on master. The API fails closed on a non-empty store. For a store that already has data, the CLI snapshots and archives without deleting, restores into a fresh store, and writes an audit row that points at the archive. The backup is validated before any write and rejected entirely on the violations in [Restore](#132-restore). Race Backend will align `src/backup.ts` in its data-access-layer PR.
 10. **Accounts.** User creation, login, and logout are recorded in `AuditEvent`.
+
+## 17. Gaps vs current master (future work)
+
+Checked against master at the merge that brought `src/backup.ts` and `src/schema.sql` onto this branch. These are differences for Race Backend to close. They are not new quantities, part numbers, or intervals.
+
+- **Opened kits with per-stud component rows.** `openKit` inserts one `components` row per stud and sets the kit to `opened`. Stock in this spec is the bag. Those rows move to set-level. There is no per-stud component and no resting `opened` bag.
+- **No `return` or `scrap` movement types yet.** `stock_movements.movement_type` allows `receive`, `reserve`, `release_reservation`, `consume`, `adjust`, and `open_kit`. This spec's `return` and wheel-stud `scrap` are not in that check.
+- **The negative-stock exception is still allowed in code.** `stock_movements.authorized_negative_exception` can be set, and an administrator can pass it on a receive or adjust. This spec rejects every movement that would take on-hand below zero. There is no exception path.
+- **`catalog_number` is `NOT NULL`.** `parts.catalog_number` cannot be null. The wheel-stud part number in this spec stays blank until an admin enters it, so that column should be nullable and admin-filled. A blank part number is not `ARP`, and it does not approve the row.
