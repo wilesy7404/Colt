@@ -4,7 +4,7 @@ import type { Server } from 'node:http';
 import { createApp } from '../src/app.ts';
 import { findUserByUsername, LOCAL_DEV_ADMIN_PASSWORD, LOCAL_DEV_CREW_PASSWORD, type User } from '../src/auth.ts';
 import { prepareDatabase } from '../src/bootstrap.ts';
-import { createKit, createPart, openKit } from '../src/inventory.ts';
+import { approveCatalogItem, createKit, createPart } from '../src/inventory.ts';
 import { createRule, listVehicles, type StudWorkPayload } from '../src/maintenance.ts';
 
 export function tempDb(): Store {
@@ -77,6 +77,7 @@ export function studFixture(db: Store, label: string) {
     purchasingNotes: '',
     kitKind: 'sealed_stud_set',
   });
+  approveCatalogItem(db, admin, part.id, 'Test fixture approval. Not a real source.');
   const rule = createRule(db, admin, {
     name: `Wheel stud rule ${label}`,
     partId: part.id,
@@ -97,25 +98,24 @@ export function studFixture(db: Store, label: string) {
     procedureRevision: 'test',
     sourceType: 'team policy',
     policyText: '',
+    ruleKind: 'sealed_stud_set',
     safetyCritical: true,
     ruleStatus: 'active',
     illustrativeDraft: false,
   });
-  const sealed = createKit(db, admin, {
+  const kit = createKit(db, admin, {
     partId: part.id,
     humanLabel: `SET-${label}`,
     location: 'cabinet',
     notes: '',
   });
-  const kit = openKit(db, admin, sealed.id);
   return { admin, vehicle, part, rule, kit };
 }
 
-export function studPayload(kit: { id: string; components: { id: string }[] }, technicianUserId: string, extras: Partial<StudWorkPayload> = {}): StudWorkPayload {
+export function studPayload(kit: { id: string }, technicianUserId: string, extras: Partial<StudWorkPayload> = {}): StudWorkPayload {
   return {
     kitId: kit.id,
     wheel: 'LF',
-    studs: kit.components.map((component, index) => ({ index: index + 1, componentId: component.id })),
     lapReading: 0,
     engineHoursReading: 0,
     performedAt: new Date().toISOString(),

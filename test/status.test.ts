@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { assessVehicle } from '../src/assessment.ts';
-import { createKit, onHand, openKit } from '../src/inventory.ts';
+import { createKit, onHand } from '../src/inventory.ts';
 import { commitTransaction, createDraftTransaction, createRule, effectCounts, listBaselines, recordInspection, recordSession } from '../src/maintenance.ts';
 import { combineStatus, evaluateMetric } from '../src/status.ts';
 import { actor, studFixture, studPayload, tempDb } from './helpers.ts';
@@ -130,11 +130,7 @@ test('one serviced corner does not hide an overdue corner', () => {
     payload: studPayload(kit, admin.id, { lapReading: 110, engineHoursReading: 0 }),
   });
   commitTransaction(db, admin, leftFront.id);
-  const rightFrontKit = openKit(
-    db,
-    admin,
-    createKit(db, admin, { partId: part.id, humanLabel: 'SET-corners-rf', location: 'cabinet', notes: '' }).id,
-  );
+  const rightFrontKit = createKit(db, admin, { partId: part.id, humanLabel: 'SET-corners-rf', location: 'cabinet', notes: '' });
   const rightFront = createDraftTransaction(db, admin, {
     idempotencyKey: 'rf-overdue',
     vehicleId: vehicle.id,
@@ -168,11 +164,7 @@ test('a pass at one corner does not clear a fail at another, in either order', (
     const db = tempDb();
     const label = passFirst ? 'pass-first' : 'fail-first';
     const { admin, vehicle, rule, kit, part } = studFixture(db, label);
-    const rightFrontKit = openKit(
-      db,
-      admin,
-      createKit(db, admin, { partId: part.id, humanLabel: `SET-${label}-rf`, location: 'cabinet', notes: '' }).id,
-    );
+    const rightFrontKit = createKit(db, admin, { partId: part.id, humanLabel: `SET-${label}-rf`, location: 'cabinet', notes: '' });
     commitTransaction(
       db,
       admin,
@@ -211,7 +203,7 @@ test('a pass at one corner does not clear a fail at another, in either order', (
       eventId: null,
       sessionId: null,
       ruleId: rule.id,
-      componentId: kit.components[0].id,
+      kitId: kit.id,
       inspectionKind: 'component',
       result: 'fail',
       measurements: {},
@@ -224,7 +216,7 @@ test('a pass at one corner does not clear a fail at another, in either order', (
       eventId: null,
       sessionId: null,
       ruleId: rule.id,
-      componentId: rightFrontKit.components[0].id,
+      kitId: rightFrontKit.id,
       inspectionKind: 'component',
       result: 'pass',
       measurements: {},
@@ -273,7 +265,7 @@ test('a later pass at the same corner clears that corner under the metric rule',
     eventId: null,
     sessionId: null,
     ruleId: rule.id,
-    componentId: kit.components[0].id,
+    kitId: kit.id,
     inspectionKind: 'component',
     result: 'fail',
     measurements: {},
@@ -288,7 +280,7 @@ test('a later pass at the same corner clears that corner under the metric rule',
     eventId: null,
     sessionId: null,
     ruleId: rule.id,
-    componentId: kit.components[0].id,
+    kitId: kit.id,
     inspectionKind: 'component',
     result: 'pass',
     measurements: {},
@@ -310,11 +302,7 @@ test('a later pass at the same corner clears that corner under the metric rule',
 test('a corner with no inspection stays unknown when the rule requires one', () => {
   const db = tempDb();
   const { admin, vehicle, rule, kit, part } = studFixture(db, 'no-inspection');
-  const rightFrontKit = openKit(
-    db,
-    admin,
-    createKit(db, admin, { partId: part.id, humanLabel: 'SET-no-inspection-rf', location: 'cabinet', notes: '' }).id,
-  );
+  const rightFrontKit = createKit(db, admin, { partId: part.id, humanLabel: 'SET-no-inspection-rf', location: 'cabinet', notes: '' });
   commitTransaction(
     db,
     admin,
@@ -360,7 +348,7 @@ test('a corner with no inspection stays unknown when the rule requires one', () 
     eventId: null,
     sessionId: null,
     ruleId: rule.id,
-    componentId: rightFrontKit.components[0].id,
+    kitId: rightFrontKit.id,
     inspectionKind: 'component',
     result: 'pass',
     measurements: {},
@@ -382,11 +370,7 @@ test('a corner with no inspection stays unknown when the rule requires one', () 
 test('a stud fail with no component applies to every corner and blocks the car', () => {
   const db = tempDb();
   const { admin, vehicle, rule, kit, part } = studFixture(db, 'null-fail');
-  const rightFrontKit = openKit(
-    db,
-    admin,
-    createKit(db, admin, { partId: part.id, humanLabel: 'SET-null-fail-rf', location: 'cabinet', notes: '' }).id,
-  );
+  const rightFrontKit = createKit(db, admin, { partId: part.id, humanLabel: 'SET-null-fail-rf', location: 'cabinet', notes: '' });
   commitTransaction(
     db,
     admin,
@@ -506,7 +490,6 @@ test('a stud pass with no component does not clear a failure', () => {
 test('an inspection of a removed stud set does not fail or clear the replacement', () => {
   const db = tempDb();
   const { admin, vehicle, rule, kit, part } = studFixture(db, 'replaced-set');
-  const oldIds = kit.components.map((component) => component.id);
   commitTransaction(
     db,
     admin,
@@ -532,7 +515,7 @@ test('an inspection of a removed stud set does not fail or clear the replacement
     eventId: null,
     sessionId: null,
     ruleId: rule.id,
-    componentId: oldIds[0],
+    kitId: kit.id,
     inspectionKind: 'component',
     result: 'fail',
     measurements: {},
@@ -544,11 +527,7 @@ test('an inspection of a removed stud set does not fail or clear the replacement
     Object.fromEntries(assessVehicle(db, vehicle.id).items.map((item) => [item.corner, item])).LF.status,
     'failed_inspection',
   );
-  const secondKit = openKit(
-    db,
-    admin,
-    createKit(db, admin, { partId: part.id, humanLabel: 'SET-replaced-b', location: 'cabinet', notes: '' }).id,
-  );
+  const secondKit = createKit(db, admin, { partId: part.id, humanLabel: 'SET-replaced-b', location: 'cabinet', notes: '' });
   commitTransaction(
     db,
     admin,
@@ -559,11 +538,6 @@ test('an inspection of a removed stud set does not fail or clear the replacement
       kind: 'replacement',
       payload: {
         ...studPayload(secondKit, admin.id, { lapReading: 20, engineHoursReading: 1 }),
-        studs: secondKit.components.map((component, index) => ({
-          index: index + 1,
-          componentId: component.id,
-          oldComponentId: oldIds[index],
-        })),
         removalReason: 'Replaced after the failed inspection',
         disposition: 'retained_as_evidence',
         failureEvidenceNotes: 'Set A retained.',
@@ -578,7 +552,7 @@ test('an inspection of a removed stud set does not fail or clear the replacement
     eventId: null,
     sessionId: null,
     ruleId: rule.id,
-    componentId: secondKit.components[0].id,
+    kitId: secondKit.id,
     inspectionKind: 'component',
     result: 'fail',
     measurements: {},
@@ -591,7 +565,7 @@ test('an inspection of a removed stud set does not fail or clear the replacement
     eventId: null,
     sessionId: null,
     ruleId: rule.id,
-    componentId: oldIds[0],
+    kitId: kit.id,
     inspectionKind: 'component',
     result: 'pass',
     measurements: {},

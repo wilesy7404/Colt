@@ -6,7 +6,8 @@ import { addChecklistItem, createChecklistTemplate, recordChecklistResult, start
 import { openDatabase } from '../src/db.ts';
 import { AppError } from '../src/errors.ts';
 import { createUser, login as loginUser, LOCAL_DEV_CREW_PASSWORD } from '../src/auth.ts';
-import { createKit, createPart, openKit } from '../src/inventory.ts';
+import { createKit, createPart } from '../src/inventory.ts';
+import { receiveSerializedUnit } from '../src/ledger.ts';
 import {
   commitTransaction,
   createDraftTransaction,
@@ -68,7 +69,7 @@ test('restore puts back the same records and a bad checksum changes nothing', ()
   };
   assert.equal(part.id, fixture.part.id);
   assert.equal(part.sealed_set_size, 5);
-  assert.equal((empty.one('SELECT COUNT(*) AS c FROM components WHERE kit_id = ?', [fixture.kit.id]) as { c: number }).c, 5);
+  assert.equal((empty.one('SELECT COUNT(*) AS c FROM components WHERE kit_id = ?', [fixture.kit.id]) as { c: number }).c, 0);
   assert.equal((empty.one(`SELECT COUNT(*) AS c FROM parts WHERE catalog_number = 'EXTRA'`) as { c: number }).c, 0);
   const audits = empty.one(`SELECT COUNT(*) AS c FROM audit_records WHERE action = 'backup_restored'`) as { c: number };
   assert.equal(audits.c, 1);
@@ -127,11 +128,7 @@ test('export and restore round-trip every table except the new restore audit row
     payload: studPayload(fixture.kit, admin.id),
   });
   commitTransaction(db, admin, first.id);
-  const secondKit = openKit(
-    db,
-    admin,
-    createKit(db, admin, { partId: fixture.part.id, humanLabel: 'SET-full-2', location: 'cabinet', notes: '' }).id,
-  );
+  const secondKit = createKit(db, admin, { partId: fixture.part.id, humanLabel: 'SET-full-2', location: 'cabinet', notes: '' });
   const replacement = createDraftTransaction(db, admin, {
     idempotencyKey: 'full-replace',
     vehicleId: fixture.vehicle.id,
@@ -139,11 +136,6 @@ test('export and restore round-trip every table except the new restore audit row
     kind: 'replacement',
     payload: {
       ...studPayload(secondKit, admin.id, { lapReading: 5, engineHoursReading: 1 }),
-      studs: secondKit.components.map((component, index) => ({
-        index: index + 1,
-        componentId: component.id,
-        oldComponentId: fixture.kit.components[index].id,
-      })),
       removalReason: 'Round trip',
       disposition: 'retained_as_evidence',
     },
@@ -209,6 +201,30 @@ test('export and restore round-trip every table except the new restore audit row
     locationNote: 'RF',
     severity: 'needs_review',
     notes: 'Noted during the round trip.',
+  });
+  const counted = createPart(db, admin, {
+    catalogNumber: 'FIXTURE-UNIT',
+    description: 'Fixture serialized unit',
+    unitOfMeasure: 'each',
+    category: 'spare',
+    reorderThreshold: null,
+    minimumQuantity: null,
+    desiredQuantity: null,
+    supplierName: '',
+    purchasingNotes: '',
+    kitKind: 'none',
+  });
+  db.run(
+    `INSERT INTO components (id, part_id, kit_id, status, physical_mark, notes, created_at, updated_at)
+     VALUES (?, ?, NULL, 'in_stock', '', '', ?, ?)`,
+    [randomUUID(), counted.id, new Date().toISOString(), new Date().toISOString()],
+  );
+  receiveSerializedUnit(db, admin, {
+    idempotencyKey: 'round-trip-unit',
+    partId: counted.id,
+    condition: 'new',
+    reasonCode: 'fixture',
+    reasonText: 'Round trip fixture only',
   });
   const before = exportSnapshot(db);
   for (const name of BACKUP_TABLES) {

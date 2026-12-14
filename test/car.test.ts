@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { assessVehicle } from '../src/assessment.ts';
 import { AppError } from '../src/errors.ts';
 import { listCategories } from '../src/categories.ts';
-import { onHand, recordStockMovement } from '../src/inventory.ts';
+import { approveCatalogItem, createPart as insertPart, onHand, recordStockMovement } from '../src/inventory.ts';
 import { addChecklistItem, createChecklistTemplate, recordChecklistResult, startChecklistRun } from '../src/checklists.ts';
 import {
   abortTransaction,
@@ -18,8 +18,13 @@ import {
   updateRule,
 } from '../src/maintenance.ts';
 import { actor, api, login, studFixture, tempDb, withServer } from './helpers.ts';
-import { createPart } from '../src/inventory.ts';
 import { createLooseComponent, linkPartCategory } from '../src/component-work.ts';
+
+function createPart(db: Parameters<typeof insertPart>[0], actorUser: Parameters<typeof insertPart>[1], input: Parameters<typeof insertPart>[2]) {
+  const part = insertPart(db, actorUser, input);
+  if (part.catalogNumber) approveCatalogItem(db, actorUser, part.id, 'Test fixture approval. Not a real source.');
+  return part;
+}
 
 function retireSeededStudRule(db: ReturnType<typeof tempDb>): void {
   db.run(
@@ -815,6 +820,7 @@ test('race-day routes: usage is idempotent, defects and checklists block readine
     });
     assert.equal(part.status, 201);
     const partId = part.body.part.id as string;
+    approveCatalogItem(db, admin, partId, 'Test fixture approval. Not a real source.');
     assert.equal((await api(base, crewToken, 'POST', `/api/parts/${partId}/tracking`, { categoryId: 'brake-pads' })).status, 403);
     const linked = await api(base, adminToken, 'POST', `/api/parts/${partId}/tracking`, { categoryId: 'brake-pads' });
     assert.equal(linked.status, 200);
