@@ -187,6 +187,12 @@ Forced failure: copy the database file, throw from `failAt` inside the one trans
 
 The four stud-set nodes are the hub children in section 13 (`front-hub.l.stud-set` and the other three corners). They are not a separate `wheel-studs` root. No per-stud child is inserted. A kit is attached only when an active installation at that corner already has a `kit_id`.
 
+**Lug-nut torque citation.** Version 9 rebuilds `spec_values` the way version 8 already rebuilds it (`src/db.ts:1239-1294`), after dropping `spec_values_no_update` and `spec_values_no_delete`. The rebuild adds `system_generated INTEGER NOT NULL DEFAULT 0` and makes `created_by_user_id` nullable. The two checks match `defects` (`src/schema.sql:425-426`): a row has a user or `system_generated` is 1, and `system_generated` 1 has a null user. Existing rows copy `system_generated` 0 and keep their `created_by_user_id`. Revisions stay immutable. The new row is an insert, so `spec_values_no_update` does not apply.
+
+Then, if the current `lug_nut_torque` row is still the seed, append one revision. Current means the row nothing else supersedes (`src/provenance.ts:112-114`). Still the seed means `value_text` is `80`, `unit` is `ft-lb`, `source` is the 2004 p. 6-6 string in `LUG_NUT_TORQUE_SOURCE`, and `supersedes_id` is null. A row from `POST /api/spec-values/:key/revisions` sets `supersedes_id` (`src/provenance.ts:186`). If that post already ran, or the value is no longer `80` `ft-lb`, the migration skips the append. The value is not changed either way.
+
+The appended source text is: `2003 Nissan 350Z Owner's Manual p. 6-5 (In case of emergency, Installing the spare tire), 80 ft-lb (108 N·m), value unchanged; corroborated in two third-party copies (carmanualsonline.info, andysautosport.com), neither Nissan-hosted; Colton Wiles's 2026-10-25 approval was given against the 2004 p. 6-6 citation.` `value_text` and `unit` stay `80` and `ft-lb`. `supersedes_id` is the seed row. `created_by_user_id` is null and `system_generated` is 1. The audit actor is null. The 2004 p. 6-6 row stays in the table.
+
 The sample tree in section 6 is not inserted by the migration. Category nodes created here get `fitment = unknown`. The upgrade does not mark them `oem_fitted`. It does not read `data/local/`.
 
 ## 5. API
