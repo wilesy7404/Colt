@@ -54,7 +54,7 @@ Out of scope:
 | C | Required only when the constraint says so. |
 | D | Derived. Not an editable source of truth. |
 
-Column defaults that invent a quantity are forbidden. Minimum stock, desired stock, numeric lead time, order quantity, container capacity, pack size, and on-hand have no numeric default. Empty policy is `null`, and `null` is not `0`. A stored `0` is allowed only when a person records zero, when a consume brings a measured container to empty, or when a wheel-stud `scrap` of an already-installed bag records `quantity_delta` 0. That last 0 is not an on-hand default.
+Column defaults that invent a quantity are forbidden. Minimum stock, desired stock, numeric lead time, order quantity, container capacity, pack size, and on-hand have no numeric default. Empty policy is `null`, and `null` is not `0`. A stored `0` is allowed only when a person records zero, when a consume brings a measured container to empty, when a wheel-stud `scrap` of an already-installed bag records `quantity_delta` 0, or when a serialized `scrap` from `removed - pending disposition` records `quantity_delta` 0. Those scrap zeros are not on-hand defaults.
 
 No field in this specification is pre-filled with a part number, a brand, a supplier name, a reorder number, a capacity, a lifetime, a heat-cycle limit, a numeric lead time, an interval, or a torque. The only numeric stock targets in this file are the wheel-stud spare target and inclusive warning in [Reorder](#10-reorder). They apply only to that catalog item.
 
@@ -112,7 +112,7 @@ One physical bag or kit. The unit id is its single label. There is no second lab
 | Pack size | `nominal_set_size` is admin-set. It is packaging, not a second on-hand count, and it does not create one row per piece. It must not default to 5. Wheel studs are the exception: 5, in [Wheel studs](#11-wheel-studs). |
 | On-hand | Count of units in `sealed`. |
 | Consume | One whole unit, only inside a committed maintenance transaction. A partial bag is rejected. |
-| Return | Only to reverse a mistaken `consume` of a kit that was never installed and is still `sealed`. Once `installed`, it never goes back to `sealed` stock. A wheel-stud bag is never returned. See [Returns](#81-returns). |
+| Undo | A `return` is invalid. The only undo is one admin `consume_correction`, and only while no installation `StockEvent` exists. Once that event exists, `scrap` is the only exit. See [Returns](#81-returns). |
 | States | `sealed`, `installed`, `scrapped`. Phase 2+ may add `quarantined`. |
 
 ### 5.2 `counted`
@@ -152,13 +152,25 @@ One physical unit has its own id. Tires use this class. A set of tires is an opt
 | Fact | Rule |
 | --- | --- |
 | Identity | `stock_unit_id` is required. `group_id` is optional. Per tire, per set, or both is admin-set. This spec does not choose. |
-| On-hand | Count of units in `in_stock`. |
-| States | `in_stock`, `installed`, `retired`. |
-| Condition | `new` or `used`, admin-set, with no default. A return from `installed` is `used` only. It is never put back as `new`. |
+| On-hand | Count of units in `in_stock`. `installed`, `removed - pending disposition`, `scrapped`, and `retired` add zero. |
+| States | `in_stock`, `installed`, `removed - pending disposition`, `scrapped`, `retired`. |
+| Condition | `new` or `used`, admin-set, with no default. A return from `removed - pending disposition` sets `used` only. It is never put back as `new`. |
 | Usage | `usage_count` is optional. `usage_label` is optional text for what that count means, such as heat cycles if the team uses that name. Null means not recorded, not zero. Nothing in this spec increments the tally or stores a limit, lifetime, or maximum. |
-| Consume | The named unit, only inside a committed maintenance transaction. |
+| Consume | The named unit, only inside a committed maintenance transaction. That starts one mount cycle. |
 
-Retiring a serialized unit removes it from on-hand. It is not the wheel-stud scrap rule. A tire may go from `installed` back to `in_stock` only in `used` condition, once, with its installation and removal history kept on the same id. A `retired` tire cannot be returned. The checks are in [Returns](#81-returns). A failed check leaves stock unchanged.
+```mermaid
+stateDiagram-v2
+  [*] --> in_stock: receive
+  in_stock --> installed: consume
+  installed --> pending: removal StockEvent
+  pending --> in_stock: return as used
+  pending --> scrapped: scrap
+  state "removed - pending disposition" as pending
+```
+
+`removed - pending disposition` means the unit is off the car, not in stock, and not installed. Its only exits are a return as `used`, or `scrap`. A return is allowed once per consume and install cycle, not once for the life of the unit. A tire can be mounted, removed, returned as used, and remounted again. Each return must name the `consume` `StockMovement` and the removal `StockEvent` of the current cycle, and that pair must not already have a return. History stays on the same id. `retired` is not an exit from this state, and a `retired` unit cannot be returned. The checks are in [Returns](#81-returns). A failed check leaves stock unchanged.
+
+The removal `StockEvent` for a tire records `wheel_corner`: `LF`, `RF`, `LR`, or `RR`. After that removal, the corner has no unit installed. It is not ready until a replacement unit is installed there. No readiness interval is defined.
 
 ## 6. Identity
 
@@ -236,7 +248,7 @@ Present for `sealed_kit`, `bulk`, and `serialized`. Absent for `counted`.
 | `unit_code` | string | C | Required for `bulk`. Same code as the catalog item. | |
 | `usage_count` | integer | O | Serialized only. Null means not recorded. Must not default to 0. A return must not clear it or set it to 0. No maximum in this spec. | Optional usage tally. |
 | `usage_label` | string | O | Serialized only. Admin-set name for `usage_count`. | What the tally means. |
-| `condition` | enum | C | Serialized only. `new` or `used`. No default. Admin-set on receive. A return from `installed` sets `used` and is rejected if it records `new`. | Whether this unit is unused or already used. |
+| `condition` | enum | C | Serialized only. `new` or `used`. No default. Admin-set on receive. A return from `removed - pending disposition` sets `used` and is rejected if it records `new`. | Whether this unit is unused or already used. |
 | `location_id` | ref(Location) | O | Names are admin-set. | Where it is stored. |
 | `supplier_id` | ref(Supplier) | O | Optional. `Supplier` is Phase 2+. | |
 | `received_at` | timestamp | R | Server time of the receive. | |
@@ -250,21 +262,21 @@ Append-only. A mistake is a new movement. Restore does not overwrite or destroy 
 | --- | --- | --- | --- | --- |
 | `movement_id` | id | R | Immutable, unique. | |
 | `idempotency_key` | string | R | Unique among movements. | Replay key. |
-| `movement_type` | enum | R | `receive`, `consume`, `adjust`, `return`. `scrap` is allowed only for a wheel-stud bag. | |
+| `movement_type` | enum | R | `receive`, `consume`, `adjust`, `return`. `scrap` is allowed for a wheel-stud bag, and for a serialized unit in `removed - pending disposition`. A `return` of a sealed kit is invalid. | |
 | `catalog_item_id` | ref(CatalogItem) | R | | |
 | `stock_unit_id` | ref(StockUnit) | C | Required for `sealed_kit`, `bulk`, and `serialized`. Empty for `counted`. | |
-| `quantity_delta` | decimal | R | Non-zero except a wheel-stud `scrap` of a bag that is already `installed`, which is 0. Integer for `counted` and `sealed_kit`. Sign is specified in [Ledger](#8-ledger). | Change in on-hand. |
+| `quantity_delta` | decimal | R | Non-zero except a wheel-stud `scrap` of a bag that is already `installed`, which is 0, and a serialized `scrap` from `removed - pending disposition`, which is 0 because that unit is not on hand. Integer for `counted` and `sealed_kit`. Sign is specified in [Ledger](#8-ledger). | Change in on-hand. |
 | `unit_code` | string | C | Required when the catalog item has a unit code. | Unit of `quantity_delta`. |
 | `actor_user_id` | ref(user) | R | Authenticated server principal. | Who. |
 | `occurred_at` | timestamp | R | Server commit time. | When. |
-| `reason_code` | string | R | Non-empty. | Why, short. |
-| `reason_text` | text | R | Non-empty. | Why, in words. |
+| `reason_code` | string | R | Non-empty. `consume_correction` is reserved for the admin sealed-kit adjust in [Returns](#81-returns). Any other code is admin-set. Do not invent a code list. | Why, short. |
+| `reason_text` | text | R | Non-empty. A `consume_correction` with a blank reason is rejected. | Why, in words. |
 | `maintenance_transaction_id` | ref(MaintenanceTransaction) | C | Required for `consume`. Required for `scrap` and `return` when that movement is part of a maintenance commit. Empty for `receive` and `adjust`. Empty when an admin scraps an unused sealed bag, or posts a return outside a job. An empty job id does not relax the return checks in [Returns](#81-returns). | Job, when the movement belongs to one. |
 | `supplier_id` | ref(Supplier) | O | Optional on `receive`. | |
-| `related_movement_id` | ref(StockMovement) | C | Required on every `return`. It must reference the `consume` `StockMovement` named in [Returns](#81-returns). Any other target is rejected. On other movement types it may name a prior movement this row corrects. The prior row stays. There is no `removal` movement type. | Consume this return reverses, or a prior movement this row corrects. |
-| `related_stock_event_id` | ref(StockEvent) | C | Required on a serialized `return`. It must reference the removal `StockEvent` (`event_kind = removal`) that took that unit off the car. Empty on sealed-kit, counted, and bulk returns. | Removal event for a serialized return. |
+| `related_movement_id` | ref(StockMovement) | C | Required on every `return`, and on a `consume_correction`. It must reference the `consume` `StockMovement` named in [Returns](#81-returns). Any other target is rejected. On other movement types it may name a prior movement this row corrects. The prior row stays. There is no `removal` movement type. | Consume this row reverses, or a prior movement this row corrects. |
+| `related_stock_event_id` | ref(StockEvent) | C | Required on a serialized `return`. It must reference the removal `StockEvent` of that unit's current cycle. Empty on counted and bulk returns, and empty on a `consume_correction`. | Removal event for a serialized return. |
 
-`adjust` and `return` require a reason. They are not a silent edit. They do not reset a service baseline. A `return` also passes [Returns](#81-returns) or the commit is rejected.
+`adjust` and `return` require a reason. They are not a silent edit. They do not reset a service baseline. A `return` of a sealed kit is rejected. A `return` of any other class, and a `consume_correction`, pass [Returns](#81-returns) or the commit is rejected.
 
 ### 7.4 `MaintenanceTransaction`
 
@@ -302,11 +314,11 @@ An install or a removal of one stock unit. Counted quantities and bulk draws do 
 | `catalog_item_id` | ref(CatalogItem) | C | Snapshot when known. | |
 | `vehicle_id` | ref(Vehicle) | R | | |
 | `event_kind` | enum | R | `installation` or `removal`. | |
-| `wheel_corner` | enum | C | Required on every wheel-stud stock event, including unknown history. `LF`, `RF`, `LR`, or `RR`. Omitting it fails closed. | Corner. |
+| `wheel_corner` | enum | C | Required on every wheel-stud stock event, including unknown history, and on every tire installation or removal. `LF`, `RF`, `LR`, or `RR`. Omitting it fails closed. After a tire removal, that corner has no unit installed and is not ready until a replacement is installed. | Corner. |
 | `position_note` | string | O | Admin-set position text for other parts. Not a stud hole. | |
 | `removal_reason_code` | enum | C | Required on removal. `failure` or `other`. Further codes are UNKNOWN. | |
 | `removal_reason_detail` | text | C | Required on removal. Non-empty. | |
-| `disposition` | enum | C | Required on removal. Wheel studs: `scrapped` only. Any other value, including `reused`, is rejected for a wheel-stud bag. Other parts use an admin-set code. Putting stock back is a `return` movement, not a `reused` disposition. | |
+| `disposition` | enum | C | Required on a wheel-stud removal: `scrapped` only. Empty on a serialized removal, because that unit is `removed - pending disposition` until a later `return` or `scrap`. Any other value, including `reused`, is rejected for a wheel-stud bag. Putting a tire back is a `return` movement, not a `reused` disposition. | |
 | `occurred_at` | timestamp | R | Server commit time. | |
 | `performed_at` | timestamp | C | Snapshot from the parent when present. | |
 | `committed_by_user_id` | ref(user) | R | Snapshot. | |
@@ -386,9 +398,9 @@ Committed movements are the source of truth. Stock-unit state is a projection up
 | --- | --- | --- | --- |
 | `receive` | Positive. One sealed bag is +1. | Admin | New stock. Several sealed bags are several stock units, not one unit with quantity greater than 1. Counted stock adds an integer. A bulk receive names the quantity and creates one container in `sealed`. A serialized receive creates one unit in `in_stock`. |
 | `consume` | Negative. One sealed bag or one serialized unit is -1. | The maintenance commit | Removes the consumed amount from on-hand. |
-| `adjust` | Non-zero, either sign. | Admin | A correction with a reason. Not a consume and not an install. |
-| `return` | Positive. Not greater than the quantity still out on the referenced `consume`. | Admin, or the maintenance commit when stock comes back | Puts stock back only when [Returns](#81-returns) passes. Otherwise the commit is rejected and stock is unchanged. |
-| `scrap` | -1 if the wheel-stud bag was `sealed`, else 0. | The stud removal, or an admin scrapping an unused bag | Wheel-stud bags only. End state `scrapped`. |
+| `adjust` | Non-zero, either sign. A `consume_correction` reverses the referenced sealed-kit `consume` and is not greater than the quantity that consume took out. | Admin | A correction with a reason. Not a consume and not an install. `reason_code` `consume_correction` is the only undo for a sealed kit, and only under [Returns](#81-returns). |
+| `return` | Positive. Not greater than the quantity still out on the referenced `consume`. | Admin, or the maintenance commit when stock comes back | Puts counted, bulk, or serialized stock back only when [Returns](#81-returns) passes. A sealed-kit `return` is invalid and is rejected. |
+| `scrap` | -1 if the wheel-stud bag was `sealed`. 0 if that bag was already `installed`, or if the unit is a serialized unit in `removed - pending disposition`. | The stud removal, an admin scrapping an unused bag, or the scrap of a serialized unit that is off the car | End state `scrapped`. |
 
 On-hand by class:
 
@@ -397,31 +409,40 @@ On-hand by class:
 | `sealed_kit` | Units in `sealed`. Installed and scrapped add zero. |
 | `counted` | Sum of `quantity_delta`. |
 | `bulk` | Sum of `quantity_delta` for one `unit_code`. |
-| `serialized` | Units in `in_stock`. |
+| `serialized` | Units in `in_stock`. A unit in `removed - pending disposition` adds zero. |
 
 A movement that would take any of those figures below zero is rejected. Nothing is partially applied. There is no exception record.
 
-`adjust` cannot split a sealed bag into pieces, cannot change `nominal_set_size`, and cannot create a per-stud count.
+`adjust` cannot split a sealed bag into pieces, cannot change `nominal_set_size`, and cannot create a per-stud count. An adjust whose `reason_code` is `consume_correction` is the sealed-kit undo below. Any other adjust that puts a sealed kit back into `sealed` stock is rejected.
 
 ### 8.1 Returns
 
-These checks are validation invariants. If any one fails, the commit is rejected. Nothing is written: no movement, no state change, and no stock effect. An admin return outside a job uses the same checks. A missing maintenance transaction does not waive them. A return inside a maintenance transaction that fails one check rejects that whole transaction.
+These checks are validation invariants. If any one fails, the commit is rejected. Nothing is written: no movement, no state change, and no stock effect. An admin action outside a job uses the same checks. A missing maintenance transaction does not waive them. A line that fails inside a maintenance transaction rejects that whole transaction.
 
 There is no movement type named `removal`. A removal is a `StockEvent` with `event_kind = removal`. A `return` does not replace that event, and it does not rewrite the `consume` it references.
 
-| Class | What the return references | When it is allowed |
+A `return` of a sealed kit is invalid. Sealed kits do not come back per cycle, and they do not come back once. The only undo is a consume correction:
+
+- Movement type `adjust`. `reason_code` is `consume_correction`. `reason_text` is required. `related_movement_id` is the `consume` `StockMovement` being reversed. `related_stock_event_id` is empty.
+- Admin only. The commit writes an `AuditEvent`. Race-day cannot post it.
+- Allowed only when no installation `StockEvent` exists for that kit. The kit is still `sealed` and never went on the car. The correction reverses that one whole kit. A partial quantity is rejected. The kit stays `sealed`. It does not create a second unit.
+- At most one `consume_correction` per kit. A second one is rejected.
+- Once an installation `StockEvent` exists, the correction is rejected. `scrap` is the only exit. For a wheel-stud bag that scrap is the removal path, including `removal_without_install`, and a `return` must not bypass it.
+
+| Class | What it references | When it is allowed |
 | --- | --- | --- |
-| `sealed_kit` | The `consume` `StockMovement` only. `related_stock_event_id` is empty. | Only to reverse a mistaken consume of a kit that was never installed and is still `sealed`. No installation `StockEvent` exists for that `stock_unit_id`. The kit stays `sealed`. It does not become a second unit. |
+| `sealed_kit` | No `return`. The consume correction above. | No installation `StockEvent`. One correction per kit. |
 | `counted` and `bulk` | The `consume` `StockMovement` only. `related_stock_event_id` is empty. | The quantity is within what that consume took out, minus earlier committed returns against it. |
-| `serialized` | The `consume` `StockMovement`, plus `related_stock_event_id` pointing at the removal `StockEvent` that took the unit off the car. | The unit is `installed`. The return moves it to `in_stock` with `condition = used`. Full history stays on the same id. |
+| `serialized` | The `consume` `StockMovement` of the current cycle, plus the removal `StockEvent` of that same cycle. | The unit is `removed - pending disposition`. The pair has not already been returned against. The return sets `in_stock` and `condition = used`. |
 
-1. `related_movement_id` is present and is the `consume` `StockMovement` for that class. Any other target is rejected. A serialized return whose `related_stock_event_id` is missing, or is not that unit's removal `StockEvent`, is rejected.
-2. A sealed kit that is `installed`, or that has any installation `StockEvent`, cannot be returned. Once installed, it never goes back to `sealed` stock.
-3. An installed wheel-stud bag cannot be returned. Its only exit is `scrap`. It is never reused. A `return` must not bypass `removal_without_install` or any other removal and scrap path. A wheel-stud bag is not a valid return target at all: the replacement consume installs it in the same commit, and a bag that was never installed is not taken back by a return in place of scrap.
-4. A serialized unit is returned only from `installed`, and only once. `retired` is rejected. The committed return sets `condition` to `used`. A return that records `new`, clears `usage_count`, sets `usage_count` to 0, deletes a `StockEvent`, or changes the unit id is rejected.
-5. The return quantity cannot exceed the quantity taken out by the referenced `consume`, minus the quantities of earlier committed returns against that same consume. This applies to sealed kits, counted items, and measured bulk. A non-positive return quantity is rejected. That excess is an over-return. A second committed `return` for the same sealed kit or the same serialized unit is a double return and is rejected.
+A serialized cycle is one `consume` that mounted the unit, then the removal `StockEvent` that took it off. The return for that cycle happens once. A later consume starts a new cycle, and that new pair can be returned against once after its own removal. A return against a consume or removal that already has a committed return is rejected. A return that names a consume from an earlier cycle, or a removal that does not belong to the named consume, is rejected.
 
-Counted and bulk stock have no per-unit `installed` state. They still require the consume reference and the quantity check. Several partial returns against one consume are allowed only while their sum stays inside that quantity.
+1. `related_movement_id` is present and is the `consume` `StockMovement` for that row. Any other target is rejected. A serialized return whose `related_stock_event_id` is missing, or is not the removal `StockEvent` of the current cycle, is rejected.
+2. A sealed-kit `return` is rejected, whether or not the kit was installed.
+3. A serialized unit is returned only from `removed - pending disposition`. `installed`, `in_stock`, `scrapped`, and `retired` are rejected. The committed return sets `condition` to `used`. A return that records `new`, clears `usage_count`, sets `usage_count` to 0, deletes a `StockEvent`, or changes the unit id is rejected. The other exit from `removed - pending disposition` is `scrap`, which ends `scrapped`.
+4. The return quantity cannot exceed the quantity taken out by the referenced `consume`, minus the quantities of earlier committed returns against that same consume. This applies to counted items, measured bulk, and serialized units. A non-positive return quantity is rejected. That excess is an over-return. A second return against the same serialized cycle is a double return and is rejected.
+
+Counted and bulk stock have no per-unit installed state. They still require the consume reference and the quantity check. Several partial returns against one consume are allowed only while their sum stays inside that quantity.
 
 Idempotency: the same key and the same request hash return the original result and apply nothing again. The same key with a different hash is a conflict. A crash leaves either the full commit or no effects.
 
@@ -481,7 +502,7 @@ Owner decision, 2026-10-25 (relayed by Sarg), including the later clarification 
 - A hub replacement installs one sealed bag on one corner, `LF`, `RF`, `LR`, or `RR`. Bags are never mixed on a hub. A partial bag is rejected. The bag ends `installed`.
 - If that corner already has an installed bag, or an unknown-history set with no later removal, this same commit removes and scraps that set. If the corner is occupied and the commit omits that removal, the commit is rejected and nothing is consumed. Do not invent a removal for a corner that has no recorded set.
 - A transaction may name more than one corner. Each corner needs its own whole sealed bag. One failure rejects the bundle.
-- A wheel-stud bag is never returned. An installed bag's only exit is `scrap`. It is never reused and always scrapped. A `return` must not bypass `removal_without_install` or any removal and scrap path. `reused` is not a disposition. Loose studs never exist. See [Returns](#81-returns).
+- A `return` of a wheel-stud bag is invalid. If no installation `StockEvent` exists, an admin may post one `consume_correction`. Once an installation `StockEvent` exists, `scrap` is the only exit. It is never reused. A `return` must not bypass `removal_without_install` or any removal and scrap path. `reused` is not a disposition. Loose studs never exist. See [Returns](#81-returns).
 - Which hole broke is optional `stud_hole_index` 1 through 5 on that set's `FailureEvidence` only. A failure removal requires one evidence row in the same commit. Further evidence requirements, and further removal-reason codes, are UNKNOWN.
 - `removal_without_install` scraps the recorded set, writes no consume and no baseline, creates no bag when history is unknown, and is not permission to install a partial bag later.
 - Sets already on the car at startup are one `opening_identification` per corner the team actually identifies: unknown history, no stock unit id, no invented label, date, reading, procedure, or baseline, no stud rows, and no consume. A later replacement scraps that recorded set and installs one new bag.
@@ -502,7 +523,7 @@ Forecasts, if a later phase builds them, are estimates. They are not a guarantee
 
 ## 13. Permissions, audit, and retention
 
-Admin, enforced on the server, is required to approve a catalog item, edit reorder policy, receive stock, adjust stock, return stock, and scrap an unused wheel-stud bag. Only an Admin can close a critical defect. Lead decision (Race Maint Lead), 2026-10-25. **default, adjustable by team policy.** A race-day user cannot close one until a later policy says otherwise. An admin return still has to pass [Returns](#81-returns).
+Admin, enforced on the server, is required to approve a catalog item, edit reorder policy, receive stock, adjust stock, post a `consume_correction`, return stock, and scrap an unused wheel-stud bag. Only an Admin can close a critical defect. Lead decision (Race Maint Lead), 2026-10-25. **default, adjustable by team policy.** A race-day user cannot close one until a later policy says otherwise. An admin return or consume correction still has to pass [Returns](#81-returns).
 
 Race-day, enforced on the server, may submit drafts and the consuming maintenance transaction, including a wheel-stud corner replacement, and may record `opening_identification` and `removal_without_install`. Those records must not invent history and must not install a partial bag. Race-day must not change intervals, reorder numbers, or catalog approval, and must not post `adjust`.
 
@@ -532,10 +553,11 @@ Before writing anything, restore validates the backup. Any of the following reje
 - A `consume` with no committed maintenance transaction.
 - A `scrapped` or `retired` unit that is back in stock.
 - Missing or broken audit history.
-- A `return` with no `related_movement_id`, or a serialized `return` with no removal `StockEvent` reference.
+- A `return` with no `related_movement_id`, or a serialized `return` with no removal `StockEvent` from its current cycle.
 - An over-return: a return quantity greater than the referenced `consume` took out, minus earlier returns against that consume.
-- A double return: a second `return` of the same sealed kit or the same serialized unit.
-- Any `return` of an installed wheel-stud bag, or of any installed sealed kit.
+- A double return in one serialized cycle: a second `return` against a `consume` or removal `StockEvent` that already has a committed return. A later cycle is a different pair and is not this violation.
+- Any `return` of a sealed kit. That movement is invalid. A wheel-stud bag and any other sealed kit are included.
+- A `consume_correction` when an installation `StockEvent` exists for that kit, when the kit already has a consume correction, when `reason_text` is missing, or when the row is not an admin `adjust` with `reason_code` `consume_correction`.
 
 Ledger rows and audit history are not overwritten and not destroyed. The history that was on the previous store stays in the archive. Restore is not a way to correct one baseline or one movement, and it is not an exception to permanent history.
 
@@ -548,10 +570,10 @@ Production data starts empty. Do not import the prototype's local storage seed, 
 3. On-hand is the ledger fold for that tracking class. It is not an editable column.
 4. `consume` exists only on a committed maintenance transaction. The transaction's movements commit together or not at all.
 5. On-hand does not go negative. Phase 1 has no exception path. Wheel-stud stock never has one.
-6. `adjust` and `return` append a movement. They do not rewrite history. A `return` names the `consume` `StockMovement` for its class, and a serialized return also names the removal `StockEvent`. A failed return check leaves stock unchanged. An installed sealed kit, including a wheel-stud bag, is never returned to sealed stock. A serialized unit comes back only as `used`, once, with its history kept.
+6. `adjust` and `return` append a movement. They do not rewrite history. A sealed-kit `return` is invalid. The only sealed-kit undo is one admin `consume_correction`, and only when no installation `StockEvent` exists. A serialized return names the current cycle's `consume` and removal `StockEvent`, happens once for that pair, and comes back only as `used`. A failed check leaves stock unchanged.
 7. Reorder quantities are admin-set, except the wheel-stud desired stock of 4 and inclusive warning threshold of 4, counted in sealed bags only.
 8. No interval, torque, lifetime, heat-cycle limit, capacity, pack size, part number, or brand is shipped as a verified value, other than the documented wheel-stud manufacturer, description, bag of five, and spare target of 4.
-9. The ledger and the audit table are append-only. Restore goes into an empty store. A store that already has data is snapshotted and archived, never deleted. A store that was empty from the start records `archive_reference` as `none - store was empty`. The backup is rejected entirely before any write on the violations in [Restore](#132-restore), including a return with no reference, an over-return, a double return, and any return of an installed sealed kit.
+9. The ledger and the audit table are append-only. Restore goes into an empty store. A store that already has data is snapshotted and archived, never deleted. A store that was empty from the start records `archive_reference` as `none - store was empty`. The backup is rejected entirely before any write on the violations in [Restore](#132-restore), including a return with no reference, an over-return, a second return in the same serialized cycle, any sealed-kit return, and a consume correction after an install.
 10. Replaying an idempotency key does not apply a commit twice.
 
 ## 15. Open questions
@@ -571,10 +593,10 @@ These are admin-set or UNKNOWN. They are not per-category research lists. Do not
 
 These are normative. They do not invent part numbers, brands, reorder points, capacities, intervals, torques, lifetimes, or heat-cycle limits.
 
-1. **Catalog and ledger.** Phase 1 stores `CatalogItem`, the stock units each tracking class needs, `StockMovement` (`receive`, `consume`, `adjust`, `return`, plus `scrap` for wheel-stud bags), idempotency, the all-or-nothing maintenance consume, and `ReorderPolicy` with its warning.
+1. **Catalog and ledger.** Phase 1 stores `CatalogItem`, the stock units each tracking class needs, `StockMovement` (`receive`, `consume`, `adjust`, `return`, plus `scrap` for a wheel-stud bag or a serialized unit in `removed - pending disposition`), idempotency, the all-or-nothing maintenance consume, and `ReorderPolicy` with its warning. A sealed-kit `return` is invalid. The sealed-kit undo is one admin `consume_correction`.
 2. **Phase 2+.** `Supplier`, `PurchaseNote`, `PurchaseOrder`, `PurchaseOrderLine`, receipt-from-PO, quarantine, and forecasting. A receive does not need them. A supplier reference is optional.
 3. **No negative stock.** Any class. No exception path in Phase 1. Wheel studs never have one.
-4. **Wheel-stud bag.** The rules in [Wheel studs](#11-wheel-studs) remain. One label per bag. Full set of five on a hub, never mixed. An installed bag is never returned. Its only exit is scrap. A return must not bypass removal. Occupied-corner removal is in the same commit. The hole number exists only on failure evidence.
+4. **Wheel-stud bag.** The rules in [Wheel studs](#11-wheel-studs) remain. One label per bag. Full set of five on a hub, never mixed. A return is invalid. One admin consume correction is allowed only before any installation `StockEvent`. After that, scrap is the only exit. Occupied-corner removal is in the same commit. The hole number exists only on failure evidence.
 5. **Reorder.** Only the wheel-stud item has numbers in this spec: desired 4, warning at 4 or fewer, sealed bags only. Every other policy stays blank until an admin sets it.
 6. **Technician and time.** `technician_user_id` defaults to the committing user. Both are stored. `performed_at` is user-entered, never in the future, and drives calendar intervals. Server time is `AuditEvent.at`.
 7. **Measurements and sign-offs.** `none required` is an explicit value. `not stated` fails closed.
