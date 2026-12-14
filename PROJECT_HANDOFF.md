@@ -6,7 +6,8 @@ The disposable localStorage prototype has been moved to `archive/prototype/` and
 Build a dependable maintenance and inventory application for a one-car road-racing team. Prevent failures before race weekends, track component life, document completed work, and ensure parts are available before events.
 
 ## Vehicle and use
-- Vehicle: 2004 Nissan 350Z.
+- Vehicle: 2003 Nissan 350Z.
+- Lug-nut torque stays 80 ft-lb (108 N·m). The stored citation is the 2004 owner's manual p. 6-6 label, approved by Colton Wiles on 2026-10-25. A 2003 p. 6-5 citation of the same 80 ft-lb, corroborated in two third-party copies (carmanualsonline.info and andysautosport.com), neither Nissan-hosted, is pending Colton Wiles's own re-approval. If he approves, a later change records it through `POST /api/spec-values/lug_nut_torque/revisions` with `approvedBy` `Colton Wiles` and `approvedOn` `2026-12-14`. This document does not record that revision.
 - Competition: NASA and SCCA road-course events.
 - Start with fresh records; never invent historical maintenance.
 - Track usage in both laps and engine hours.
