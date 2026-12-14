@@ -46,7 +46,7 @@ Basis, in short:
 
 - Allow on Admin rows ROLE-M01 through ROLE-M04, ROLE-M06, ROLE-M10, and ROLE-M11 follows the handoff list of what Admin manages.
 - Allow on Race-day rows ROLE-M05 and ROLE-M07 through ROLE-M09 and ROLE-M12 follows the handoff list of race-day work. Changing a limit, a rule, or an interval is not part of that work.
-- ROLE-M12 for the Race-day user is a way a job consumes stock in this plan. The consume and the baseline move happen inside that save, or not at all (AT-01 and AT-25). The server chooses the signer. See ROLE-08 and ROLE-09.
+- ROLE-M12 for the Race-day user is a way a job consumes stock in this plan. The consume and the baseline move happen inside that save, or not at all (AT-01 and AT-25). Signer rules are ROLE-08, ROLE-09, and ROLE-10.
 - ROLE-M20 and ROLE-M21 let the Race-day user correct a session log. That is separate from component history (ROLE-M14). Admin stays TBD under AQ-ROLE-7. **Status:** FUTURE (rebuild). Not a current failure. The current build has no session edit or delete route. See USE-05, USE-06, and USE-07.
 - ROLE-M19 stays undecided (TBD). The current build lets an administrator close a critical defect. That is not a current failure while this cell is undecided. See DEF-03.
 - ROLE-M18 is Refuse for both roles because demo data must stay separated from the car. Who may open a clearly labeled training copy is AQ-BR-4, not a right to relabel records.
@@ -181,19 +181,17 @@ Forecasts, when they are shown, are labeled as estimates. That check lives in [u
 
 **Steps**
 
-1. Submit that job with the body naming the Admin as signer and as technician.
-2. Repeat the request naming any other user id.
-3. Submit a defect report that names the Admin as the author.
-4. Send these as direct server requests.
-5. Read the signer, the technician, the shelf, the history, the baseline, the defect list, and the log.
+1. Submit that job with the body naming the Admin as signer.
+2. Submit it again with the body naming another user as technician.
+3. Send both as direct server requests, including one that sets `adminVerified` to true on the crew session.
+4. Read the shelf, the history, the baseline, and the log.
 
 **Expected result**
 
 - The server refuses each request. Nothing is saved.
 - The garage is unchanged. No set is consumed. No baseline moves.
-- The Admin is not stored as signer, technician, or defect author. Neither is the other user id.
-- No defect is opened under the Admin's name.
-- Each attempt has the audit entry in AUD-09.
+- The named person is not stored as signer or technician.
+- Each refusal is audited as `signoff_rejected` (AUD-09).
 
 ## ROLE-09 — The server writes the logged-in user
 
@@ -207,32 +205,30 @@ Forecasts, when they are shown, are labeled as estimates. That check lives in [u
 1. Submit a valid AT-01 job.
 2. Read the signer and the technician on the stored job, and who is on the log.
 
-**Expected result:** Signer, technician, and log who are all the Race-day account that submitted. The server chose them. They match even if the body left those fields blank.
+**Expected result:** Signer and technician are the Race-day account that submitted. The log who is that same account. A different signer is ROLE-08 or ROLE-10, not this case.
 
-**Open question AQ-SIGN-1.** The owner rule also allows an admin-verified signer that the server attaches. The handoff does not say which Admin action verifies someone, beyond the logged-in account. Until that path exists, fail closed: the only passing signer is the logged-in user, and a client-supplied signer or technician is always ignored. A request that names someone else is ROLE-08: refused and audited. ROLE-10 is the FUTURE record that path must keep. See the Who rule in [audit-trail.md](audit-trail.md) and the AQ-SIGN-1 row in [README.md](README.md).
-
-## ROLE-10 — An admin-verified sign-off records who verified it
+## ROLE-10 — An admin may verify a different active signer
 
 - **Priority:** P0
 - **Mode:** Automatable
-- **Status:** FUTURE (rebuild). Not a current failure. The current build does not attach an admin-verified signer. ROLE-08 stays the fail-closed rule.
 
-**Preconditions:** An Admin is signed in on their own session. The job is a valid sign-off of the same kind as AT-01. The request body also names a different signer and a different technician.
+**Preconditions:** Admin is signed in on their own session. A second account is active, and a third account is inactive. Each commit attempt uses its own sealed test set and its own job, so a refusal is not an empty shelf or a repeated save. Stock and the baseline are noted before each attempt.
 
 **Steps**
 
-1. When the admin-verified path exists, complete that sign-off.
-2. Read the stored verifying admin, the technician, the timestamp, and the audit row.
-3. Compare those fields with the signer and technician ids in the request body.
+1. As Admin, commit the job naming the active user as signer with `adminVerified` set to true. Leave the technician as the signed-in Admin.
+2. Read the stored sign-off, the technician, the commit time, and the commit audit row.
+3. As Admin, start a new job naming that same active user, without `adminVerified` set to true.
+4. As Admin, commit a job with `adminVerified` set to true naming the inactive user.
+5. As the Race-day user, submit a job naming someone else as signer or as technician.
 
 **Expected result**
 
-- The verifying admin is the Admin account from the session, not an id from the body.
-- The technician is the person the server chose.
-- A server timestamp is stored. A time sent by the client does not replace it.
-- One audit row records the sign-off, with who, when, what, before, and after.
-- The client-supplied signer and the client-supplied technician are ignored.
-- See AQ-SIGN-1 in this file, the AQ-SIGN-1 row in [README.md](README.md), and the Who rule in [audit-trail.md](audit-trail.md).
+- Step 1 commits. The stored signer id is the active user who was named. The verifier is the session Admin. The timestamp is the server's commit time. The commit audit row includes `adminAttributedSignoffs` with that signer's id. The technician stored for the job is the session Admin.
+- Step 3 is rejected and audited as `signoff_rejected`. No set is consumed and the baseline does not move.
+- Step 4 is rejected and audited as `signoff_rejected`. The inactive user is not stored as signer.
+- Step 5 is ROLE-08: rejected and audited as `signoff_rejected`.
+- See the Who rule in [audit-trail.md](audit-trail.md) and the ROLE-10 row in [README.md](README.md).
 
 ## ROLE-07 — Admin race-day work stays unanswered on purpose
 

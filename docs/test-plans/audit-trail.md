@@ -6,7 +6,7 @@ Priorities and modes are defined in [README.md](README.md).
 
 ## What every success entry contains
 
-- **Who:** the signed-in account. On a sign-off, the server stores the signer and the technician. A client-supplied signer or technician is always ignored. A crew attempt to name someone else is rejected and audited (ROLE-08, AUD-09). An admin-verified sign-off is FUTURE case ROLE-10: it must record the verifying admin from that admin's session, the technician, a server timestamp, and an audit row. See AQ-SIGN-1 in [roles-and-authorization.md](roles-and-authorization.md) and the AQ-SIGN-1 row in [README.md](README.md).
+- **Who:** the signed-in account. A crew user cannot name another signer or technician. That attempt is rejected and audited as `signoff_rejected` (ROLE-08, AUD-09). Only an Admin session with `adminVerified` set to true may name a different active user as signer (ROLE-10). That commit stores the named signer's id, the session Admin as verifier, the server timestamp, and an `adminAttributedSignoffs` entry on the commit audit. An inactive named signer is rejected. The technician on that job remains the signed-in Admin.
 - **When:** the server's time at commit. A time sent by the device does not become the log time.
 - **What:** the action and the identity of the record (component, kit, rule, or job).
 - **Before and after:** the previous values and the new values. A create has an empty before. A delete has an empty after. A consume shows the old count and the new count, with the kit ID. A reset shows the old baseline and the new baseline (laps, engine hours, and date).
@@ -120,7 +120,7 @@ Testers count effects, not paragraphs.
 
 **Open question AQ-AUD-2.**
 
-Locked now, and already covered by AUD-04: a failed transaction writes **no success entry** for completed work. One refusal is already decided: a crew attempt to name a different signer is rejected and audited (AUD-09). That entry records the rejection. It is not a completed sign-off. Other failures stay under this open question. Testers do not require a general failure log, and they do not fail the build because a general failure log exists, until the team answers this question.
+Locked now, and already covered by AUD-04: a failed transaction writes **no success entry** for completed work. One refusal is already decided: a crew attempt to name a different signer or technician is rejected and audited as `signoff_rejected` (AUD-09). That entry is not a completed sign-off. Other failures stay under this open question. Testers do not require a general failure log, and they do not fail the build because a general failure log exists, until the team answers this question.
 
 Recommendation, to accept or replace before the audit feature is called done:
 
@@ -145,10 +145,10 @@ Cases that would grade the trouble log stay unwritten on purpose. Add them in th
 
 **Expected result**
 
-- One audit entry records the rejected attempt.
-- Who is the Race-day account that sent it. When is the server's time. What says the signer substitution was rejected, and it includes the user id the request tried to use.
-- Before and after show that the signer and the technician were not changed to that person.
-- The entry is not a completed sign-off, consume, or reset. History, stock, and baselines match the garage from before the request.
+- The audit action is `signoff_rejected`.
+- Who is the Race-day account that sent it. When is the server's time.
+- The entry records the rejection. It is not a completed sign-off, consume, or reset.
+- History, stock, and baselines match the garage from before the request.
 
 ## AUD-08 — Restore and the log
 

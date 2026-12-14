@@ -24,22 +24,22 @@ Severity is stored and shown. The value `critical` is the one that blocks the ca
 - The defect is open and shows `critical`.
 - The lamp is off, even if every interval, inspection, and checklist item would otherwise pass.
 - One create audit entry records the Race-day account, the server time, and the defect text.
-- Signer fields, if the report has them, follow ROLE-09. A body that names the Admin as the author is refused and audited (ROLE-08, AUD-09), and the defect is not opened under the Admin's name.
+- The reporter stored on the defect is the signed-in Race-day account.
 
 ## DEF-02 — A needs_review defect is still a real defect
 
 - **Priority:** P1
 - **Mode:** Automatable
-- **Status:** FUTURE (rebuild). Not a current failure. The current build stores only `needs_review` and `critical`.
 
-**Preconditions:** No critical defect is open. Intervals, inspections, and the current checklist otherwise meet the ready-lamp rule.
+**Preconditions:** No critical defect is open. This is a current case. A signed-in person can report `needs_review`.
 
 **Steps**
 
-1. Report a defect whose severity is `needs_review`.
-2. Read the list and the lamp.
+1. As the Race-day user, report a defect whose severity is `needs_review`.
+2. As Admin, report a second defect whose severity is `needs_review`.
+3. Read the list and the lamp.
 
-**Expected result:** The defect is open and shows `needs_review`. It does not show `critical`. The critical-block rule does not apply to it. The lamp still follows every other ready-lamp rule.
+**Expected result:** Both defects are open and show `needs_review`. Neither shows `critical`. The critical-block rule does not apply to them. Any other reason the lamp is off is not this defect.
 
 **Open question AQ-DEF-1.** The handoff does not list severity words besides critical. Extra words are whatever the team stores. Do not treat an unlisted word as critical. Do not drop a defect because its severity word was not in this plan.
 

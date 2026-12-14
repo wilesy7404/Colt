@@ -320,6 +320,20 @@ Corners in these cases are LF, RF, LR, and RR. Intervals and inspections are jud
 
 **Expected result:** Set A's pass stays on set A. Set B is UNKNOWN, not pass. The lamp stays off. A's pass did not clear B.
 
+### CORNER-07 — A replacement under an inspect rule starts UNKNOWN
+
+- **Priority:** P0
+- **Mode:** Automatable
+
+**Preconditions:** The stud rule's action is `inspect`. Set A is installed at LF and has a pass inspection. Set B is the replacement. No new inspection is recorded for set B. This case uses no interval numbers and no specs.
+
+**Steps**
+
+1. Replace set A with set B at LF.
+2. Read set B's inspection status and the lamp.
+
+**Expected result:** Set B is UNKNOWN. It is not pass. Set A's pass stays on set A. The lamp stays off while set B has no inspection of its own.
+
 ### CORNER-06 — A stud inspection with no component
 
 - **Priority:** P0

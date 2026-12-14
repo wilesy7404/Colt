@@ -123,7 +123,7 @@ Other open questions are listed in the documents. Several of them already have a
 | AQ-AT-6 | Who may authorize negative stock | Negative stock is refused for both roles |
 | AQ-AT-7 | A recorded "seal this set again" action | Erasing an open is refused |
 | AQ-AT-8 | Readings required beyond the rule's own list | A metric the rule uses needs a reading; sign-off is always required on a replacement |
-| AQ-SIGN-1 | How an Admin verifies a signer other than the logged-in user | Fail closed now (ROLE-08). A client-supplied signer or technician is always ignored. ROLE-10 is the FUTURE record an admin-verified sign-off must keep. |
+| ROLE-10 | Who may name a signer other than the signed-in user | A crew user cannot. That attempt is rejected and audited as `signoff_rejected`. An Admin with `adminVerified` true may name a different active user. The commit stores that signer's id, the session Admin as verifier, the server timestamp, and `adminAttributedSignoffs`. An inactive named signer is rejected. |
 | AQ-ROLE-2 | Who may correct history, if anyone | History cannot disappear without a log entry |
 | AQ-ROLE-3 | Who may change or delete a log entry, if anyone | Both roles are refused today |
 | AQ-ROLE-4 | Race-day access to reports, forecasts, and other people's defects | Those writes and views stay refused |
