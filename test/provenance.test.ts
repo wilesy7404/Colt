@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { assessVehicle } from '../src/assessment.ts';
@@ -24,6 +22,23 @@ import {
   WHEEL_STUD_SOURCE_TYPE,
 } from '../src/provenance.ts';
 import { actor, api, login, studFixture, studPayload, tempDb, withServer } from './helpers.ts';
+
+/**
+ * Lug-torque columns written by seedProvenance at ac00880.
+ * Copied from that commit's LUG_NUT_TORQUE_* constants. The seed generated the row id and timestamp at runtime.
+ */
+const AC00880_LUG_TORQUE_V1 = {
+  value_key: 'lug_nut_torque',
+  revision: 'v1',
+  value_text: '80',
+  unit: 'ft-lb',
+  source_type: 'owner manual',
+  source:
+    "2004 Nissan 350Z owner's manual p. 6-6 (third-party copy on carmanualsonline.info, not Nissan-hosted), 80 ft-lb (108 N·m); value approved by Colton Wiles on 2026-10-25",
+  approved_by: 'Colton Wiles',
+  approved_on: '2026-10-25',
+  decision_label: 'Colton decision 2026-10-25',
+} as const;
 
 const V1_SOURCE =
   "2004 Nissan 350Z owner's manual p. 6-6 (third-party copy on carmanualsonline.info, not Nissan-hosted), 80 ft-lb (108 N·m); value approved by Colton Wiles on 2026-10-25";
@@ -122,8 +137,6 @@ function insertHistoricalV1(db: Store): void {
     [newId(), V1_SOURCE, admin.id, createdAt],
   );
 }
-
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function wheelStudRuleIds(db: Store): string[] {
   return (db.many(`SELECT id FROM maintenance_rules WHERE procedure_source = ? ORDER BY id`, [WHEEL_STUD_PROCEDURE_SOURCE]) as { id: string }[]).map(
@@ -550,49 +563,84 @@ test('decisionLabel null, array, object, and boolean are refused without a revis
   });
 });
 
-test('a database seeded by ac00880 stays on the 2004 lug revision through startup', async () => {
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'maint-master-seed-'));
-  const worktree = path.join(directory, 'tree');
+test('startup leaves the ac00880 lug-torque row as the only current revision', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'maint-ac00880-'));
   const dbPath = path.join(directory, 'v1.sqlite');
-  execFileSync('git', ['worktree', 'add', '--detach', worktree, 'ac00880'], { cwd: repoRoot });
-  try {
-    const bootstrap = (await import(pathToFileURL(path.join(worktree, 'src/bootstrap.ts')).href)) as {
-      prepareDatabase(file: string): { db: Store };
-    };
-    const seeded = bootstrap.prepareDatabase(dbPath);
-    seeded.db.exec('PRAGMA wal_checkpoint(FULL)');
-    const masterRows = seeded.db.many<LugRow>(
-      `SELECT id, revision, value_text, unit, source_type, source, approved_by, approved_on,
-              decision_label, supersedes_id, created_by_user_id, created_at
-       FROM spec_values WHERE value_key = 'lug_nut_torque' ORDER BY revision`,
-    );
-    const masterAudits = auditSnapshot(seeded.db);
-    assert.equal(masterRows.length, 1);
-    assert.equal(masterRows[0].revision, 'v1');
-    assert.equal(masterRows[0].source.includes('2004'), true);
-    assert.equal(masterRows[0].source.includes('p. 6-6'), true);
-    assert.equal(masterRows[0].source.includes('2003'), false);
-    assert.equal(masterRows[0].approved_by, 'Colton Wiles');
-    assert.equal(masterRows[0].approved_on, '2026-10-25');
-    assert.equal(masterRows[0].decision_label, 'Colton decision 2026-10-25');
-    assert.equal(masterRows[0].value_text, '80');
-    assert.equal(masterRows[0].unit, 'ft-lb');
-    seeded.db.close();
+  const db = openDatabase(dbPath);
+  seedUsersAndVehicle(db);
+  const admin = actor(db, 'admin');
+  const createdAt = '2026-10-25T00:00:00.000Z';
+  db.run(
+    `INSERT INTO maintenance_rules (
+      id, name, part_id, category, action, lap_interval, engine_hour_interval, calendar_interval_days,
+      warning_threshold_laps, warning_threshold_hours, warning_threshold_days,
+      critical_threshold_laps, critical_threshold_hours, critical_threshold_days,
+      required_measurements_json, required_signoffs_json, procedure_source, procedure_revision,
+      source_type, policy_text, life_requirement, rule_kind, safety_critical, rule_status, illustrative_draft,
+      created_by_user_id, created_at, updated_at
+    ) VALUES (?, 'Wheel studs', NULL, 'wheel-stud', 'inspect_and_replace', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, '[]', '[]', ?, ?, ?, ?, 'none required', 'sealed_stud_set', 1, 'active', 0, ?, ?, ?)`,
+    [newId(), WHEEL_STUD_PROCEDURE_SOURCE, WHEEL_STUD_PROCEDURE_REVISION, WHEEL_STUD_SOURCE_TYPE, WHEEL_STUD_POLICY_TEXT, admin.id, createdAt, createdAt],
+  );
+  const specId = newId();
+  const fixture = AC00880_LUG_TORQUE_V1;
+  db.run(
+    `INSERT INTO spec_values (
+      id, value_key, revision, value_text, unit, source_type, source, approved_by, approved_on,
+      decision_label, supersedes_id, created_by_user_id, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+    [
+      specId,
+      fixture.value_key,
+      fixture.revision,
+      fixture.value_text,
+      fixture.unit,
+      fixture.source_type,
+      fixture.source,
+      fixture.approved_by,
+      fixture.approved_on,
+      fixture.decision_label,
+      admin.id,
+      createdAt,
+    ],
+  );
+  db.run(
+    `INSERT INTO audit_records (id, actor_user_id, action, entity_type, entity_id, before_json, after_json, created_at)
+     VALUES (?, ?, 'spec_value_revised', 'spec_value', ?, NULL, ?, ?)`,
+    [newId(), admin.id, specId, JSON.stringify({ valueKey: fixture.value_key, revision: fixture.revision, seeded: true }), createdAt],
+  );
+  const before = lugRows(db);
+  const beforeAudits = auditSnapshot(db);
+  db.close();
 
-    const current = prepareDatabase(dbPath);
-    migrate(current.db);
-    assert.equal((current.db.one(`SELECT value FROM schema_meta WHERE key = 'schema_version'`) as { value: string }).value, '8');
-    assert.deepEqual(lugRows(current.db), masterRows);
-    assert.equal(lugRows(current.db).some((row) => row.revision === 'v2'), false);
-    assert.deepEqual(auditSnapshot(current.db), masterAudits);
-    seedProvenance(current.db);
-    assert.deepEqual(lugRows(current.db), masterRows);
-    assert.deepEqual(auditSnapshot(current.db), masterAudits);
-    current.db.close();
-  } finally {
-    execFileSync('git', ['worktree', 'remove', '--force', worktree], { cwd: repoRoot });
-    fs.rmSync(directory, { recursive: true, force: true });
-  }
+  const current = prepareDatabase(dbPath);
+  migrate(current.db);
+  assert.equal((current.db.one(`SELECT value FROM schema_meta WHERE key = 'schema_version'`) as { value: string }).value, '8');
+  const rows = lugRows(current.db);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].revision, 'v1');
+  assert.equal(rows[0].value_text, '80');
+  assert.equal(rows[0].unit, 'ft-lb');
+  assert.equal(rows[0].source_type, 'owner manual');
+  assert.equal(rows[0].source.includes('2004'), true);
+  assert.equal(rows[0].source.includes('p. 6-6'), true);
+  assert.equal(rows[0].source.includes('2003'), false);
+  assert.equal(rows[0].source, AC00880_LUG_TORQUE_V1.source);
+  assert.equal(rows[0].approved_by, 'Colton Wiles');
+  assert.equal(rows[0].approved_on, '2026-10-25');
+  assert.equal(rows[0].decision_label, 'Colton decision 2026-10-25');
+  assert.equal(rows[0].supersedes_id, null);
+  const shown = currentSpec(current.db, 'lug_nut_torque');
+  assert.equal(shown.revision, 'v1');
+  assert.equal(shown.id, rows[0].id);
+  assert.equal(rows.some((row) => row.revision === 'v2'), false);
+  assert.deepEqual(rows, before);
+  assert.deepEqual(auditSnapshot(current.db), beforeAudits);
+  seedProvenance(current.db);
+  assert.deepEqual(lugRows(current.db), before);
+  assert.equal(lugRows(current.db).some((row) => row.revision === 'v2'), false);
+  assert.deepEqual(auditSnapshot(current.db), beforeAudits);
+  current.db.close();
+  fs.rmSync(directory, { recursive: true, force: true });
 });
 
 test('equal created_at still resolves the current lug revision through the supersedes link', () => {
