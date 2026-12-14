@@ -246,7 +246,16 @@ export function getRun(db: Store, id: string) {
      ORDER BY t.sort_order, i.id`,
     [id],
   );
-  const events = many(db, 'SELECT * FROM checklist_run_events WHERE run_id = ? ORDER BY created_at, id', [id]);
+  const events = many<{ actor_user_id: string | null }>(
+    db,
+    'SELECT * FROM checklist_run_events WHERE run_id = ? ORDER BY created_at, id',
+    [id],
+  ).map((event) => {
+    const named = event.actor_user_id
+      ? one<{ display_name: string }>(db, 'SELECT display_name FROM users WHERE id = ?', [event.actor_user_id])
+      : undefined;
+    return { ...event, actor: named?.display_name ?? 'system' };
+  });
   return { ...run, items, events, certifiesSafety: false };
 }
 
@@ -347,18 +356,18 @@ function closeChecklistRun(
           [closedAt, actor.id, closeKey, runId],
         );
       }
+      const closeEventId = newId();
       db.run(
         `INSERT INTO checklist_run_events (id, run_id, event_type, actor_user_id, system_generated, created_at, notes)
          VALUES (?, ?, ?, ?, 0, ?, '')`,
-        [newId(), runId, next, actor.id, closedAt],
+        [closeEventId, runId, next, actor.id, closedAt],
       );
       openChecklistCloseDefects(db, {
         actorUserId: actor.id,
-        reportedByUserId: actor.id,
-        systemGenerated: false,
         runId,
         vehicleId: run.vehicle_id,
         closeKey,
+        closeEventId,
         includeIncomplete: next === 'abandoned',
       });
       if (options?.failAfterEffects) throw new Error('close boom');

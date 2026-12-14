@@ -275,6 +275,7 @@ test('schema version 2 gains provenance columns and a nullable stud part number'
   assert.equal(migrated.source_type, 'unspecified');
   assert.equal(migrated.policy_text, '');
   assert.equal((db.one(`SELECT value FROM schema_meta WHERE key = 'schema_version'`) as { value: string }).value, SCHEMA_VERSION);
+  assert.equal((db.one(`SELECT rule_kind FROM maintenance_rules WHERE id = 'rule-1'`) as { rule_kind: string }).rule_kind, 'vehicle');
   db.run(
     `INSERT INTO parts (
       id, catalog_number, description, unit_of_measure, category, kit_kind, sealed_set_size, created_at, updated_at

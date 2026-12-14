@@ -11,7 +11,7 @@ import {
   startChecklistRun,
 } from '../src/checklists.ts';
 import { createLooseComponent, linkPartCategory } from '../src/component-work.ts';
-import { createPart, recordStockMovement } from '../src/inventory.ts';
+import { approveCatalogItem, createPart, recordStockMovement } from '../src/inventory.ts';
 import {
   commitTransaction,
   createDraftTransaction,
@@ -41,6 +41,7 @@ function readyCar(db: ReturnType<typeof tempDb>) {
     purchasingNotes: '',
     kitKind: 'none',
   });
+  approveCatalogItem(db, admin, part.id, 'Test fixture approval. Not a real source.');
   linkPartCategory(db, admin, part.id, { categoryId: 'brake-pads' });
   recordStockMovement(db, admin, {
     partId: part.id,
@@ -188,12 +189,23 @@ function proveClose(kind: 'complete' | 'abandon') {
   assert.equal(defects[0].checklist_run_item_id, safetyItem.id);
   assert.equal(defects[0].component_id, linked.id);
   assert.equal(defects[0].status, 'open');
-  const stored = db.prepare(`SELECT reported_by_user_id, system_generated FROM defects WHERE id = ?`).get(defects[0].id) as {
+  const stored = db.prepare(
+    `SELECT reported_by_user_id, system_generated, checklist_run_id, checklist_run_event_id FROM defects WHERE id = ?`,
+  ).get(defects[0].id) as {
     reported_by_user_id: string | null;
     system_generated: number;
+    checklist_run_id: string;
+    checklist_run_event_id: string | null;
   };
-  assert.equal(stored.reported_by_user_id, closer.id);
-  assert.equal(stored.system_generated, 0);
+  assert.equal(stored.reported_by_user_id, null);
+  assert.equal(stored.system_generated, 1);
+  assert.equal(stored.checklist_run_id, run.id);
+  const closeEvent = db.prepare(
+    `SELECT id, actor_user_id, system_generated FROM checklist_run_events WHERE run_id = ? AND event_type = ?`,
+  ).get(run.id, kind === 'complete' ? 'completed' : 'abandoned') as { id: string; actor_user_id: string; system_generated: number };
+  assert.equal(stored.checklist_run_event_id, closeEvent.id);
+  assert.equal(closeEvent.actor_user_id, closer.id);
+  assert.equal(closeEvent.system_generated, 0);
   assert.equal(
     (db.prepare(`SELECT COUNT(*) AS c FROM defects WHERE component_id = ?`).get(other.id) as { c: number }).c,
     0,
@@ -291,10 +303,23 @@ test('abandoning a run opens a critical defect for a safety item left pending', 
   assert.equal(view.readiness.blocksReady, true);
   assert.equal(view.readiness.reasons.some((reason) => /critical defect/i.test(reason)), true);
   const humanEvent = db.prepare(
-    `SELECT actor_user_id, system_generated FROM checklist_run_events WHERE run_id = ? AND event_type = 'abandoned'`,
-  ).get(run.id) as { actor_user_id: string; system_generated: number };
+    `SELECT id, actor_user_id, system_generated FROM checklist_run_events WHERE run_id = ? AND event_type = 'abandoned'`,
+  ).get(run.id) as { id: string; actor_user_id: string; system_generated: number };
   assert.equal(humanEvent.actor_user_id, admin.id);
   assert.equal(humanEvent.system_generated, 0);
+  const pendingStored = db.prepare(
+    `SELECT reported_by_user_id, system_generated, checklist_run_id, checklist_run_event_id FROM defects WHERE checklist_run_item_id = ?`,
+  ).get(safetyItem.id) as {
+    reported_by_user_id: string | null;
+    system_generated: number;
+    checklist_run_id: string;
+    checklist_run_event_id: string | null;
+  };
+  assert.equal(pendingStored.reported_by_user_id, null);
+  assert.equal(pendingStored.system_generated, 1);
+  assert.equal(pendingStored.checklist_run_id, run.id);
+  assert.equal(pendingStored.checklist_run_event_id, humanEvent.id);
+  assert.equal(JSON.parse(audit.after_json).systemGenerated, true);
   db.close();
 });
 

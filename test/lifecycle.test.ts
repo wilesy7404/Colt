@@ -15,7 +15,7 @@ import {
   startChecklistRun,
 } from '../src/checklists.ts';
 import { AppError } from '../src/errors.ts';
-import { createPart, onHand, recordStockMovement } from '../src/inventory.ts';
+import { approveCatalogItem, createPart, onHand, recordStockMovement } from '../src/inventory.ts';
 import {
   abortTransaction,
   commitTransaction,
@@ -76,6 +76,7 @@ function healthyPads(db: ReturnType<typeof tempDb>) {
     purchasingNotes: '',
     kitKind: 'none',
   });
+  approveCatalogItem(db, admin, part.id, 'Test fixture approval. Not a real source.');
   linkPartCategory(db, admin, part.id, { categoryId: 'brake-pads' });
   recordStockMovement(db, admin, {
     partId: part.id,
@@ -369,6 +370,7 @@ test('a bulk top-up records quantity and unit, consumes stock only when committe
     purchasingNotes: '',
     kitKind: 'none',
   });
+  approveCatalogItem(db, admin, oil.id, 'Test fixture approval. Not a real source.');
   linkPartCategory(db, admin, oil.id, { categoryId: 'engine-oil' });
   recordStockMovement(db, admin, {
     partId: oil.id,
@@ -561,6 +563,7 @@ test('a bulk top-up records quantity and unit, consumes stock only when committe
     purchasingNotes: '',
     kitKind: 'none',
   });
+  approveCatalogItem(db, admin, pads.id, 'Test fixture approval. Not a real source.');
   linkPartCategory(db, admin, pads.id, { categoryId: 'brake-pads' });
   const padRule = createRule(db, admin, ruleInput(pads.id, 'brake-pads', { name: 'Not a fluid' }));
   const counted = createDraftTransaction(db, admin, {
@@ -623,6 +626,7 @@ test('tracking class cannot change once stock or movements exist', () => {
     purchasingNotes: '',
     kitKind: 'none',
   });
+  approveCatalogItem(db, admin, part.id, 'Test fixture approval. Not a real source.');
   const first = linkPartCategory(db, admin, part.id, { categoryId: 'suspension', trackingClass: 'counted' });
   assert.equal(first.trackingClass, 'counted');
   const changed = linkPartCategory(db, admin, part.id, { categoryId: 'suspension', trackingClass: 'serialized' });
@@ -640,6 +644,7 @@ test('tracking class cannot change once stock or movements exist', () => {
     movementType: 'adjust',
     quantityDelta: -1,
     notes: 'Returned',
+    reason: 'Returned to the supplier',
     authorizedNegativeException: false,
     exceptionReason: '',
   });

@@ -4,6 +4,7 @@ import type { Store } from './db.ts';
 import { many, one } from './db.ts';
 import { assessGenericRule } from './generic-assessment.ts';
 import { getVehicle, mapVehicle, ruleLifeLabel, type RuleRow } from './maintenance.ts';
+import { cornersPendingDisposition } from './ledger.ts';
 import {
   combineStatus,
   evaluateMetric,
@@ -31,18 +32,29 @@ export function assessVehicle(db: Store, vehicleId: string, now = new Date()) {
     [vehicle.id],
   );
   const checks = checklistReadinessSignals(db, vehicle.id);
+  const readiness = summarizeReadiness({
+    items,
+    openCriticalDefects: openCritical?.c ?? 0,
+    failedSafetyChecklistItems: checks.failedSafety,
+    pendingSafetyChecklistItems: checks.pendingSafety,
+    pendingNonCriticalChecklistItems: checks.pendingNonCritical,
+    notCheckedSafetyChecklistItems: checks.notCheckedSafety,
+    notCheckedNonCriticalChecklistItems: checks.notCheckedNonCritical,
+  });
+  const pendingCorners = cornersPendingDisposition(db, vehicle.id);
+  for (const corner of pendingCorners) {
+    readiness.reasons.push(
+      `${corner} is not ready until a replacement is installed. A serialized unit is removed and pending disposition.`,
+    );
+  }
+  if (pendingCorners.length > 0) {
+    readiness.blocksReady = true;
+    readiness.state = 'blocked';
+  }
   return {
     vehicle: mapVehicle(vehicle),
     items,
-    readiness: summarizeReadiness({
-      items,
-      openCriticalDefects: openCritical?.c ?? 0,
-      failedSafetyChecklistItems: checks.failedSafety,
-      pendingSafetyChecklistItems: checks.pendingSafety,
-      pendingNonCriticalChecklistItems: checks.pendingNonCritical,
-      notCheckedSafetyChecklistItems: checks.notCheckedSafety,
-      notCheckedNonCriticalChecklistItems: checks.notCheckedNonCritical,
-    }),
+    readiness,
   };
 }
 
@@ -207,6 +219,7 @@ function latestStudInspection(
      WHERE i.rule_id = ?
        AND i.vehicle_id = ?
        AND i.component_id IS NULL
+       AND i.kit_id IS NULL
        AND i.result = 'fail'
        AND NOT EXISTS (SELECT 1 FROM inspection_resolutions r WHERE r.inspection_id = i.id)
      ORDER BY i.performed_at DESC, i.created_at DESC
@@ -221,29 +234,21 @@ function latestStudInspection(
      FROM inspections
      WHERE inspections.rule_id = ?
        AND inspections.vehicle_id = ?
-       AND inspections.component_id IN (
-         SELECT i.component_id
-         FROM installations i
-         JOIN components c ON c.id = i.component_id
-         WHERE i.vehicle_id = ?
-           AND i.status = 'active'
-           AND i.position LIKE ?
-           AND c.kit_id = ?
-       )
+       AND inspections.kit_id = ?
      ORDER BY inspections.performed_at DESC, inspections.created_at DESC
      LIMIT 1`,
-    [ruleId, vehicleId, vehicleId, `${corner}-%`, kitId],
+    [ruleId, vehicleId, kitId],
   );
 }
 
 function activeKitIds(db: Store, vehicleId: string, corner: string): string[] {
   const rows = many<{ kit_id: string | null }>(
     db,
-    `SELECT DISTINCT c.kit_id AS kit_id
+    `SELECT DISTINCT COALESCE(i.kit_id, c.kit_id) AS kit_id
      FROM installations i
-     JOIN components c ON c.id = i.component_id
-     WHERE i.vehicle_id = ? AND i.status = 'active' AND i.position LIKE ?`,
-    [vehicleId, `${corner}-%`],
+     LEFT JOIN components c ON c.id = i.component_id
+     WHERE i.vehicle_id = ? AND i.status = 'active' AND (i.position = ? OR i.position LIKE ?)`,
+    [vehicleId, corner, `${corner}-%`],
   );
   return rows.map((row) => row.kit_id).filter((id): id is string => Boolean(id));
 }

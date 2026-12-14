@@ -3,11 +3,12 @@ import { test } from 'node:test';
 import { createUser } from '../src/auth.ts';
 import { AppError } from '../src/errors.ts';
 import { newId } from '../src/db.ts';
-import { createKit, listComponents, onHand, openKit, sealedCount } from '../src/inventory.ts';
+import { approveCatalogItem, createKit, createPart, onHand, sealedCount } from '../src/inventory.ts';
 import {
   abortTransaction,
   commitTransaction,
   createDraftTransaction,
+  createRule,
   effectCounts,
   getRule,
   getTransaction,
@@ -46,7 +47,7 @@ test('a draft, an abort, and an incomplete commit do not consume stock or set a 
     return true;
   });
   assert.equal(onHand(db, part.id), 1);
-  assert.equal(sealedCount(db, part.id), 0);
+  assert.equal(sealedCount(db, part.id), 1);
   assert.equal(effectCounts(db).baselines, 0);
   assert.equal(effectCounts(db).consumes, 0);
   assert.equal(effectCounts(db).installations, 0);
@@ -75,7 +76,7 @@ test('a draft, an abort, and an incomplete commit do not consume stock or set a 
   db.close();
 });
 
-test('a committed five-stud installation is atomic and a second commit does not consume twice', () => {
+test('a committed stud bag is one installation for the corner and a second commit does not consume twice', () => {
   const db = tempDb();
   const { admin, vehicle, rule, kit, part } = studFixture(db, 'commit');
   const intervalBefore = getRule(db, rule.id).lap_interval;
@@ -97,7 +98,15 @@ test('a committed five-stud installation is atomic and a second commit does not 
   assert.equal(onHand(db, part.id), 0);
   assert.equal(effectCounts(db).baselines, 1);
   assert.equal(effectCounts(db).consumes, 1);
-  assert.equal(effectCounts(db).installations, 5);
+  assert.equal(effectCounts(db).installations, 1);
+  const installed = db.one(
+    `SELECT position, component_id, kit_id FROM installations WHERE status = 'active'`,
+  ) as { position: string; component_id: string | null; kit_id: string | null };
+  assert.equal(installed.position, 'LF');
+  assert.equal(installed.component_id, null);
+  assert.equal(installed.kit_id, kit.id);
+  assert.equal((db.one(`SELECT COUNT(*) AS c FROM installations WHERE position GLOB 'L[FR]-[1-5]' OR position GLOB 'R[FR]-[1-5]'`) as { c: number }).c, 0);
+  assert.equal((db.one(`SELECT COUNT(*) AS c FROM components`) as { c: number }).c, 0);
   assert.equal(getRule(db, rule.id).lap_interval, intervalBefore);
 
   const again = commitTransaction(db, admin, draft.id);
@@ -123,16 +132,12 @@ test('a real commit rolls back when a baseline insert or the commit audit fails'
         });
         if (kind === 'replacement') {
           commitTransaction(db, admin, first.id);
-          const secondKit = openKit(
-            db,
-            admin,
-            createKit(db, admin, {
-              partId: part.id,
-              humanLabel: `SET-next-${kind}-${failure}`,
-              location: 'cabinet',
-              notes: '',
-            }).id,
-          );
+          const secondKit = createKit(db, admin, {
+            partId: part.id,
+            humanLabel: `SET-next-${kind}-${failure}`,
+            location: 'cabinet',
+            notes: '',
+          });
           const replacement = createDraftTransaction(db, admin, {
             idempotencyKey: `replace-${kind}-${failure}`,
             vehicleId: vehicle.id,
@@ -140,11 +145,6 @@ test('a real commit rolls back when a baseline insert or the commit audit fails'
             kind: 'replacement',
             payload: {
               ...studPayload(secondKit, admin.id, { lapReading: 40, engineHoursReading: 2 }),
-              studs: secondKit.components.map((component, index) => ({
-                index: index + 1,
-                componentId: component.id,
-                oldComponentId: kit.components[index].id,
-              })),
               removalReason: 'Injected failure check',
               disposition: 'retained_as_evidence',
             },
@@ -235,7 +235,7 @@ test('database triggers reject a baseline or stock consumption without a committ
   db.close();
 });
 
-test('replacement keeps the removed studs and does not erase the first baseline', () => {
+test('replacement keeps the removed bag as one row and does not erase the first baseline', () => {
   const db = tempDb();
   const crew = actor(db, 'crew');
   const { admin, vehicle, rule, kit, part } = studFixture(db, 'first');
@@ -247,14 +247,13 @@ test('replacement keeps the removed studs and does not erase the first baseline'
     payload: studPayload(kit, crew.id, { lapReading: 0, engineHoursReading: 0 }),
   });
   commitTransaction(db, crew, first.id);
-  const oldIds = kit.components.map((component) => component.id);
 
-  const secondKit = openKit(db, crew, createKit(db, admin, {
+  const secondKit = createKit(db, admin, {
     partId: part.id,
     humanLabel: 'SET-second',
     location: 'cabinet',
     notes: '',
-  }).id);
+  });
   const replacement = createDraftTransaction(db, crew, {
     idempotencyKey: 'replace-wheel',
     vehicleId: vehicle.id,
@@ -262,27 +261,23 @@ test('replacement keeps the removed studs and does not erase the first baseline'
     kind: 'replacement',
     payload: {
       ...studPayload(secondKit, crew.id, { lapReading: 40, engineHoursReading: 2 }),
-      studs: secondKit.components.map((component, index) => ({
-        index: index + 1,
-        componentId: component.id,
-        oldComponentId: oldIds[index],
-      })),
       removalReason: 'Observed during inspection',
       disposition: 'retained_as_evidence',
-      failureEvidenceNotes: 'Kept the removed studs for inspection.',
+      failureEvidenceNotes: 'Kept the removed set for inspection.',
     },
   });
   commitTransaction(db, crew, replacement.id);
 
-  const components = listComponents(db) as { id: string; status: string }[];
-  for (const oldId of oldIds) {
-    assert.equal(components.find((component) => component.id === oldId)?.status, 'evidence');
-  }
-  const installations = listInstallations(db) as { component_id: string; status: string }[];
-  for (const oldId of oldIds) {
-    assert.equal(installations.find((row) => row.component_id === oldId)?.status, 'superseded');
-  }
-  assert.equal(listRemovals(db).length, 5);
+  const installations = listInstallations(db) as { kit_id: string | null; status: string }[];
+  assert.equal(installations.find((row) => row.kit_id === kit.id)?.status, 'superseded');
+  assert.equal(installations.find((row) => row.kit_id === secondKit.id)?.status, 'active');
+  assert.equal((db.one(`SELECT position FROM installations WHERE kit_id = ? AND status = 'active'`, [secondKit.id]) as { position: string }).position, 'LF');
+  assert.equal((db.one(`SELECT COUNT(*) AS c FROM installations WHERE position LIKE 'LF-%'`) as { c: number }).c, 0);
+  const removal = listRemovals(db) as { kit_id: string | null; failure_evidence_notes: string }[];
+  assert.equal(removal.length, 1);
+  assert.equal(removal[0].kit_id, kit.id);
+  assert.match(removal[0].failure_evidence_notes, /removed set/);
+  assert.equal((db.one('SELECT status FROM kits WHERE id = ?', [kit.id]) as { status: string }).status, 'scrapped');
   assert.equal(effectCounts(db).baselines, 2);
   assert.equal(effectCounts(db).consumes, 2);
   assert.equal(onHand(db, part.id), 0);
@@ -334,11 +329,7 @@ test('a second first-time install on an occupied corner changes nothing', () => 
     payload: studPayload(kit, admin.id),
   });
   commitTransaction(db, admin, first.id);
-  const secondKit = openKit(
-    db,
-    admin,
-    createKit(db, admin, { partId: part.id, humanLabel: 'SET-occupied-2', location: 'cabinet', notes: '' }).id,
-  );
+  const secondKit = createKit(db, admin, { partId: part.id, humanLabel: 'SET-occupied-2', location: 'cabinet', notes: '' });
   const before = {
     installs: effectCounts(db).installations,
     baselines: effectCounts(db).baselines,
@@ -365,10 +356,10 @@ test('a second first-time install on an occupied corner changes nothing', () => 
   assert.throws(() => {
     db.run(
       `INSERT INTO installations (
-        id, component_id, vehicle_id, position, installed_at, installed_by_user_id, measurements_json,
+        id, component_id, kit_id, vehicle_id, position, installed_at, installed_by_user_id, measurements_json,
         procedure_source, procedure_revision, notes, status, maintenance_transaction_id, created_at
-      ) VALUES (?, ?, ?, 'LF-1', ?, ?, '{}', '', '', '', 'active', ?, ?)`,
-    [newId(), secondKit.components[0].id, vehicle.id, new Date().toISOString(), admin.id, first.id, new Date().toISOString()]);
+      ) VALUES (?, NULL, ?, ?, 'LF', ?, ?, '{}', '', '', '', 'active', ?, ?)`,
+    [newId(), secondKit.id, vehicle.id, new Date().toISOString(), admin.id, first.id, new Date().toISOString()]);
   }, /UNIQUE/);
   assert.equal(effectCounts(db).installations, before.installs);
   db.close();
@@ -401,11 +392,7 @@ test('sign-off records the signer and server time, and an inactive signer is rej
     password: 'long-enough',
   });
   db.run('UPDATE users SET active = 0 WHERE id = ?', [inactive.id]);
-  const secondKit = openKit(
-    db,
-    admin,
-    createKit(db, admin, { partId: part.id, humanLabel: 'SET-signoff-2', location: 'cabinet', notes: '' }).id,
-  );
+  const secondKit = createKit(db, admin, { partId: part.id, humanLabel: 'SET-signoff-2', location: 'cabinet', notes: '' });
   const before = effectCounts(db);
   const stock = onHand(db, part.id);
   const rejected = createDraftTransaction(db, admin, {
@@ -571,7 +558,7 @@ test('a kit changed after validation is not consumed', () => {
   const before = ledgerSnapshot(db, draft.id, rule.id, part.id);
   assert.throws(() => commitTransaction(db, admin, draft.id, {
     beforeEffects(database) {
-      database.run(`UPDATE kits SET status = 'sealed' WHERE id = ?`, [kit.id]);
+      database.run(`UPDATE kits SET status = 'scrapped' WHERE id = ?`, [kit.id]);
     },
   }), (error: unknown) => {
     assert.ok(error instanceof AppError);
@@ -587,5 +574,84 @@ test('a kit changed after validation is not consumed', () => {
   assert.deepEqual(after.baselines, before.baselines);
   assert.equal(after.interval, before.interval);
   assert.equal((after.draft as { status: string }).status, 'draft');
+  db.close();
+});
+
+test('a stud job refuses an invented interval unless life is none required', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
+  const part = createPart(db, admin, {
+    catalogNumber: 'FIXTURE-LIFE',
+    description: 'Wheel stud, test catalog item',
+    unitOfMeasure: 'sealed set of 5',
+    category: 'wheel-stud',
+    reorderThreshold: null,
+    minimumQuantity: null,
+    desiredQuantity: null,
+    supplierName: '',
+    purchasingNotes: '',
+    kitKind: 'sealed_stud_set',
+  });
+  approveCatalogItem(db, admin, part.id, 'Test fixture approval. Not a real source.');
+  const kit = createKit(db, admin, { partId: part.id, humanLabel: 'SET-LIFE', location: 'cabinet', notes: '' });
+  const blank = {
+    partId: part.id,
+    category: 'wheel-stud',
+    action: 'replace' as const,
+    lapInterval: null,
+    engineHourInterval: null,
+    calendarIntervalDays: null,
+    warningThresholdLaps: null,
+    warningThresholdHours: null,
+    warningThresholdDays: null,
+    criticalThresholdLaps: null,
+    criticalThresholdHours: null,
+    criticalThresholdDays: null,
+    requiredMeasurements: [],
+    requiredSignoffs: ['work_completed'],
+    procedureSource: 'Test fixture only. Not an approved service interval.',
+    procedureRevision: 'test',
+    sourceType: 'team policy',
+    policyText: '',
+    ruleKind: 'sealed_stud_set' as const,
+    safetyCritical: true,
+    ruleStatus: 'active' as const,
+    illustrativeDraft: false,
+  };
+  const openLife = createRule(db, admin, { ...blank, name: 'Stud life not stated', lifeRequirement: 'not stated' });
+  const refused = createDraftTransaction(db, admin, {
+    idempotencyKey: 'invent-life',
+    vehicleId,
+    ruleId: openLife.id,
+    kind: 'initial_installation',
+    payload: studPayload(kit, admin.id),
+  });
+  assert.throws(() => commitTransaction(db, admin, refused.id), /Refusing to invent one/);
+  assert.equal(getRule(db, openLife.id).lap_interval, null);
+  assert.equal(getRule(db, openLife.id).engine_hour_interval, null);
+  assert.equal(getRule(db, openLife.id).calendar_interval_days, null);
+  assert.equal(effectCounts(db).installations, 0);
+  assert.equal(effectCounts(db).baselines, 0);
+  const noneRequired = createRule(db, admin, { ...blank, name: 'Stud life none required', lifeRequirement: 'none required' });
+  const draft = createDraftTransaction(db, admin, {
+    idempotencyKey: 'none-required-life',
+    vehicleId,
+    ruleId: noneRequired.id,
+    kind: 'initial_installation',
+    payload: studPayload(kit, admin.id, { lapReading: null, engineHoursReading: null }),
+  });
+  commitTransaction(db, admin, draft.id);
+  assert.equal(getRule(db, noneRequired.id).lap_interval, null);
+  assert.equal(getRule(db, noneRequired.id).engine_hour_interval, null);
+  assert.equal(getRule(db, noneRequired.id).calendar_interval_days, null);
+  const baseline = db.one(
+    `SELECT baseline_laps, baseline_engine_hours, position FROM service_baselines WHERE rule_id = ?`,
+    [noneRequired.id],
+  ) as { baseline_laps: number | null; baseline_engine_hours: number | null; position: string };
+  assert.equal(baseline.baseline_laps, null);
+  assert.equal(baseline.baseline_engine_hours, null);
+  assert.equal(baseline.position, 'LF');
+  assert.equal((db.one(`SELECT COUNT(*) AS c FROM installations WHERE position LIKE 'LF-%'`) as { c: number }).c, 0);
   db.close();
 });

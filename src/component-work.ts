@@ -5,7 +5,7 @@ import { getCategory } from './categories.ts';
 import type { Store } from './db.ts';
 import { many, newId, nowIso, one, rethrowSqlite, withTransaction } from './db.ts';
 import { AppError } from './errors.ts';
-import { getPart, mapPart, onHand } from './inventory.ts';
+import { assertCatalogApprovedForConsume, getPart, mapPart, onHand } from './inventory.ts';
 import { ruleUsesSealedStudSet } from './stud-rules.ts';
 
 export { ruleUsesSealedStudSet };
@@ -265,6 +265,7 @@ export function applyGenericWork(
       createdAt,]);
     db.run(`UPDATE components SET status = 'installed', updated_at = ? WHERE id = ?`, [createdAt, body.componentId]);
   }
+  assertCatalogApprovedForConsume(db, part.id);
   db.run(
     `INSERT INTO stock_movements (
       id, part_id, kit_id, movement_type, quantity_delta, authorized_negative_exception, exception_reason,

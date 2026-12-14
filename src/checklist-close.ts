@@ -8,11 +8,10 @@ export function openChecklistCloseDefects(
   db: Store,
   input: {
     actorUserId: string | null;
-    reportedByUserId: string | null;
-    systemGenerated: boolean;
     runId: string;
     vehicleId: string;
     closeKey: string;
+    closeEventId: string | null;
     includeIncomplete: boolean;
   },
 ): void {
@@ -46,8 +45,8 @@ export function openChecklistCloseDefects(
       `INSERT INTO defects (
         id, vehicle_id, component_id, category_id, location_note, severity, notes, status,
         reported_by_user_id, system_generated, reported_at, resolved_at, resolution_notes,
-        checklist_run_id, checklist_run_item_id, idempotency_key
-      ) VALUES (?, ?, ?, ?, ?, 'critical', ?, 'open', ?, ?, ?, NULL, '', ?, ?, ?)`,
+        checklist_run_id, checklist_run_item_id, checklist_run_event_id, idempotency_key
+      ) VALUES (?, ?, ?, ?, ?, 'critical', ?, 'open', NULL, 1, ?, NULL, '', ?, ?, ?, ?)`,
       [
         id,
         input.vehicleId,
@@ -55,11 +54,10 @@ export function openChecklistCloseDefects(
         item.category_id,
         item.prompt.trim(),
         notes,
-        input.reportedByUserId,
-        input.systemGenerated ? 1 : 0,
         nowIso(),
         input.runId,
         item.id,
+        input.closeEventId,
         defectKey,
       ],
     );

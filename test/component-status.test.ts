@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { componentStatus } from '../src/component-status.ts';
 import { linkPartCategory } from '../src/component-work.ts';
 import { AppError } from '../src/errors.ts';
-import { createPart, recordStockMovement } from '../src/inventory.ts';
+import { approveCatalogItem, createPart, recordStockMovement } from '../src/inventory.ts';
 import {
   commitTransaction,
   createDraftTransaction,
@@ -39,6 +39,7 @@ test('component status is derived from installations, assessment, defects, and t
     purchasingNotes: '',
     kitKind: 'none',
   });
+  approveCatalogItem(db, admin, part.id, 'Test fixture approval. Not a real source.');
   linkPartCategory(db, admin, part.id, { categoryId: 'brake-pads' });
   recordStockMovement(db, admin, {
     partId: part.id,
@@ -194,7 +195,7 @@ test('component status is derived from installations, assessment, defects, and t
   assert.ok(reviewPad);
   assert.equal(
     reviewPad.defects.some(
-      (defect) => defect.id === review.id && defect.text === 'Edge chip' && defect.severity === 'needs_review' && defect.reporter === admin.id,
+      (defect) => defect.id === review.id && defect.text === 'Edge chip' && defect.severity === 'needs_review' && defect.reporter === admin.displayName,
     ),
     true,
   );
@@ -225,6 +226,7 @@ test('component status is derived from installations, assessment, defects, and t
     purchasingNotes: '',
     kitKind: 'none',
   });
+  approveCatalogItem(db, admin, oil.id, 'Test fixture approval. Not a real source.');
   linkPartCategory(db, admin, oil.id, { categoryId: 'engine-oil' });
   recordStockMovement(db, admin, {
     partId: oil.id,
@@ -317,7 +319,7 @@ test('component status is derived from installations, assessment, defects, and t
   assert.equal(set.corner, 'LF');
   assert.equal(set.position, null);
   assert.equal(set.kitId, fixture.kit.id);
-  assert.equal(leftFront.entries.filter((entry) => entry.kind === 'component' && entry.kitId === fixture.kit.id).length, 5);
+  assert.equal(leftFront.entries.filter((entry) => entry.kind === 'component' && entry.kitId === fixture.kit.id).length, 0);
   assert.equal(studs.areas.some((area) => area.corner === 'RF'), false);
   assert.equal(set.status, 'not_due');
   assert.equal(set.blocksReadiness, false);
@@ -347,6 +349,7 @@ test('a component with no matching rule stays unknown', () => {
     purchasingNotes: '',
     kitKind: 'none',
   });
+  approveCatalogItem(db, admin, part.id, 'Test fixture approval. Not a real source.');
   linkPartCategory(db, admin, part.id, { categoryId: 'brake-pads' });
   recordStockMovement(db, admin, {
     partId: part.id,

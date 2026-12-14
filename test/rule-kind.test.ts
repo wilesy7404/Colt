@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { assessVehicle } from '../src/assessment.ts';
 import { ruleUsesSealedStudSet as fromWork } from '../src/component-work.ts';
+import { AppError } from '../src/errors.ts';
 import { createPart } from '../src/inventory.ts';
 import { createRule, listRules, recordInspection, updateRule } from '../src/maintenance.ts';
 import { WHEEL_STUD_PROCEDURE_SOURCE } from '../src/provenance.ts';
@@ -57,6 +58,21 @@ test('the seeded wheel-stud rule cannot leave sealed_stud_set', () => {
   assert.equal(audit.actor_user_id, admin.id);
   assert.equal(JSON.parse(audit.after_json).refused, true);
   assert.equal(listRules(db).find((item) => item.id === rule.id)?.ruleKind, 'sealed_stud_set');
+  const other = createRule(db, admin, {
+    ...blankLife({ lapInterval: null, lifeRequirement: 'none required', ruleKind: 'sealed_stud_set' }),
+    name: 'Another stud rule',
+    procedureSource: 'Team notes that are not the wheel-stud research file',
+  });
+  assert.throws(
+    () => updateRule(db, admin, other.id, { ...blankLife(), name: other.name, ruleKind: 'vehicle', procedureSource: 'Team notes that are not the wheel-stud research file', procedureRevision: 'v0' }),
+    (error: unknown) => {
+      assert.ok(error instanceof AppError);
+      assert.equal(error.status, 409);
+      assert.match(error.message, /sealed stud rule cannot change rule kind/);
+      return true;
+    },
+  );
+  assert.equal(listRules(db).find((item) => item.id === other.id)?.ruleKind, 'sealed_stud_set');
   db.close();
 });
 
@@ -156,8 +172,9 @@ test('an engine-oil rule keeps a Colton-decision source and stays one car-level 
     ...blankLife({ lapInterval: null }),
     name: 'Linked studs',
     partId: part.id,
-    ruleKind: 'vehicle',
+    ruleKind: 'sealed_stud_set',
   });
+  db.run(`UPDATE maintenance_rules SET rule_kind = 'vehicle' WHERE id = ?`, [linked.id]);
   const linkedItems = assessVehicle(db, vehicleId).items.filter((item) => item.ruleId === linked.id);
   assert.deepEqual(linkedItems.map((item) => item.corner), ['LF', 'RF', 'LR', 'RR']);
   assert.equal(linkedItems.every((item) => item.status === 'unknown'), true);
@@ -240,4 +257,39 @@ test('an engine-oil rule keeps a Colton-decision source and stays one car-level 
     );
     assert.equal((await api(base, adminToken, 'GET', '/api/maintenance-rules')).body.rules.find((row: { id: string }) => row.id === studRule.body.rule.id).ruleKind, 'sealed_stud_set');
   });
+});
+
+test('createRule refuses to link a stud part to a vehicle rule', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const part = createPart(db, admin, {
+    catalogNumber: null,
+    description: 'extended studs',
+    unitOfMeasure: 'sealed set of 5',
+    category: 'wheel-stud',
+    reorderThreshold: null,
+    minimumQuantity: null,
+    desiredQuantity: null,
+    supplierName: '',
+    purchasingNotes: '',
+    kitKind: 'sealed_stud_set',
+  });
+  assert.throws(() => createRule(db, admin, {
+    ...blankLife({ lapInterval: null }),
+    name: 'Vehicle linked to a stud bag',
+    partId: part.id,
+    ruleKind: 'vehicle',
+  }), (error: unknown) => {
+    assert.ok(error instanceof AppError);
+    assert.equal(error.status, 409);
+    return true;
+  });
+  assert.equal((db.one(`SELECT COUNT(*) AS c FROM maintenance_rules WHERE name = 'Vehicle linked to a stud bag'`) as { c: number }).c, 0);
+  const audit = db.one(
+    `SELECT action, entity_id FROM audit_records WHERE action = 'rule_create_rejected' AND entity_id = ?`,
+    [part.id],
+  ) as { action: string; entity_id: string };
+  assert.equal(audit.action, 'rule_create_rejected');
+  assert.equal(audit.entity_id, part.id);
+  db.close();
 });

@@ -23,6 +23,7 @@ import { currentSpec, listCurrentSpecs, reviseSpec } from './provenance.ts';
 import { SCHEMA_VERSION } from './db.ts';
 import { AppError, isAppError } from './errors.ts';
 import {
+  approveCatalogItem,
   createKit,
   createPart,
   setPartCatalogNumber,
@@ -254,6 +255,11 @@ function buildRoutes(): Route[] {
         }),
       });
     }),
+    route('POST', '/api/parts/:id/approve', ({ db, res, user, params, body }) => {
+      const actor = requireUser(user);
+      const obj = asObject(body);
+      send(res, 200, { part: approveCatalogItem(db, actor, params.id, reqString(obj, 'approvalSource')) });
+    }),
     route('GET', '/api/kits', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { kits: listKits(db) });
@@ -298,6 +304,7 @@ function buildRoutes(): Route[] {
             movementType,
             quantityDelta: reqNumber(obj, 'quantityDelta'),
             notes: optString(obj, 'notes'),
+            reason: optString(obj, 'reason'),
           }),
         ),
       });
@@ -384,6 +391,7 @@ function buildRoutes(): Route[] {
             sessionId: optionalId(obj, 'sessionId'),
             ruleId: optionalId(obj, 'ruleId'),
             componentId: optionalId(obj, 'componentId'),
+            kitId: optionalId(obj, 'kitId'),
             inspectionKind: reqString(obj, 'inspectionKind'),
             result: reqString(obj, 'result'),
             measurements: measurements && typeof measurements === 'object' && !Array.isArray(measurements) ? measurements as Record<string, unknown> : {},

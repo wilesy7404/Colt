@@ -20,6 +20,8 @@ export type PartRow = {
   sealed_set_size: number | null;
   category_id: string | null;
   tracking_class: 'counted' | 'bulk' | 'serialized' | null;
+  catalog_status: 'draft' | 'approved' | 'retired';
+  approval_source: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -57,9 +59,21 @@ export function sealedCount(db: Store, partId: string): number {
   return row?.c ?? 0;
 }
 
+/** Wheel-stud sealed bags. Loose studs are not a quantity. Inclusive warning at 4. */
+export const WHEEL_STUD_SEALED_TARGET = 4;
+
 export function stockSignal(part: PartRow, quantity: number): 'unknown' | 'at_or_below_threshold' | 'above_threshold' {
+  if (part.kit_kind === 'sealed_stud_set') {
+    return quantity <= WHEEL_STUD_SEALED_TARGET ? 'at_or_below_threshold' : 'above_threshold';
+  }
   if (part.reorder_threshold === null || part.reorder_threshold === undefined) return 'unknown';
   return quantity <= part.reorder_threshold ? 'at_or_below_threshold' : 'above_threshold';
+}
+
+export function reorderWarning(part: PartRow, quantity: number): boolean | null {
+  if (part.kit_kind === 'sealed_stud_set') return quantity <= WHEEL_STUD_SEALED_TARGET;
+  if (part.reorder_threshold === null || part.reorder_threshold === undefined) return null;
+  return quantity <= part.reorder_threshold;
 }
 
 export function mapPart(db: Store, part: PartRow) {
@@ -79,8 +93,12 @@ export function mapPart(db: Store, part: PartRow) {
     sealedSetSize: part.sealed_set_size,
     categoryId: part.category_id,
     trackingClass: part.tracking_class,
+    catalogStatus: part.catalog_status,
+    approvalSource: part.approval_source,
     quantityOnHand: onHand(db, part.id),
     sealedSetCount: part.kit_kind === 'sealed_stud_set' ? sealedCount(db, part.id) : null,
+    sealedSetTarget: part.kit_kind === 'sealed_stud_set' ? WHEEL_STUD_SEALED_TARGET : null,
+    reorderWarning: reorderWarning(part, quantity),
     reorderStatus: stockSignal(part, quantity),
     createdAt: part.created_at,
     updatedAt: part.updated_at,
@@ -264,45 +282,58 @@ export function setPartCatalogNumber(db: Store, actor: User, id: string, catalog
   return mapPart(db, getPart(db, id));
 }
 
-export function openKit(db: Store, actor: User, kitId: string) {
+/** Spec: only an approved catalog item may be consumed. Missing approval fails closed. */
+export function assertCatalogApprovedForConsume(db: Store, partId: string): void {
+  const part = getPart(db, partId);
+  if (part.catalog_status !== 'approved' || !part.catalog_number?.trim() || !part.approval_source?.trim()) {
+    throw new AppError(409, 'Only an approved catalog item can be consumed.', 'catalog_not_approved');
+  }
+}
+
+export function approveCatalogItem(db: Store, actor: User, id: string, approvalSource: string) {
+  if (actor.role !== 'administrator') {
+    audit(db, {
+      actorUserId: actor.id,
+      action: 'catalog_approve_rejected',
+      entityType: 'part',
+      entityId: id,
+      after: { status: 403 },
+    });
+    throw new AppError(403, 'Only an administrator can approve a catalog item.', 'forbidden');
+  }
+  assertAdmin(actor, 'Only an administrator can approve a catalog item.');
+  const source = approvalSource.trim();
+  if (!source) throw new AppError(400, 'approvalSource is required.', 'validation');
+  const part = getPart(db, id);
+  if (!part.catalog_number?.trim()) {
+    throw new AppError(409, 'A catalog item needs a part number before it can be approved.', 'catalog_not_approved');
+  }
+  const updatedAt = nowIso();
+  withTransaction(db, () => {
+    db.run(
+      `UPDATE parts SET catalog_status = 'approved', approval_source = ?, updated_at = ? WHERE id = ?`,
+      [source, updatedAt, id],
+    );
+    audit(db, {
+      actorUserId: actor.id,
+      action: 'catalog_approved',
+      entityType: 'part',
+      entityId: id,
+      before: { catalogStatus: part.catalog_status },
+      after: { catalogStatus: 'approved', approvalSource: source },
+    });
+  });
+  return mapPart(db, getPart(db, id));
+}
+
+export function openKit(db: Store, _actor: User, kitId: string) {
   const kit = getKit(db, kitId);
   const part = getPart(db, kit.part_id);
-  if (kit.status !== 'sealed') throw new AppError(409, 'Only a sealed set can be opened.', 'conflict');
-  if (part.sealed_set_size !== 5) throw new AppError(409, 'This part is not a sealed set of five.', 'conflict');
-  const openedAt = nowIso();
-  const componentIds: string[] = [];
-  try {
-    withTransaction(db, () => {
-      for (let index = 1; index <= 5; index += 1) {
-        const componentId = newId();
-        componentIds.push(componentId);
-        db.run(
-          `INSERT INTO components (id, part_id, kit_id, status, physical_mark, notes, created_at, updated_at)
-           VALUES (?, ?, ?, 'in_stock', '', ?, ?, ?)`,
-        [componentId, part.id, kit.id, `Stud ${index} of sealed set ${kit.human_label}`, openedAt, openedAt]);
-      }
-      db.run(
-        `UPDATE kits SET status = 'opened', opened_at = ?, opened_by_user_id = ?, updated_at = ? WHERE id = ?`,
-      [openedAt, actor.id, openedAt, kit.id]);
-      db.run(
-        `INSERT INTO stock_movements (
-          id, part_id, kit_id, movement_type, quantity_delta, authorized_negative_exception, exception_reason,
-          maintenance_transaction_id, notes, actor_user_id, created_at
-        ) VALUES (?, ?, ?, 'open_kit', 0, 0, NULL, NULL, ?, ?, ?)`,
-      [newId(), part.id, kit.id, 'Opened sealed set. Stock quantity is unchanged until a committed transaction consumes it.', actor.id, openedAt]);
-      audit(db, {
-        actorUserId: actor.id,
-        action: 'kit_opened',
-        entityType: 'kit',
-        entityId: kit.id,
-        before: { status: 'sealed' },
-        after: { status: 'opened', componentIds },
-      });
-    });
-  } catch (error) {
-    rethrowSqlite(error);
+  if (part.kit_kind === 'sealed_stud_set') {
+    throw new AppError(409, 'A sealed stud bag is not opened into studs. It stays one set until a committed install.', 'no_stud_rows');
   }
-  return mapKit(db, getKit(db, kit.id));
+  if (kit.status !== 'sealed') throw new AppError(409, 'Only a sealed set can be opened.', 'conflict');
+  throw new AppError(409, 'This part is not opened into component rows.', 'conflict');
 }
 
 export function recordStockMovement(
@@ -313,6 +344,7 @@ export function recordStockMovement(
     movementType: 'receive' | 'adjust';
     quantityDelta: number;
     notes: string;
+    reason?: string;
   },
 ) {
   assertAdmin(actor, 'Only an administrator can adjust stock.');
@@ -326,6 +358,10 @@ export function recordStockMovement(
   if (!Number.isFinite(input.quantityDelta) || input.quantityDelta === 0) {
     throw new AppError(400, 'quantityDelta must be a non-zero number.', 'validation');
   }
+  const reason = input.reason?.trim() ?? '';
+  if (input.movementType === 'adjust' && !reason) {
+    throw new AppError(400, 'An adjust movement requires a reason.', 'validation');
+  }
   const id = newId();
   const createdAt = nowIso();
   try {
@@ -337,13 +373,15 @@ export function recordStockMovement(
       db.run(
         `INSERT INTO stock_movements (
           id, part_id, kit_id, movement_type, quantity_delta, authorized_negative_exception, exception_reason,
-          maintenance_transaction_id, notes, actor_user_id, created_at
-        ) VALUES (?, ?, NULL, ?, ?, 0, NULL, NULL, ?, ?, ?)`,
+          maintenance_transaction_id, notes, reason_code, reason_text, actor_user_id, created_at
+        ) VALUES (?, ?, NULL, ?, ?, 0, NULL, NULL, ?, ?, ?, ?, ?)`,
       [id,
         part.id,
         input.movementType,
         input.quantityDelta,
-        input.notes,
+        input.movementType === 'adjust' ? reason : input.notes,
+        input.movementType === 'adjust' ? 'adjust' : null,
+        input.movementType === 'adjust' ? reason : null,
         actor.id,
         createdAt,]);
       audit(db, {

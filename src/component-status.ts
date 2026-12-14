@@ -9,7 +9,7 @@ const BLOCKING_STATUS = new Set<OverallStatus>(['due', 'overdue', 'failed_inspec
 
 type InstallRow = {
   position: string;
-  component_id: string;
+  component_id: string | null;
   kit_id: string | null;
   part_id: string;
   part_description: string;
@@ -24,6 +24,7 @@ type DefectRow = {
   notes: string;
   location_note: string;
   reported_by_user_id: string | null;
+  reporter_name: string | null;
 };
 
 type InspectionRow = {
@@ -75,20 +76,25 @@ export function componentStatus(db: Store, vehicleId: string) {
   const assessment = assessVehicle(db, vehicleId);
   const installed = many<InstallRow>(
     db,
-    `SELECT i.position AS position, c.id AS component_id, c.kit_id AS kit_id,
+    `SELECT i.position AS position, c.id AS component_id, COALESCE(c.kit_id, i.kit_id) AS kit_id,
             p.id AS part_id, p.description AS part_description, p.category_id AS category_id, k.human_label AS kit_label
      FROM installations i
-     JOIN components c ON c.id = i.component_id
-     JOIN parts p ON p.id = c.part_id
-     LEFT JOIN kits k ON k.id = c.kit_id
+     LEFT JOIN components c ON c.id = i.component_id
+     LEFT JOIN kits k ON k.id = COALESCE(c.kit_id, i.kit_id)
+     LEFT JOIN parts p ON p.id = COALESCE(c.part_id, k.part_id)
      WHERE i.vehicle_id = ? AND i.status = 'active'
+       AND (c.id IS NOT NULL OR i.kit_id IS NOT NULL)
      ORDER BY i.position, c.id`,
     [vehicleId],
   );
   const defects = many<DefectRow>(
     db,
-    `SELECT id, component_id, severity, notes, location_note, reported_by_user_id
-     FROM defects WHERE vehicle_id = ? AND status = 'open'`,
+    `SELECT d.id AS id, d.component_id AS component_id, d.severity AS severity, d.notes AS notes,
+            d.location_note AS location_note, d.reported_by_user_id AS reported_by_user_id,
+            u.display_name AS reporter_name
+     FROM defects d
+     LEFT JOIN users u ON u.id = d.reported_by_user_id
+     WHERE d.vehicle_id = ? AND d.status = 'open'`,
     [vehicleId],
   );
   const inspections = many<InspectionRow>(
@@ -112,6 +118,7 @@ export function componentStatus(db: Store, vehicleId: string) {
 
   const entries: ComponentStatusEntry[] = [];
   for (const row of installed) {
+    if (!row.component_id) continue;
     const corner = cornerOf(row.position);
     entries.push(
       entry(assessment.items, defects, inspections, checks, {
@@ -151,7 +158,7 @@ export function componentStatus(db: Store, vehicleId: string) {
         componentId: null,
         kitId,
         categoryId: first.category_id,
-        componentIds: rows.map((row) => row.component_id),
+        componentIds: rows.map((row) => row.component_id).filter((id): id is string => id !== null),
       }),
     );
   }
@@ -196,7 +203,7 @@ function entry(
       id: defect.id,
       severity: defect.severity,
       text: defect.notes.trim() || defect.location_note,
-      reporter: defect.reported_by_user_id ?? 'system',
+      reporter: defect.reported_by_user_id ? defect.reporter_name ?? defect.reported_by_user_id : 'system',
     }))
     .sort((a, b) => a.id.localeCompare(b.id));
   const blocksReadiness =

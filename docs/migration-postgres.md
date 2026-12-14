@@ -41,7 +41,7 @@ Rollback must leave stock, baselines, and installations unchanged. The validatio
 
 ## Idempotency
 
-`maintenance_transactions.idempotency_key` is already `UNIQUE`. Replaying a committed key returns the existing transaction. Stock movements do not have their own idempotency key yet. When they do, the unique key belongs on the stock insert, not on a second write path.
+`maintenance_transactions.idempotency_key` is already `UNIQUE`. Replaying a committed key returns the existing transaction. Stock movements that the inventory ledger writes also store a unique `idempotency_key` on the stock insert. Replaying that key returns the original movement.
 
 ## Backup and restore
 
