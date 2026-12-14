@@ -48,23 +48,26 @@ export function openUnmigrated(dbPath: string): Store {
   return openSqlite(dbPath);
 }
 
-export function migrate(db: Store): void {
+export type MigrateOptions = { failAt?: 'after_drop_parts' };
+
+export function migrate(db: Store, options: MigrateOptions = {}): void {
   const existing = db.one<{ name: string }>(
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_meta'",
   );
   if (!existing) {
     db.exec(schemaSql);
     db.exec(triggersSql);
+    db.exec(`PRAGMA user_version = ${Number(SCHEMA_VERSION)}`);
     return;
   }
   const version = one<{ value: string }>(db, "SELECT value FROM schema_meta WHERE key = 'schema_version'");
   if (version?.value === SCHEMA_VERSION) return;
   if (version?.value === '2') {
-    upgradeFrom2(db);
+    upgradeFrom2(db, options);
     return;
   }
   if (version?.value === '3') {
-    upgradeFrom3(db);
+    withForeignKeysOff(db, () => withTransaction(db, () => upgradeFrom3(db)));
     return;
   }
   throw new Error(
@@ -72,89 +75,145 @@ export function migrate(db: Store): void {
   );
 }
 
-function upgradeFrom2(db: Store): void {
-  db.exec(`ALTER TABLE maintenance_rules ADD COLUMN source_type TEXT NOT NULL DEFAULT 'unspecified'`);
-  db.exec(`ALTER TABLE maintenance_rules ADD COLUMN policy_text TEXT NOT NULL DEFAULT ''`);
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS spec_values (
-      id TEXT PRIMARY KEY,
-      value_key TEXT NOT NULL,
-      revision TEXT NOT NULL,
-      value_text TEXT NOT NULL,
-      unit TEXT NOT NULL,
-      source_type TEXT NOT NULL,
-      source TEXT NOT NULL,
-      approved_by TEXT NOT NULL,
-      approved_on TEXT NOT NULL,
-      supersedes_id TEXT REFERENCES spec_values(id),
-      created_by_user_id TEXT NOT NULL REFERENCES users(id),
-      created_at TEXT NOT NULL,
-      UNIQUE (value_key, revision)
-    )
-  `);
-  db.exec(`
-    CREATE TRIGGER IF NOT EXISTS spec_values_no_delete
-    BEFORE DELETE ON spec_values
-    BEGIN
-      SELECT RAISE(ABORT, 'spec value history cannot be deleted');
-    END
-  `);
-  db.exec(`
-    CREATE TRIGGER IF NOT EXISTS spec_values_no_update
-    BEFORE UPDATE ON spec_values
-    BEGIN
-      SELECT RAISE(ABORT, 'spec value revisions are immutable');
-    END
-  `);
-  db.exec(`
-    CREATE TRIGGER IF NOT EXISTS audit_no_update
-    BEFORE UPDATE ON audit_records
-    BEGIN
-      SELECT RAISE(ABORT, 'audit history cannot be altered');
-    END
-  `);
+function withForeignKeysOff(db: Store, fn: () => void): void {
   db.exec('PRAGMA foreign_keys = OFF');
-  db.exec(`
-    CREATE TABLE parts_v3 (
-      id TEXT PRIMARY KEY,
-      catalog_number TEXT UNIQUE,
-      description TEXT NOT NULL,
-      unit_of_measure TEXT NOT NULL,
-      category TEXT NOT NULL DEFAULT '',
-      reorder_threshold REAL,
-      minimum_quantity REAL,
-      desired_quantity REAL,
-      supplier_name TEXT NOT NULL DEFAULT '',
-      purchasing_notes TEXT NOT NULL DEFAULT '',
-      kit_kind TEXT NOT NULL DEFAULT 'none' CHECK (kit_kind IN ('none', 'sealed_stud_set')),
-      sealed_set_size INTEGER,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      CHECK (
-        kit_kind = 'sealed_stud_set'
-        OR (catalog_number IS NOT NULL AND length(trim(catalog_number)) > 0)
-      ),
-      CHECK (
-        (kit_kind = 'none' AND sealed_set_size IS NULL)
-        OR (kit_kind = 'sealed_stud_set' AND sealed_set_size = 5)
-      )
-    )
-  `);
-  db.exec(`
-    INSERT INTO parts_v3 (
-      id, catalog_number, description, unit_of_measure, category, reorder_threshold, minimum_quantity,
-      desired_quantity, supplier_name, purchasing_notes, kit_kind, sealed_set_size, created_at, updated_at
-    )
-    SELECT
-      id, catalog_number, description, unit_of_measure, category, reorder_threshold, minimum_quantity,
-      desired_quantity, supplier_name, purchasing_notes, kit_kind, sealed_set_size, created_at, updated_at
-    FROM parts
-  `);
-  db.exec('DROP TABLE parts');
-  db.exec('ALTER TABLE parts_v3 RENAME TO parts');
-  db.exec('PRAGMA foreign_keys = ON');
-  upgradeFrom3(db);
+  try {
+    fn();
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON');
+  }
 }
+
+function upgradeFrom2(db: Store, options: MigrateOptions = {}): void {
+  withForeignKeysOff(db, () => {
+    withTransaction(db, () => {
+      db.exec(`ALTER TABLE maintenance_rules ADD COLUMN source_type TEXT NOT NULL DEFAULT 'unspecified'`);
+      db.exec(`ALTER TABLE maintenance_rules ADD COLUMN policy_text TEXT NOT NULL DEFAULT ''`);
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS spec_values (
+          id TEXT PRIMARY KEY,
+          value_key TEXT NOT NULL,
+          revision TEXT NOT NULL,
+          value_text TEXT NOT NULL,
+          unit TEXT NOT NULL,
+          source_type TEXT NOT NULL,
+          source TEXT NOT NULL,
+          approved_by TEXT NOT NULL,
+          approved_on TEXT NOT NULL,
+          supersedes_id TEXT REFERENCES spec_values(id),
+          created_by_user_id TEXT NOT NULL REFERENCES users(id),
+          created_at TEXT NOT NULL,
+          UNIQUE (value_key, revision)
+        )
+      `);
+      db.exec(`DROP TRIGGER IF EXISTS components_match_kit`);
+      db.exec(`DROP TRIGGER IF EXISTS components_require_kit_for_sealed_parts`);
+      db.exec(`DROP TRIGGER IF EXISTS stock_no_silent_negative`);
+      db.exec(`
+        CREATE TABLE parts_v3 (
+          id TEXT PRIMARY KEY,
+          catalog_number TEXT UNIQUE,
+          description TEXT NOT NULL,
+          unit_of_measure TEXT NOT NULL,
+          category TEXT NOT NULL DEFAULT '',
+          reorder_threshold REAL,
+          minimum_quantity REAL,
+          desired_quantity REAL,
+          supplier_name TEXT NOT NULL DEFAULT '',
+          purchasing_notes TEXT NOT NULL DEFAULT '',
+          kit_kind TEXT NOT NULL DEFAULT 'none' CHECK (kit_kind IN ('none', 'sealed_stud_set')),
+          sealed_set_size INTEGER,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          CHECK (
+            kit_kind = 'sealed_stud_set'
+            OR (catalog_number IS NOT NULL AND length(trim(catalog_number)) > 0)
+          ),
+          CHECK (
+            (kit_kind = 'none' AND sealed_set_size IS NULL)
+            OR (kit_kind = 'sealed_stud_set' AND sealed_set_size = 5)
+          )
+        )
+      `);
+      db.exec(`
+        INSERT INTO parts_v3 (
+          id, catalog_number, description, unit_of_measure, category, reorder_threshold, minimum_quantity,
+          desired_quantity, supplier_name, purchasing_notes, kit_kind, sealed_set_size, created_at, updated_at
+        )
+        SELECT
+          id, catalog_number, description, unit_of_measure, category, reorder_threshold, minimum_quantity,
+          desired_quantity, supplier_name, purchasing_notes, kit_kind, sealed_set_size, created_at, updated_at
+        FROM parts
+      `);
+      db.exec('DROP TABLE parts');
+      if (options.failAt === 'after_drop_parts') {
+        throw new Error('forced upgrade failure');
+      }
+      db.exec('ALTER TABLE parts_v3 RENAME TO parts');
+      db.exec(PARTS_TRIGGERS_SQL);
+      db.exec(`
+        CREATE TRIGGER IF NOT EXISTS spec_values_no_delete
+        BEFORE DELETE ON spec_values
+        BEGIN
+          SELECT RAISE(ABORT, 'spec value history cannot be deleted');
+        END
+      `);
+      db.exec(`
+        CREATE TRIGGER IF NOT EXISTS spec_values_no_update
+        BEFORE UPDATE ON spec_values
+        BEGIN
+          SELECT RAISE(ABORT, 'spec value revisions are immutable');
+        END
+      `);
+      db.exec(`
+        CREATE TRIGGER IF NOT EXISTS audit_no_update
+        BEFORE UPDATE ON audit_records
+        BEGIN
+          SELECT RAISE(ABORT, 'audit history cannot be altered');
+        END
+      `);
+      upgradeFrom3(db);
+    });
+  });
+}
+
+const PARTS_TRIGGERS_SQL = `
+CREATE TRIGGER components_match_kit
+BEFORE INSERT ON components
+FOR EACH ROW
+WHEN NEW.kit_id IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'component part does not match the sealed set part')
+  WHERE NEW.part_id IS NOT (SELECT part_id FROM kits WHERE id = NEW.kit_id);
+
+  SELECT RAISE(ABORT, 'sealed set is full; refusing to add or mix studs into this set')
+  WHERE (
+    SELECT COUNT(*) FROM components WHERE kit_id = NEW.kit_id
+  ) >= COALESCE((
+    SELECT p.sealed_set_size
+    FROM kits k
+    JOIN parts p ON p.id = k.part_id
+    WHERE k.id = NEW.kit_id
+  ), 0);
+END;
+
+CREATE TRIGGER components_require_kit_for_sealed_parts
+BEFORE INSERT ON components
+FOR EACH ROW
+WHEN NEW.kit_id IS NULL
+  AND (SELECT sealed_set_size FROM parts WHERE id = NEW.part_id) IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'sealed-set parts cannot be stored as loose untracked components');
+END;
+
+CREATE TRIGGER stock_no_silent_negative
+BEFORE INSERT ON stock_movements
+FOR EACH ROW
+BEGIN
+  SELECT RAISE(ABORT, 'stock would go negative')
+  WHERE COALESCE((SELECT SUM(quantity_delta) FROM stock_movements WHERE part_id = NEW.part_id), 0) + NEW.quantity_delta < 0;
+END;
+`;
 
 function upgradeFrom3(db: Store): void {
   const ruleColumns = db.many<{ name: string }>("PRAGMA table_info(maintenance_rules)");
@@ -189,6 +248,7 @@ function upgradeFrom3(db: Store): void {
     END
   `);
   db.run(`UPDATE schema_meta SET value = ? WHERE key = 'schema_version'`, [SCHEMA_VERSION]);
+  db.exec(`PRAGMA user_version = ${Number(SCHEMA_VERSION)}`);
 }
 
 export function nowIso(): string {

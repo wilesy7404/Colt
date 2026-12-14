@@ -6,21 +6,22 @@ import { test } from 'node:test';
 import { assessVehicle } from '../src/assessment.ts';
 import { migrate, openUnmigrated } from '../src/db.ts';
 import { createPart, setPartCatalogNumber } from '../src/inventory.ts';
-import { createRule, listRules, recordInspection } from '../src/maintenance.ts';
+import { createDraftTransaction, createRule, listRules, recordInspection, commitTransaction } from '../src/maintenance.ts';
 import {
   LUG_NUT_TORQUE_SOURCE,
   WHEEL_STUD_POLICY_TEXT,
   WHEEL_STUD_PROCEDURE_SOURCE,
 } from '../src/provenance.ts';
-import { actor, api, login, tempDb, withServer } from './helpers.ts';
+import { actor, api, login, studFixture, studPayload, tempDb, withServer } from './helpers.ts';
 
-test('the seeded wheel-stud rule has empty life and is unknown', () => {
+test('the seeded wheel-stud rule is a sealed-stud rule and a null pass leaves it unknown', () => {
   const db = tempDb();
   const admin = actor(db, 'admin');
   const rules = listRules(db);
   assert.equal(rules.length, 1);
   const rule = rules[0];
   assert.equal(rule.name, 'Wheel studs');
+  assert.equal(rule.partId, null);
   assert.equal(rule.sourceType, 'Colton decision 2026-10-25 (relayed by Sarg)');
   assert.equal(rule.procedureRevision, '2026-10-25');
   assert.equal(rule.procedureSource, WHEEL_STUD_PROCEDURE_SOURCE);
@@ -35,8 +36,10 @@ test('the seeded wheel-stud rule has empty life and is unknown', () => {
   assert.equal(/impact gun|torque wrench/i.test(rule.policyText), false);
 
   const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
-  const before = assessVehicle(db, vehicleId).items.find((entry) => entry.ruleId === rule.id);
-  assert.equal(before?.status, 'unknown');
+  const corners = () =>
+    assessVehicle(db, vehicleId).items.filter((entry) => entry.ruleId === rule.id);
+  assert.deepEqual(corners().map((item) => item.corner), ['LF', 'RF', 'LR', 'RR']);
+  assert.equal(corners().every((item) => item.status === 'unknown'), true);
   recordInspection(db, admin, {
     vehicleId,
     eventId: null,
@@ -50,9 +53,21 @@ test('the seeded wheel-stud rule has empty life and is unknown', () => {
     performedAt: new Date().toISOString(),
     maintenanceTransactionId: null,
   });
-  const item = assessVehicle(db, vehicleId).items.find((entry) => entry.ruleId === rule.id);
-  assert.notEqual(item?.status, 'unknown');
-  assert.equal(item?.metrics.laps, 'not_applicable');
+  assert.equal(corners().every((item) => item.status === 'unknown'), true);
+  assert.equal(corners().some((item) => item.status === 'not_due'), false);
+  const { kit } = studFixture(db, 'none-required-commit');
+  const draft = createDraftTransaction(db, admin, {
+    idempotencyKey: 'none-required-commit',
+    vehicleId,
+    ruleId: rule.id,
+    kind: 'initial_installation',
+    payload: studPayload(kit, admin.id),
+  });
+  assert.throws(() => commitTransaction(db, admin, draft.id), (error: unknown) => {
+    assert.ok(error instanceof Error);
+    assert.equal(/Refusing to invent one/.test(error.message), false);
+    return true;
+  });
   db.close();
 });
 

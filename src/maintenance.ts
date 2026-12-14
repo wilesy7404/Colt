@@ -241,6 +241,16 @@ export function createRule(db: Store, actor: User, input: RuleWrite) {
 }
 
 export function updateRule(db: Store, actor: User, id: string, input: RuleWrite) {
+  if (actor.role !== 'administrator') {
+    audit(db, {
+      actorUserId: actor.id,
+      action: 'rule_update_rejected',
+      entityType: 'maintenance_rule',
+      entityId: id,
+      after: { status: 403 },
+    });
+    throw new AppError(403, 'Race-day users cannot create or change maintenance rules.', 'forbidden');
+  }
   assertAdmin(actor, 'Race-day users cannot create or change maintenance rules.');
   const before = getRule(db, id);
   validateRuleWrite(db, input);
@@ -544,7 +554,8 @@ function validateCommit(
   if (rule.rule_status !== 'active') return 'The maintenance rule is not active. A draft or retired rule cannot establish a baseline or consume stock.';
   if (rule.illustrative_draft === 1) return 'Illustrative draft rules cannot be used for maintenance transactions.';
   if (kind === 'inspection_only') return validateInspectionPayload(payload);
-  if (rule.lap_interval === null && rule.engine_hour_interval === null && rule.calendar_interval_days === null) {
+  const lifeMissing = rule.lap_interval === null && rule.engine_hour_interval === null && rule.calendar_interval_days === null;
+  if (lifeMissing && rule.life_requirement !== 'none required') {
     return 'The rule has no lap, engine-hour, or calendar interval. Refusing to invent one.';
   }
   return validateStudPayload(db, kind, payload, rule, vehicleId, actor);
@@ -908,25 +919,36 @@ function currentPassEvidence(
 
 function replacedSetEvidence(
   db: Store,
-  failure: { vehicle_id: string },
+  failure: { vehicle_id: string; performed_at: string },
   kitIds: string[],
 ): { kind: 'replaced_sets'; replacedKitIds: string[] } | string {
+  const failAt = Date.parse(failure.performed_at);
   const covered = new Set<string>();
   for (const kitId of kitIds) {
-    const current = STUD_CORNERS.find((corner) => currentKitId(db, failure.vehicle_id, corner) === kitId);
-    if (current) return 'That set is still installed.';
-    const old = one<{ position: string }>(
-      db,
-      `SELECT i.position AS position
+    if (STUD_CORNERS.some((corner) => currentKitId(db, failure.vehicle_id, corner) === kitId)) {
+      return 'That set is still installed.';
+    }
+    const rows = db.many<{ position: string; installed_at: string; removed_at: string | null }>(
+      `SELECT i.position AS position, i.installed_at AS installed_at, r.removed_at AS removed_at
        FROM installations i
        JOIN components c ON c.id = i.component_id
-       WHERE i.vehicle_id = ? AND i.status != 'active' AND c.kit_id = ?
-       LIMIT 1`,
+       LEFT JOIN removals r ON r.installation_id = i.id
+       WHERE i.vehicle_id = ? AND c.kit_id = ?`,
       [failure.vehicle_id, kitId],
     );
-    if (!old) return 'A replaced set named in the resolution is not on this car.';
-    const corner = STUD_CORNERS.find((item) => old.position.startsWith(`${item}-`));
+    if (rows.length === 0) return 'A replaced set named in the resolution is not on this car.';
+    const corner = STUD_CORNERS.find((item) => rows.some((row) => row.position.startsWith(`${item}-`)));
     if (!corner) return 'A replaced set named in the resolution is not on this car.';
+    const atCorner = rows.filter((row) => row.position.startsWith(`${corner}-`));
+    const installedWhenFailed = atCorner.some((row) => {
+      const installedAt = Date.parse(row.installed_at);
+      const removedAt = row.removed_at === null ? null : Date.parse(row.removed_at);
+      return installedAt <= failAt && (removedAt === null || removedAt >= failAt);
+    });
+    const removedAtOrAfterFail = atCorner.some((row) => row.removed_at !== null && Date.parse(row.removed_at) >= failAt);
+    if (!installedWhenFailed || !removedAtOrAfterFail) {
+      return 'That set was not installed at the corner when the failure was recorded, or it was removed before the failure.';
+    }
     covered.add(corner);
   }
   for (const corner of STUD_CORNERS) {

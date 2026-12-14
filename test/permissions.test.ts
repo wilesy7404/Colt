@@ -45,6 +45,11 @@ test('race-day users cannot change rules, users, or backups', async () => {
       lapInterval: 50,
     });
     assert.equal(crewPatch.status, 403);
+    const rejectedUpdate = db.one(
+      `SELECT actor_user_id FROM audit_records WHERE action = 'rule_update_rejected' AND entity_id = ?`,
+      [created.body.rule.id],
+    ) as { actor_user_id: string } | undefined;
+    assert.ok(rejectedUpdate);
 
     const crewCreate = await api(base, crewToken, 'POST', '/api/maintenance-rules', {
       name: 'Silent change',

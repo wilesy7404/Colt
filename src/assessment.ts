@@ -35,9 +35,17 @@ export function assessVehicle(db: Store, vehicleId: string, now = new Date()) {
 }
 
 function isSealedStudRule(db: Store, rule: RuleRow): boolean {
+  if (
+    rule.category === 'wheel-stud' ||
+    rule.name === 'Wheel studs' ||
+    rule.source_type.startsWith('Colton decision')
+  ) {
+    return true;
+  }
   if (!rule.part_id) return false;
   const part = one<{ kit_kind: string }>(db, 'SELECT kit_kind FROM parts WHERE id = ?', [rule.part_id]);
-  return part?.kit_kind === 'sealed_stud_set';
+  if (!part || part.kit_kind !== 'none') return true;
+  return part.kit_kind === 'sealed_stud_set';
 }
 
 function evaluateCorner(
@@ -74,6 +82,7 @@ function evaluateCorner(
           db,
           `SELECT result FROM inspections
            WHERE rule_id = ? AND vehicle_id = ?
+             AND NOT (component_id IS NULL AND result = 'pass')
            ORDER BY performed_at DESC
            LIMIT 1`,
           [rule.id, vehicle.id],
