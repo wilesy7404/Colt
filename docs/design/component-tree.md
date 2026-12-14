@@ -60,8 +60,8 @@ A closure table can be added later as a cache. It must not become a second paren
 | `id` | Stable text id. Immutable. Never a catalog number. |
 | `vehicle_id` | Required. Nodes belong to one car. The parent must be the same vehicle. |
 | `parent_id` | Null only for a root. Same table. |
-| `stable_key` | Required. Unique per vehicle. Immutable after insert (trigger on update). The name the 3D view taps. Independent of `display_name`. A pair uses two keys, `<key>.l` and `<key>.r`, lowercase. SAMPLE only: `SAMPLE-paired-item.l` and `SAMPLE-paired-item.r`. |
-| `kind` | Required on insert. Exactly one of `system`, `assembly`, `slot`, `fluid`, `hub`, `brake`, `sealed_stud_set`, `other`. Set when the node is created. Only an administrator can change it, through `POST /api/cars/:id/components/:nodeId/kind`. |
+| `stable_key` | Required. Unique per vehicle. Immutable after insert (trigger on update). The name the 3D view taps. Independent of `display_name`. A pair uses two keys, `<key>.l` and `<key>.r`, lowercase. SAMPLE only: `SAMPLE-single-item.l` and `SAMPLE-single-item.r`. Those keys are not in the migration map. |
+| `kind` | Required on insert. Exactly one of `system`, `assembly`, `slot`, `fluid`, `hub`, `brake`, `sealed_stud_set`, `other`. Set when the node is created. An administrator may later set `other`, or any other value in that list, through `POST /api/cars/:id/components/:nodeId/kind`. |
 | `position` | Null, or one of `LF`, `RF`, `LR`, `RR`, `L`, `R`. Not a stud index. `LF-1` style slots stay on installation history and are not nodes. |
 | `display_name` | Editable label. Admin only. Audited. |
 | `category_id` | Optional link to today's `component_categories` row. |
@@ -82,25 +82,38 @@ There is no status column and no installed-part column. Both are read from exist
 CHECK (position IS NULL OR position IN ('LF', 'RF', 'LR', 'RR', 'L', 'R'))
 ```
 
-`kind` drives the corner rule. A node with `kind` in `hub`, `sealed_stud_set`, or `brake` requires a corner code and never uses `L` or `R`. That is a table CHECK:
+`kind` is required. A NULL kind fails this CHECK. In SQLite a CHECK that evaluates to NULL passes, so the kind list uses `IS NOT NULL` rather than a comparison that can be unknown:
+
+```sql
+CHECK (
+  kind IS NOT NULL
+  AND kind IN (
+    'system', 'assembly', 'slot', 'fluid', 'hub', 'brake', 'sealed_stud_set', 'other'
+  )
+)
+```
+
+`kind` drives the corner rule. `hub`, `sealed_stud_set`, and `brake` require a corner code. `position IN (...)` is NULL when `position` is NULL, and that NULL would pass the CHECK, so the corner code is also required to be not null:
 
 ```sql
 CHECK (
   kind NOT IN ('hub', 'sealed_stud_set', 'brake')
-  OR position IN ('LF', 'RF', 'LR', 'RR')
+  OR (position IS NOT NULL AND position IN ('LF', 'RF', 'LR', 'RR'))
 )
 ```
 
-A key suffix is also a table CHECK. `substr(stable_key, -2)` is case-sensitive. SQLite `LIKE` is case-insensitive for ASCII, so this does not use `LIKE`. `GLOB '*.l'` is the case-exact alternative; the CHECK uses `substr`.
+A key suffix is also a table CHECK. `substr(stable_key, -2)` is case-sensitive. SQLite `LIKE` is case-insensitive for ASCII, so this does not use `LIKE`. `GLOB '*.l'` is the case-exact alternative; the CHECK uses `substr`. `IS` and `IS NOT` are NULL-safe. `position = 'L'` is NULL when `position` is NULL, and a NULL CHECK passes, so a `.l` key with a NULL position would slip through. `position IS 'L'` is false in that case.
 
 ```sql
-CHECK (substr(stable_key, -2) != '.l' OR position = 'L')
-CHECK (substr(stable_key, -2) != '.r' OR position = 'R')
-CHECK (position != 'L' OR substr(stable_key, -2) = '.l')
-CHECK (position != 'R' OR substr(stable_key, -2) = '.r')
+CHECK (substr(stable_key, -2) != '.l' OR position IS 'L')
+CHECK (substr(stable_key, -2) != '.r' OR position IS 'R')
+CHECK (position IS NOT 'L' OR substr(stable_key, -2) = '.l')
+CHECK (position IS NOT 'R' OR substr(stable_key, -2) = '.r')
 ```
 
-A key ending in `.l` requires position `L`. A key ending in `.r` requires position `R`. Position `L` or `R` is allowed only on the matching suffix. The service repeats these CHECKs before the write and returns 400, so the API does not depend on the CHECK text alone. A kind change that would fail the position CHECK is refused with 400, and it writes nothing. Success is audited as `vehicle_node_kind_changed`, with before and after. A race-day attempt is `vehicle_node_kind_rejected`, an audited 403, entity `params.nodeId`. Both are in the section 14 access table.
+A key ending in `.l` requires position `L`. A key ending in `.r` requires position `R`. Position `L` or `R` is allowed only on the matching suffix. The service repeats these CHECKs before the write and returns 400. A kind change that would fail a CHECK is refused with 400, and it writes nothing. The same route is refused with 409, and writes nothing, when the node has an active installation or an installed kit. That refusal writes no `vehicle_node_events` row and no success audit. Measurement limits, readings, and series do not depend on `kind`. When the change is allowed, the route writes a `kind` event on `vehicle_node_events` (before, after, the signed-in administrator, server time) and an audit row `vehicle_node_kind_changed` with before and after. A race-day attempt is `vehicle_node_kind_rejected`, an audited 403, entity `params.nodeId`. Both actions are in the section 14 access table.
+
+**Test plan.** A hub, brake, or `sealed_stud_set` node with NULL `position` is rejected. A `stable_key` ending in `.l` or `.r` with NULL `position` is rejected. Each case fails the CHECK and is also a service 400. The parity test runs both layers against a fresh database and against a database migrated to version 9.
 
 **Cycle and depth.** The service rejects a cycle, a cross-vehicle parent, and a too-deep subtree before it writes, and returns a 409. A `BEFORE INSERT` and `BEFORE UPDATE OF parent_id` trigger repeats the walk and aborts the statement. The client is not part of the check. Depth counts the moved node and its descendants, not only the node itself. **Recommended cap: 8.** `Suspension > LF > coilover > spring` is depth 4. The cap is a guard against a bad parent, not a claim about the car. Confirm the number before implementation.
 
@@ -198,10 +211,9 @@ The version 9 seed is the section 13 tree, including the other side of every L r
 | `LF-pads` | `front-brakes.lf.pads` | `test/car.test.ts`, `test/component-status.test.ts`, `test/lifecycle.test.ts`, `test/catalog-approval.test.ts`, `test/checklist-close-defects.test.ts`. |
 | `RF-pads` | `front-brakes.rf.pads` | `test/car.test.ts` (`position: 'RF-pads'`). |
 | `engine` | `engine.oil` | Only when the part's category is `engine-oil`. Oil service and top-up in `test/lifecycle.test.ts`, `test/component-status.test.ts`, `test/backup.test.ts`, `test/catalog-approval.test.ts`. Any other category at position `engine` aborts. |
-| `SAMPLE-paired-item.l` | node `SAMPLE-paired-item.l` | Not a master row. The install string for a non-corner node is that node's `stable_key`. SAMPLE only. |
-| `SAMPLE-paired-item.r` | node `SAMPLE-paired-item.r` | Same convention for the other side of the pair. SAMPLE only. |
+`installations.position` is free text today, with one active row per `(vehicle_id, position)` (`src/schema.sql:303` and the unique index at `src/schema.sql:319-320`). The rows in the table above are the only corner strings the migration map ships. Every other node, including a corner-positioned node that is not a hub, brake, or stud set, uses its `stable_key` as `installations.position`. `front-suspension.lf.coilover` is one of those. Its node position is `LF`, and its install string is `front-suspension.lf.coilover`, so it does not collide with the stud set at `LF`. The same rule covers `SAMPLE-single-item.l`: the install string is that stable key, not `L`.
 
-`installations.position` is free text today, with one active row per `(vehicle_id, position)` (`src/schema.sql:303` and the unique index at `src/schema.sql:319-320`). Two different non-corner items cannot both use the string `L`. A corner node keeps a corner code (`LF`, `RF`, `LR`, `RR`, or an existing string such as `LF-pads`). A non-corner node uses its `stable_key` as the install string. That string is unique per vehicle because `stable_key` is unique per vehicle, so the active-install index cannot put two nodes on one position. The SAMPLE rows above are the pattern. They are not loaded as this car.
+Those SAMPLE pair rows are not in the migration map. They are not loaded. Later, an administrator creates `SAMPLE-single-item.l` and `SAMPLE-single-item.r`. The original `SAMPLE-single-item` is retired, or kept as their parent assembly. History stays on the original node. That is the generic step from one seeded node to a pair. It names no real part.
 
 `LF-1` through `LF-5`, and the same slots on `RF`, `LR`, and `RR`, are the pre-version-7 stud pieces (`src/db.ts` matches `L[FR]-[1-5]` and `R[FR]-[1-5]`). They are not nodes. Version 9 aborts only when an **active** installation still uses one of those slots. A historical row stays. Its `vehicle_node_id` is null and `legacy_position` is 1. That flag is the record that the position was seen and left unlinked. It is not a silent null.
 
@@ -245,6 +257,7 @@ Reads require a signed-in user, same as component-status. Writes that change the
 | `GET` | `/api/admin/tags/label-export.csv` | Admin. The Brady file in section 9. Role is checked before the file is built. |
 | `POST` | `/api/cars/:id/components/:nodeId/identity` | Admin. Inserts one identity revision (section 7). |
 | `POST` | `/api/cars/:id/components/:nodeId/fitment` | Admin. Sets fitment. `replaced` requires the successor id. |
+| `POST` | `/api/cars/:id/components/:nodeId/kind` | Admin. Body is `{"kind": "..."}`. 400 when `kind` is not in the allowed list or the new kind would fail a CHECK. 403 for race-day, audited as `vehicle_node_kind_rejected`. 404 when an administrator names a node that does not exist. 409 when the node has an active installation or an installed kit. No write on 400, 403, or 409. |
 
 The response includes the existing assessment readiness object and `certifiesSafety: false`.
 
@@ -419,7 +432,7 @@ Status rollup uses section 2: `needs_action` > `no_data` > `watch` > `ok`. `no_d
 
 ## 11. What is committed, and the local build file
 
-Public catalog numbers may be committed when each number has its source URL, catalog name, and retrieved time. That file is a catalog. It has no VIN, no tag id, no fitment, and no statement that a number is on this car. Research notes that already cite a published number with a source stay research. They are not seeds.
+No catalog numbers are committed by this design. A catalog file, if one is added later, has no VIN, no tag id, no fitment, and no statement that a number is on this car. Research notes that already cite a published number with a source stay research. They are not seeds.
 
 The database holds this car. `*.sqlite*` is already gitignored. Also never committed, in seeds, fixtures, tests, or docs:
 
@@ -452,7 +465,7 @@ Which systems appear first, and which extra fields the page shows, wait on the o
 
 This is the serviceable tree, not a full catalog. Generic names only. No brand, no part number, and no statement of what is fitted on the car. Section 8 stays a fictional fitment drill. It is not this tree.
 
-The other side of each L row repeats with the matching position. Front side L is `LF` and front side R is `RF`. Rear side L is `LR` and rear side R is `RR`, the same corner codes as hubs and stud sets. A SAMPLE paired non-corner item carries `L` or `R`, with stable keys `SAMPLE-paired-item.l` and `SAMPLE-paired-item.r`. Listing the pattern does not mean both are on the car. Hub, stud-set, and brake nodes use only `LF`, `RF`, `LR`, and `RR` (section 1).
+The other side of each L row repeats with the matching position. Front side L is `LF` and front side R is `RF`. Rear side L is `LR` and rear side R is `RR`, the same corner codes as hubs and stud sets. A SAMPLE paired non-corner item carries `L` or `R`, with stable keys `SAMPLE-single-item.l` and `SAMPLE-single-item.r`. Listing the pattern does not mean both are on the car. Those keys are not in the migration map. Hub, stud-set, and brake nodes use only `LF`, `RF`, `LR`, and `RR` (section 1).
 
 | Stable key | Parent | Position | Kind | Name |
 | --- | --- | --- | --- | --- |
@@ -531,7 +544,7 @@ An administrator can correct a mistyped reading. The correction is a new row wit
 
 **Breach.** Any single non-superseded reading in the current series at or below `min_usable_value` is `needs_action` immediately, including while the part is still collecting data and including when that reading is also stale. Breach wins over stale. The rate is used only for miles left. It is not required to call the failure. A computed percent at or below 0 is `needs_action` whenever `min_usable_value` is set.
 
-**Series.** A reading belongs to the series that started at the latest install event or unit-change event with `created_at` less than or equal to the reading's `created_at`. Both times are server-recorded. If two boundary events share `created_at`, the one with the smaller event id wins, compared ascending. `seq` orders readings only. It does not place a reading in a series. Membership is that boundary event. It is not decided by whether the reading's unit equals some other unit. A unit change from a to b and back to a is three series. Limits and thresholds apply only inside the series they were entered on. A replacement is a new install and starts a new series. That boundary is intended. The part shows `no_data` until an administrator enters limits for the new part, or confirms that the previous limits carry over. Carry-over is never automatic.
+**Series.** A reading belongs to the series that started at the latest install event or unit-change event at or before that reading. Boundary events are ordered by a monotonic integer on `vehicle_node_events`: an `event_seq` column, or the rowid if that column is the sequence. Text ids are not the tiebreak. The latest boundary is the one with the greatest `event_seq` among events whose server `created_at` is less than or equal to the reading's `created_at`. `seq` on a reading orders readings only. It does not place a reading in a series. Membership is that boundary event. It is not decided by whether the reading's unit equals some other unit. A unit change from a to b and back to a is three series. Limits and thresholds apply only inside the series they were entered on. A replacement is a new install and starts a new series. That boundary is intended. The part shows `no_data` until an administrator enters limits for the new part, or confirms that the previous limits carry over. Carry-over is never automatic.
 
 Carry-over inserts new append-only `measurement_limits` and `measurement_thresholds` revisions in the new series. They copy the prior series' values and use the same unit as that prior series. The row records the signed-in administrator and server time. It is refused with 409, and writes nothing, after a unit change or when the prior series has no limits. A refused carry-over does not write a success audit. The success audit action is `measurement_limits_carried_over`. A race-day attempt stays `measurement_limit_carry_rejected`, an audited 403, before the body is read.
 
