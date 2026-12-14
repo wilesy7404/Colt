@@ -42,7 +42,7 @@ Default local passwords (DEV ONLY - not for real data or networks). The server l
 | Administrator | `admin` | `local-dev-admin` |
 | Race-day | `crew` | `local-dev-crew` |
 
-Set `ADMIN_PASSWORD` and `CREW_PASSWORD` before the first launch to choose different passwords. `NODE_ENV=production` refuses to create the defaults. Changing the environment variables later does not rewrite an existing database. Delete `data/maintenance.sqlite` to start over. This build expects schema version 2 and will not guess a migration from an older file.
+Set `ADMIN_PASSWORD` and `CREW_PASSWORD` before the first launch to choose different passwords. `NODE_ENV=production` refuses to create the defaults. Changing the environment variables later does not rewrite an existing database. Delete `data/maintenance.sqlite` to start over. This build expects schema version 3 and will not guess a migration from an older file.
 
 `PORT` defaults to `8080`. `HOST` defaults to `127.0.0.1` (it does not listen on every interface). `DB_PATH` overrides the database file.
 
@@ -78,7 +78,17 @@ curl -s -X POST http://localhost:8080/api/session \
   -d '{"username":"admin","password":"local-dev-admin"}'
 ```
 
-Send `Authorization: Bearer <token>` on later requests. Useful routes include `/api/health`, `/api/vehicles`, `/api/vehicles/:id/assessment`, `/api/parts`, `/api/kits`, `/api/kits/:id/open`, `/api/maintenance-rules`, `/api/maintenance-transactions`, `/api/inspections`, `/api/sessions`, `/api/events`, `/api/defects`, and `/api/admin/export`.
+Send `Authorization: Bearer <token>` on later requests. Useful routes include `/api/health`, `/api/vehicles`, `/api/vehicles/:id/assessment`, `/api/component-categories`, `/api/parts`, `/api/parts/:id/tracking`, `/api/components`, `/api/kits`, `/api/kits/:id/open`, `/api/maintenance-rules`, `/api/maintenance-transactions`, `/api/inspections`, `/api/sessions`, `/api/sessions/:id/corrections`, `/api/events`, `/api/events/:id/checklist-runs`, `/api/checklist-templates`, `/api/checklist-runs/:id/items/:itemId`, `/api/defects`, and `/api/admin/export`.
+
+`POST /api/sessions` requires `clientRequestId`. The same id and the same laps and engine hours return the original row and do not add usage twice. Laps and engine hours are stored as submitted. One is never derived from the other. A race-day user records a session. Only an administrator posts a correction, and that correction is a new row. Sessions are not deleted or edited.
+
+Component categories are a seeded catalog for brakes (pads, rotors, fluid), fluids (engine oil, transmission, differential, coolant), tires, suspension, and engine and drivetrain. Each category maps to a tracking class from the inventory spec: `counted`, `bulk`, or `serialized`. Suspension and engine/drivetrain are `other`, so the administrator sets `counted`, `bulk`, or `serialized` on the part. The catalog stores no part numbers, brands, intervals, torques, or capacities. `POST /api/parts/:id/tracking` links a non-stud part. Wheel-stud sets keep the existing sealed-set rules and cannot be relabeled here.
+
+A non-stud replacement or fill uses the same maintenance transaction as a stud job. Stock is consumed only when that transaction commits. Counted quantities must be whole numbers. Bulk fluid may be a partial volume. Serialized parts and counted parts that have a component id keep install and removal history. An active rule with every interval empty can record the job and does not write a service baseline. A `proposed` rule can store interval numbers only with a source and revision, and those numbers do not drive status. Empty and proposed rules assess as unknown. Only an administrator can set a rule to `active`.
+
+`POST /api/defects` accepts `categoryId` and severity `needs_review`, `critical`, or `safety_critical`. An open `critical` or `safety_critical` defect blocks readiness. Only an administrator can close either one. Defects are not deleted.
+
+Checklist templates are administrator-defined. A race-day user starts a run for an event and records item results. The stored signer is the authenticated user. A client-supplied signer id is ignored. A failed safety-critical item blocks readiness. The assessment disclaimer still says this is not a certification that the car is safe.
 
 Backup files contain password hashes. Keep them private. An export is the tested restore path. It is not an offsite backup service.
 
@@ -104,6 +114,7 @@ Backup files contain password hashes. Keep them private. An export is the tested
 - `archive/prototype/` is reference material. The API does not serve it.
 - Concurrent edits are not covered by an automated race test. The commit path re-checks kit and component state inside the write transaction, and the database allows only one active component per position.
 - Purchasing, supplier lead times, and event forecasting are not implemented. Reorder status is only a comparison with an administrator-entered threshold, and an unset threshold stays unknown.
-- The stud transaction that is tested installs or replaces one wheel's five studs from a single opened set. Other component types, partial sets, and backdated corrections are not built out.
+- The stud transaction that is tested installs or replaces one wheel's five studs from a single opened set. Non-stud parts can now be consumed in that same transaction. The inventory spec's sealed-kit bag (one label, no per-stud ids), per-container bulk remaining, and serialized on-hand counted as units are not built. Master's stud rows are unchanged.
+- No numeric service interval is seeded for brakes, fluids, tires, suspension, or the engine and drivetrain. A proposed rule is not an approved interval.
 - Timestamps on sessions use server time. Work transactions require an explicit `performedAt`.
 - The software does not certify that the vehicle is safe to race.

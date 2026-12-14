@@ -6,6 +6,16 @@ import type { DatabaseSync } from 'node:sqlite';
 import { assessVehicle } from './assessment.ts';
 import { changePassword, createUser, listUsers, login, logout, requireUser, userFromToken, type User } from './auth.ts';
 import { exportSnapshot, restoreSnapshot, type Snapshot } from './backup.ts';
+import { createCategory, listCategories } from './categories.ts';
+import {
+  addChecklistItem,
+  createChecklistTemplate,
+  listChecklistRuns,
+  listChecklistTemplates,
+  recordChecklistResult,
+  startChecklistRun,
+} from './checklists.ts';
+import { createLooseComponent, linkPartCategory } from './component-work.ts';
 import { SCHEMA_VERSION } from './db.ts';
 import { AppError, isAppError } from './errors.ts';
 import {
@@ -45,6 +55,7 @@ import {
   updateRule,
   type MeasurementSpec,
 } from './maintenance.ts';
+import { correctUsageSession } from './usage.ts';
 import { many } from './db.ts';
 import {
   asObject,
@@ -109,6 +120,8 @@ function buildRoutes(): Route[] {
         nativeIphoneApp: false,
         serviceIntervalsVerified: false,
         maintenanceHistorySeeded: false,
+        categoryCatalogSeeded: true,
+        numericIntervalsSeeded: false,
       });
     }),
     route('POST', '/api/session', ({ db, res, body }) => {
@@ -173,9 +186,39 @@ function buildRoutes(): Route[] {
         }),
       });
     }),
+    route('GET', '/api/component-categories', ({ db, res, user }) => {
+      requireUser(user);
+      send(res, 200, { categories: listCategories(db) });
+    }),
+    route('POST', '/api/component-categories', ({ db, res, user, body }) => {
+      const actor = requireUser(user);
+      const obj = asObject(body);
+      if (obj.lapInterval !== undefined || obj.engineHourInterval !== undefined || obj.calendarIntervalDays !== undefined || obj.torque !== undefined) {
+        throw new AppError(400, 'Categories do not store intervals or torque.', 'validation');
+      }
+      send(res, 201, {
+        category: createCategory(db, actor, {
+          name: reqString(obj, 'name'),
+          groupKey: reqString(obj, 'groupKey'),
+          specCategory: reqString(obj, 'specCategory'),
+          description: optString(obj, 'description'),
+        }),
+      });
+    }),
     route('GET', '/api/parts', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { parts: listParts(db) });
+    }),
+    route('POST', '/api/parts/:id/tracking', ({ db, res, user, body, params }) => {
+      const actor = requireUser(user);
+      const obj = asObject(body);
+      const trackingClass = optString(obj, 'trackingClass');
+      send(res, 200, {
+        part: linkPartCategory(db, actor, params.id, {
+          categoryId: reqString(obj, 'categoryId'),
+          trackingClass: trackingClass || undefined,
+        }),
+      });
     }),
     route('POST', '/api/parts', ({ db, res, user, body }) => {
       const actor = requireUser(user);
@@ -250,6 +293,19 @@ function buildRoutes(): Route[] {
       requireUser(user);
       send(res, 200, { components: camelize(listComponents(db)) });
     }),
+    route('POST', '/api/components', ({ db, res, user, body }) => {
+      const actor = requireUser(user);
+      const obj = asObject(body);
+      send(res, 201, {
+        component: camelize(
+          createLooseComponent(db, actor, {
+            partId: reqString(obj, 'partId'),
+            physicalMark: optString(obj, 'physicalMark'),
+            notes: optString(obj, 'notes'),
+          }),
+        ),
+      });
+    }),
     route('GET', '/api/installations', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { installations: camelize(listInstallations(db)) });
@@ -314,6 +370,21 @@ function buildRoutes(): Route[] {
             engineHoursAdded: reqNumber(obj, 'engineHoursAdded'),
             meterNote: optString(obj, 'meterNote'),
             notes: optString(obj, 'notes'),
+            clientRequestId: reqString(obj, 'clientRequestId'),
+          }),
+        ),
+      });
+    }),
+    route('POST', '/api/sessions/:id/corrections', ({ db, res, user, body, params }) => {
+      const actor = requireUser(user);
+      const obj = asObject(body);
+      send(res, 201, {
+        session: camelize(
+          correctUsageSession(db, actor, params.id, {
+            clientRequestId: reqString(obj, 'clientRequestId'),
+            lapsCompleted: reqNumber(obj, 'lapsCompleted'),
+            engineHoursAdded: reqNumber(obj, 'engineHoursAdded'),
+            notes: optString(obj, 'notes'),
           }),
         ),
       });
@@ -353,6 +424,7 @@ function buildRoutes(): Route[] {
           reportDefect(db, actor, {
             vehicleId: reqString(obj, 'vehicleId'),
             componentId: optionalId(obj, 'componentId'),
+            categoryId: optionalId(obj, 'categoryId'),
             locationNote: reqString(obj, 'locationNote'),
             severity: reqString(obj, 'severity'),
             notes: reqString(obj, 'notes'),
@@ -364,6 +436,59 @@ function buildRoutes(): Route[] {
       const actor = requireUser(user);
       const obj = asObject(body);
       send(res, 200, { defect: camelize(resolveDefect(db, actor, params.id, reqString(obj, 'resolutionNotes'))) });
+    }),
+    route('GET', '/api/checklist-templates', ({ db, res, user }) => {
+      requireUser(user);
+      send(res, 200, { templates: camelize(listChecklistTemplates(db)) });
+    }),
+    route('POST', '/api/checklist-templates', ({ db, res, user, body }) => {
+      const actor = requireUser(user);
+      const obj = asObject(body);
+      send(res, 201, {
+        template: camelize(createChecklistTemplate(db, actor, { name: reqString(obj, 'name'), notes: optString(obj, 'notes') })),
+      });
+    }),
+    route('POST', '/api/checklist-templates/:id/items', ({ db, res, user, body, params }) => {
+      const actor = requireUser(user);
+      const obj = asObject(body);
+      send(res, 201, {
+        item: camelize(
+          addChecklistItem(db, actor, params.id, {
+            prompt: reqString(obj, 'prompt'),
+            safetyCritical: readBoolean(obj, 'safetyCritical'),
+            categoryId: optionalId(obj, 'categoryId'),
+          }),
+        ),
+      });
+    }),
+    route('GET', '/api/checklist-runs', ({ db, res, user }) => {
+      requireUser(user);
+      send(res, 200, { runs: camelize(listChecklistRuns(db)) });
+    }),
+    route('POST', '/api/events/:id/checklist-runs', ({ db, res, user, body, params }) => {
+      const actor = requireUser(user);
+      const obj = asObject(body);
+      send(res, 201, {
+        run: camelize(
+          startChecklistRun(db, actor, {
+            eventId: params.id,
+            templateId: reqString(obj, 'templateId'),
+            clientRequestId: reqString(obj, 'clientRequestId'),
+          }),
+        ),
+      });
+    }),
+    route('POST', '/api/checklist-runs/:id/items/:itemId', ({ db, res, user, body, params }) => {
+      const actor = requireUser(user);
+      const obj = asObject(body);
+      send(res, 200, {
+        item: camelize(
+          recordChecklistResult(db, actor, params.id, params.itemId, {
+            result: reqString(obj, 'result'),
+            notes: optString(obj, 'notes'),
+          }),
+        ),
+      });
     }),
     route('GET', '/api/audit-records', ({ db, res, user }) => {
       const actor = requireUser(user);
@@ -424,7 +549,7 @@ function ruleWrite(obj: Record<string, unknown>, existing?: ReturnType<typeof ma
   }
   const ruleStatus = existing && !Object.prototype.hasOwnProperty.call(obj, 'ruleStatus')
     ? existing.ruleStatus
-    : (optString(obj, 'ruleStatus', 'draft') as 'draft' | 'active' | 'retired');
+    : (optString(obj, 'ruleStatus', 'draft') as 'draft' | 'proposed' | 'active' | 'retired');
   const measurements = Object.prototype.hasOwnProperty.call(obj, 'requiredMeasurements')
     ? obj.requiredMeasurements
     : existing?.requiredMeasurements ?? [];

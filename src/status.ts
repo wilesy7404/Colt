@@ -87,6 +87,7 @@ export type AssessmentItem = {
   ruleId: string;
   name: string;
   corner: 'LF' | 'RF' | 'LR' | 'RR' | null;
+  position: string | null;
   kitId: string | null;
   safetyCritical: boolean;
   illustrativeDraft: boolean;
@@ -114,6 +115,7 @@ export function worstStatus(statuses: OverallStatus[]): OverallStatus {
 export function summarizeReadiness(input: {
   items: AssessmentItem[];
   openCriticalDefects: number;
+  failedSafetyChecklistItems?: number;
 }): {
   state: 'blocked' | 'no_known_blockers';
   status: OverallStatus;
@@ -127,6 +129,12 @@ export function summarizeReadiness(input: {
   const notes: string[] = [];
   if (input.openCriticalDefects > 0) {
     reasons.push(`${input.openCriticalDefects} open critical defect${input.openCriticalDefects === 1 ? '' : 's'}.`);
+  }
+  const failedChecks = input.failedSafetyChecklistItems ?? 0;
+  if (failedChecks > 0) {
+    reasons.push(
+      `${failedChecks} failed safety-critical checklist item${failedChecks === 1 ? '' : 's'}. This is not a certification that the vehicle is safe.`,
+    );
   }
   if (input.items.length === 0) {
     reasons.push('No maintenance rules are configured. Missing rules are unknown, not healthy.');

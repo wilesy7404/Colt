@@ -4,8 +4,10 @@ import type { User } from './auth.ts';
 import { assertAdmin, findUserById } from './auth.ts';
 import { many, newId, nowIso, one, rethrowSqlite, withTransaction } from './db.ts';
 import { AppError } from './errors.ts';
+import { applyGenericWork, ruleUsesSealedStudSet, validateGenericPayload } from './component-work.ts';
 import { getKit, getPart } from './inventory.ts';
 import type { RuleAction } from './status.ts';
+import { findUsageByClientRequestId, usageMatches } from './usage.ts';
 
 const WHEELS = new Set(['LF', 'RF', 'LR', 'RR']);
 const DISPOSITIONS = new Set(['reused', 'failed', 'scrapped', 'inspected', 'retained_as_evidence', 'unknown']);
@@ -38,7 +40,7 @@ export type RuleRow = {
   procedure_source: string;
   procedure_revision: string;
   safety_critical: number;
-  rule_status: 'draft' | 'active' | 'retired';
+  rule_status: 'draft' | 'proposed' | 'active' | 'retired';
   illustrative_draft: number;
   created_by_user_id: string;
   created_at: string;
@@ -103,7 +105,7 @@ type RuleWrite = {
   procedureSource: string;
   procedureRevision: string;
   safetyCritical: boolean;
-  ruleStatus: 'draft' | 'active' | 'retired';
+  ruleStatus: 'draft' | 'proposed' | 'active' | 'retired';
   illustrativeDraft: boolean;
 };
 
@@ -130,7 +132,12 @@ export function mapRule(rule: RuleRow) {
     safetyCritical: rule.safety_critical === 1,
     ruleStatus: rule.rule_status,
     illustrativeDraft: rule.illustrative_draft === 1,
-    label: rule.illustrative_draft === 1 ? 'ILLUSTRATIVE DRAFT — not an approved interval' : null,
+    label:
+      rule.illustrative_draft === 1
+        ? 'ILLUSTRATIVE DRAFT — not an approved interval'
+        : rule.rule_status === 'proposed'
+          ? 'PROPOSED — not an approved interval'
+          : null,
     createdByUserId: rule.created_by_user_id,
     createdAt: rule.created_at,
     updatedAt: rule.updated_at,
@@ -260,14 +267,20 @@ function validateRuleWrite(db: DatabaseSync, input: RuleWrite): void {
   if (!['inspect', 'replace', 'inspect_and_replace'].includes(input.action)) {
     throw new AppError(400, 'action must be inspect, replace, or inspect_and_replace.', 'validation');
   }
-  if (!['draft', 'active', 'retired'].includes(input.ruleStatus)) {
-    throw new AppError(400, 'ruleStatus must be draft, active, or retired.', 'validation');
+  if (!['draft', 'proposed', 'active', 'retired'].includes(input.ruleStatus)) {
+    throw new AppError(400, 'ruleStatus must be draft, proposed, active, or retired.', 'validation');
   }
   if (input.illustrativeDraft && input.ruleStatus !== 'draft') {
     throw new AppError(400, 'An illustrative draft cannot be marked active or retired. It is not an approved interval.', 'validation');
   }
   if (!input.procedureSource.trim() || !input.procedureRevision.trim()) {
-    throw new AppError(400, 'procedureSource and procedureRevision are required. This system does not supply them.', 'validation');
+    throw new AppError(
+      400,
+      input.ruleStatus === 'active'
+        ? 'Approving a rule requires a source and a revision.'
+        : 'procedureSource and procedureRevision are required. This system does not supply them.',
+      'validation',
+    );
   }
   for (const [key, value] of [
     ['lapInterval', input.lapInterval],
@@ -404,8 +417,10 @@ export function commitTransaction(db: DatabaseSync, actor: User, id: string) {
       ).run(committedAt, actor.id, JSON.stringify(signoffs), id);
       if (fresh.kind === 'inspection_only') {
         insertInspection(db, actor, inspectionFromPayload(payload, fresh.vehicle_id, String(fresh.rule_id), id));
-      } else {
+      } else if (ruleUsesSealedStudSet(db, rule)) {
         applyStudWork(db, actor, id, fresh.kind, payload as StudWorkPayload, rule, fresh.vehicle_id);
+      } else {
+        applyGenericWork(db, actor, id, fresh.kind, payload, rule, fresh.vehicle_id);
       }
       audit(db, {
         actorUserId: actor.id,
@@ -445,13 +460,44 @@ export function effectCounts(db: DatabaseSync): { baselines: number; consumes: n
 }
 
 function validateCommit(db: DatabaseSync, kind: string, payload: unknown, rule: RuleRow, vehicleId: string): string | null {
-  if (rule.rule_status !== 'active') return 'The maintenance rule is not active. A draft or retired rule cannot establish a baseline or consume stock.';
+  if (rule.rule_status !== 'active') {
+    return 'The maintenance rule is not active. A draft, proposed, or retired rule cannot establish a baseline or consume stock.';
+  }
   if (rule.illustrative_draft === 1) return 'Illustrative draft rules cannot be used for maintenance transactions.';
   if (kind === 'inspection_only') return validateInspectionPayload(payload);
-  if (rule.lap_interval === null && rule.engine_hour_interval === null && rule.calendar_interval_days === null) {
-    return 'The rule has no lap, engine-hour, or calendar interval. Refusing to invent one.';
+  if (ruleUsesSealedStudSet(db, rule)) {
+    if (rule.lap_interval === null && rule.engine_hour_interval === null && rule.calendar_interval_days === null) {
+      return 'The rule has no lap, engine-hour, or calendar interval. Refusing to invent one.';
+    }
+    return validateStudPayload(db, kind, payload, rule, vehicleId);
   }
-  return validateStudPayload(db, kind, payload, rule, vehicleId);
+  const genericError = validateGenericPayload(db, kind, payload, rule, vehicleId);
+  if (genericError) return genericError;
+  return validateGenericCloseout(db, payload, rule);
+}
+
+function validateGenericCloseout(db: DatabaseSync, payload: unknown, rule: RuleRow): string | null {
+  const body = asRecord(payload);
+  if (!body) return 'Transaction payload must be an object.';
+  if (!isTimestamp(body.performedAt)) return 'performedAt is required and cannot be in the future.';
+  const signoffError = signoffProblems(db, body.signoffs, rule);
+  if (signoffError) return signoffError;
+  if (typeof body.technicianUserId !== 'string' || !findUserById(db, body.technicianUserId)?.active) {
+    return 'technicianUserId must be an active user.';
+  }
+  if (rule.lap_interval !== null && !isNonNegativeNumber(body.lapReading)) {
+    return 'A lap reading is required because the rule has a lap interval.';
+  }
+  if (rule.engine_hour_interval !== null && !isNonNegativeNumber(body.engineHoursReading)) {
+    return 'An engine-hour reading is required because the rule has an engine-hour interval.';
+  }
+  if (body.lapReading !== null && body.lapReading !== undefined && !isNonNegativeNumber(body.lapReading)) {
+    return 'lapReading must be a number or null.';
+  }
+  if (body.engineHoursReading !== null && body.engineHoursReading !== undefined && !isNonNegativeNumber(body.engineHoursReading)) {
+    return 'engineHoursReading must be a number or null.';
+  }
+  return measurementProblems(rule, asRecord(body.measurements) ?? {});
 }
 
 function validateInspectionPayload(payload: unknown): string | null {
@@ -787,16 +833,29 @@ export function recordSession(
     engineHoursAdded: number;
     meterNote: string;
     notes: string;
+    clientRequestId?: string;
   },
 ) {
   if (!input.name.trim()) throw new AppError(400, 'Session name is required.', 'validation');
   if (!isNonNegativeNumber(input.lapsCompleted) || !isNonNegativeNumber(input.engineHoursAdded)) {
-    throw new AppError(400, 'lapsCompleted and engineHoursAdded must be zero or positive numbers.', 'validation');
+    throw new AppError(400, 'lapsCompleted and engineHoursAdded must be zero or positive numbers. Laps are not converted into engine hours.', 'validation');
   }
   const vehicle = getVehicle(db, input.vehicleId);
   if (input.eventId) {
     const event = one(db, 'SELECT id FROM events WHERE id = ? AND vehicle_id = ?', [input.eventId, vehicle.id]);
     if (!event) throw new AppError(404, 'Event was not found for this vehicle.', 'not_found');
+  }
+  const clientRequestId = input.clientRequestId?.trim() || newId();
+  const replay = findUsageByClientRequestId(db, clientRequestId);
+  if (replay) {
+    if (!usageMatches(replay, { ...input, vehicleId: vehicle.id })) {
+      throw new AppError(409, 'That client id was already used for a different usage entry.', 'conflict');
+    }
+    return {
+      ...replay,
+      usageMeaning: 'recorded_since_tracking_started',
+      earlierLifeIsUnknown: replay.totals_before_were_unknown === 1,
+    };
   }
   const before = effectCounts(db);
   const recordedAt = nowIso();
@@ -813,8 +872,9 @@ export function recordSession(
     db.prepare(
       `INSERT INTO sessions (
         id, vehicle_id, event_id, name, laps_completed, engine_hours_added, laps_total_after, engine_hours_total_after,
-        totals_before_were_unknown, meter_note, notes, recorded_by_user_id, recorded_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        totals_before_were_unknown, meter_note, notes, client_request_id, corrects_session_id,
+        replacement_laps, replacement_engine_hours, recorded_by_user_id, recorded_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)`,
     ).run(
       id,
       vehicle.id,
@@ -827,10 +887,17 @@ export function recordSession(
       totalsBeforeWereUnknown ? 1 : 0,
       input.meterNote,
       input.notes,
+      clientRequestId,
       actor.id,
       recordedAt,
     );
-    audit(db, { actorUserId: actor.id, action: 'session_recorded', entityType: 'session', entityId: id });
+    audit(db, {
+      actorUserId: actor.id,
+      action: 'session_recorded',
+      entityType: 'session',
+      entityId: id,
+      after: { clientRequestId, lapsCompleted: input.lapsCompleted, engineHoursAdded: input.engineHoursAdded },
+    });
   });
   const after = effectCounts(db);
   if (before.baselines !== after.baselines || before.consumes !== after.consumes) {
@@ -894,21 +961,36 @@ export function listEvents(db: DatabaseSync) {
 export function reportDefect(
   db: DatabaseSync,
   actor: User,
-  input: { vehicleId: string; componentId: string | null; locationNote: string; severity: string; notes: string },
+  input: {
+    vehicleId: string;
+    componentId: string | null;
+    categoryId: string | null;
+    locationNote: string;
+    severity: string;
+    notes: string;
+  },
 ) {
   getVehicle(db, input.vehicleId);
+  if (input.categoryId) {
+    const category = one(db, 'SELECT id FROM component_categories WHERE id = ?', [input.categoryId]);
+    if (!category) throw new AppError(404, 'Component category was not found.', 'not_found');
+  }
+  if (input.componentId) {
+    const component = one(db, 'SELECT id FROM components WHERE id = ?', [input.componentId]);
+    if (!component) throw new AppError(404, 'Component was not found.', 'not_found');
+  }
   if (!input.locationNote.trim() || !input.notes.trim()) throw new AppError(400, 'locationNote and notes are required.', 'validation');
-  if (!['needs_review', 'critical'].includes(input.severity)) {
-    throw new AppError(400, 'severity must be needs_review or critical.', 'validation');
+  if (!['needs_review', 'critical', 'safety_critical'].includes(input.severity)) {
+    throw new AppError(400, 'severity must be needs_review, critical, or safety_critical.', 'validation');
   }
   const id = newId();
   const reportedAt = nowIso();
   withTransaction(db, () => {
     db.prepare(
       `INSERT INTO defects (
-        id, vehicle_id, component_id, location_note, severity, notes, status, reported_by_user_id, reported_at, resolved_at, resolution_notes
-      ) VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, NULL, '')`,
-    ).run(id, input.vehicleId, input.componentId, input.locationNote.trim(), input.severity, input.notes.trim(), actor.id, reportedAt);
+        id, vehicle_id, component_id, category_id, location_note, severity, notes, status, reported_by_user_id, reported_at, resolved_at, resolution_notes
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, NULL, '')`,
+    ).run(id, input.vehicleId, input.componentId, input.categoryId, input.locationNote.trim(), input.severity, input.notes.trim(), actor.id, reportedAt);
     audit(db, {
       actorUserId: actor.id,
       action: 'defect_reported',
@@ -928,7 +1010,7 @@ export function resolveDefect(db: DatabaseSync, actor: User, id: string, resolut
   );
   if (!defect) throw new AppError(404, 'Defect was not found.', 'not_found');
   if (!resolutionNotes.trim()) throw new AppError(400, 'resolutionNotes are required.', 'validation');
-  if (defect.severity === 'critical') {
+  if (defect.severity === 'critical' || defect.severity === 'safety_critical') {
     assertAdmin(actor, 'Only an administrator can close a critical defect.');
   }
   const resolvedAt = nowIso();

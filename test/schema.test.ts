@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { newId } from '../src/db.ts';
 import { createKit, onHand } from '../src/inventory.ts';
+import { listCategories } from '../src/categories.ts';
 import { listRules } from '../src/maintenance.ts';
 import { studFixture, tempDb } from './helpers.ts';
 
@@ -18,6 +19,16 @@ test('a new database has identity only: no parts, rules, kits, or usage history'
   assert.equal((db.prepare('SELECT COUNT(*) AS c FROM parts').get() as { c: number }).c, 0);
   assert.equal((db.prepare('SELECT COUNT(*) AS c FROM kits').get() as { c: number }).c, 0);
   assert.equal(listRules(db).length, 0);
+  const categories = listCategories(db);
+  assert.ok(categories.length >= 10);
+  assert.equal(categories.every((category) => category.intervalsSeeded === false), true);
+  assert.equal(
+    (db.prepare(
+      `SELECT COUNT(*) AS c FROM maintenance_rules
+       WHERE lap_interval IS NOT NULL OR engine_hour_interval IS NOT NULL OR calendar_interval_days IS NOT NULL`,
+    ).get() as { c: number }).c,
+    0,
+  );
   assert.equal((db.prepare('SELECT COUNT(*) AS c FROM service_baselines').get() as { c: number }).c, 0);
   assert.equal((db.prepare('SELECT COUNT(*) AS c FROM installations').get() as { c: number }).c, 0);
   db.close();
@@ -42,6 +53,11 @@ test('every domain table uses a stable text id', () => {
     'maintenance_transactions',
     'service_baselines',
     'defects',
+    'component_categories',
+    'checklist_templates',
+    'checklist_template_items',
+    'checklist_runs',
+    'checklist_run_items',
   ];
   for (const table of tables) {
     const columns = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string; pk: number; type: string }[];

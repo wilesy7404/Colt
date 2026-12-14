@@ -49,6 +49,66 @@ BEGIN
   SELECT RAISE(ABORT, 'audit history cannot be deleted');
 END;
 
+CREATE TRIGGER sessions_no_delete
+BEFORE DELETE ON sessions
+BEGIN
+  SELECT RAISE(ABORT, 'usage history cannot be deleted');
+END;
+
+CREATE TRIGGER sessions_append_only
+BEFORE UPDATE ON sessions
+BEGIN
+  SELECT RAISE(ABORT, 'usage history cannot be changed');
+END;
+
+CREATE TRIGGER defects_no_delete
+BEFORE DELETE ON defects
+BEGIN
+  SELECT RAISE(ABORT, 'defect history cannot be deleted');
+END;
+
+CREATE TRIGGER checklist_templates_no_delete
+BEFORE DELETE ON checklist_templates
+BEGIN
+  SELECT RAISE(ABORT, 'checklist templates cannot be deleted');
+END;
+
+CREATE TRIGGER checklist_template_items_no_delete
+BEFORE DELETE ON checklist_template_items
+BEGIN
+  SELECT RAISE(ABORT, 'checklist template items cannot be deleted');
+END;
+
+CREATE TRIGGER checklist_runs_no_delete
+BEFORE DELETE ON checklist_runs
+BEGIN
+  SELECT RAISE(ABORT, 'checklist runs cannot be deleted');
+END;
+
+CREATE TRIGGER checklist_run_items_no_delete
+BEFORE DELETE ON checklist_run_items
+BEGIN
+  SELECT RAISE(ABORT, 'checklist results cannot be deleted');
+END;
+
+-- New categories cannot relabel a sealed stud set. Stud bags keep kit_kind.
+CREATE TRIGGER parts_tracking_matches_category
+BEFORE UPDATE OF category_id, tracking_class ON parts
+FOR EACH ROW
+WHEN NEW.category_id IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'sealed stud sets keep the existing kit rules')
+  WHERE OLD.kit_kind = 'sealed_stud_set';
+
+  SELECT RAISE(ABORT, 'part tracking class does not match its category')
+  WHERE NEW.tracking_class IS NULL
+    OR NEW.tracking_class NOT IN ('counted', 'bulk', 'serialized')
+    OR (
+      (SELECT tracking_class FROM component_categories WHERE id = NEW.category_id) IS NOT NULL
+      AND NEW.tracking_class != (SELECT tracking_class FROM component_categories WHERE id = NEW.category_id)
+    );
+END;
+
 CREATE TRIGGER transactions_committed_immutable
 BEFORE UPDATE OF status ON maintenance_transactions
 FOR EACH ROW

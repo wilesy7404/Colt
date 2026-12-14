@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { AppError } from './errors.ts';
 
-export const SCHEMA_VERSION = '2';
+export const SCHEMA_VERSION = '3';
 
 export const TRIGGER_NAMES = [
   'components_no_delete',
@@ -20,6 +20,14 @@ export const TRIGGER_NAMES = [
   'baselines_require_committed',
   'consume_requires_committed',
   'stock_no_silent_negative',
+  'sessions_no_delete',
+  'sessions_append_only',
+  'defects_no_delete',
+  'checklist_templates_no_delete',
+  'checklist_template_items_no_delete',
+  'checklist_runs_no_delete',
+  'checklist_run_items_no_delete',
+  'parts_tracking_matches_category',
 ] as const;
 
 const schemaSql = fs.readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
@@ -110,6 +118,12 @@ export function rethrowSqlite(error: unknown): never {
   }
   if (/does not match the sealed set/i.test(message)) {
     throw new AppError(409, 'That component does not belong to this sealed set.', 'kit_part_mismatch');
+  }
+  if (/part tracking class does not match/i.test(message)) {
+    throw new AppError(409, 'That tracking class does not match the category.', 'tracking_class');
+  }
+  if (/sealed stud sets keep the existing kit rules/i.test(message)) {
+    throw new AppError(409, 'Wheel-stud sets keep the existing sealed-set rules.', 'stud_rules_unchanged');
   }
   if (/stock would go negative/i.test(message)) {
     throw new AppError(409, 'That movement would make stock negative.', 'negative_stock');

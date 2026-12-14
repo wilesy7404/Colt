@@ -18,6 +18,8 @@ export type PartRow = {
   purchasing_notes: string;
   kit_kind: 'none' | 'sealed_stud_set';
   sealed_set_size: number | null;
+  category_id: string | null;
+  tracking_class: 'counted' | 'bulk' | 'serialized' | null;
   created_at: string;
   updated_at: string;
 };
@@ -75,6 +77,8 @@ export function mapPart(db: DatabaseSync, part: PartRow) {
     purchasingNotes: part.purchasing_notes,
     kitKind: part.kit_kind,
     sealedSetSize: part.sealed_set_size,
+    categoryId: part.category_id,
+    trackingClass: part.tracking_class,
     quantityOnHand: onHand(db, part.id),
     sealedSetCount: part.kit_kind === 'sealed_stud_set' ? sealedCount(db, part.id) : null,
     reorderStatus: stockSignal(part, quantity),
