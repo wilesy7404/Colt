@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { assessVehicle } from '../src/assessment.ts';
 import { listCategories } from '../src/categories.ts';
 import { onHand, recordStockMovement } from '../src/inventory.ts';
+import { addChecklistItem, createChecklistTemplate, recordChecklistResult, startChecklistRun } from '../src/checklists.ts';
 import {
   abortTransaction,
   commitTransaction,
@@ -10,7 +11,9 @@ import {
   createEvent,
   createRule,
   effectCounts,
+  getTransaction,
   listBaselines,
+  recordSession,
   updateRule,
 } from '../src/maintenance.ts';
 import { actor, api, login, studFixture, tempDb, withServer } from './helpers.ts';
@@ -379,6 +382,221 @@ test('a non-stud replacement is atomic and bulk volume can be partial', () => {
     `SELECT catalog_number_snapshot FROM stock_movements WHERE part_id = ? AND movement_type = 'consume'`,
   ).get(oil.id) as { catalog_number_snapshot: string };
   assert.equal(snapshot.catalog_number_snapshot, 'OIL-1');
+  db.close();
+});
+
+test('an empty-interval service is kept and a later interval uses that service', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const crew = actor(db, 'crew');
+  const vehicleId = (db.prepare('SELECT id FROM vehicles').get() as { id: string }).id;
+  const part = createPart(db, admin, {
+    catalogNumber: 'PAD-LATER',
+    description: 'Brake pad',
+    unitOfMeasure: 'set',
+    category: '',
+    reorderThreshold: null,
+    minimumQuantity: null,
+    desiredQuantity: null,
+    supplierName: '',
+    purchasingNotes: '',
+    kitKind: 'none',
+  });
+  linkPartCategory(db, admin, part.id, { categoryId: 'brake-pads' });
+  recordStockMovement(db, admin, {
+    partId: part.id,
+    movementType: 'receive',
+    quantityDelta: 1,
+    notes: '',
+    authorizedNegativeException: false,
+    exceptionReason: '',
+  });
+  const component = createLooseComponent(db, admin, { partId: part.id, physicalMark: 'A', notes: '' }) as { id: string };
+  const rule = createRule(db, admin, ruleInput(part.id, 'brake-pads', { name: 'Pads without an interval' }));
+  recordSession(db, admin, {
+    vehicleId,
+    eventId: null,
+    name: 'Before the service',
+    lapsCompleted: 100,
+    engineHoursAdded: 5,
+    meterNote: '',
+    notes: '',
+  });
+  const now = new Date('2026-06-15T12:00:00.000Z');
+  const performedAt = new Date(now.getTime() - 10 * 86_400_000).toISOString();
+  const rejected = createDraftTransaction(db, admin, {
+    idempotencyKey: 'empty-wrong-tech',
+    vehicleId,
+    ruleId: rule.id,
+    kind: 'initial_installation',
+    payload: {
+      partId: part.id,
+      position: 'LF-pads',
+      quantity: 1,
+      componentId: component.id,
+      lapReading: 90,
+      engineHoursReading: 4,
+      performedAt,
+      measurements: {},
+      signoffs: ['work_completed'],
+      technicianUserId: crew.id,
+      notes: '',
+    },
+  });
+  assert.throws(() => commitTransaction(db, admin, rejected.id), /client-supplied technician/);
+  assert.equal(onHand(db, part.id), 1);
+  const draft = createDraftTransaction(db, admin, {
+    idempotencyKey: 'empty-service',
+    vehicleId,
+    ruleId: rule.id,
+    kind: 'initial_installation',
+    payload: {
+      partId: part.id,
+      position: 'LF-pads',
+      quantity: 1,
+      componentId: component.id,
+      lapReading: 90,
+      engineHoursReading: 4,
+      performedAt,
+      measurements: {},
+      signoffs: ['work_completed'],
+      technicianUserId: admin.id,
+      notes: 'Pads installed',
+    },
+  });
+  const committed = commitTransaction(db, admin, draft.id);
+  assert.equal(committed.transaction.status, 'committed');
+  const saved = getTransaction(db, draft.id);
+  const payload = saved.payload as { performedAt: string; partId: string; quantity: number };
+  assert.equal(payload.performedAt, performedAt);
+  assert.equal(payload.partId, part.id);
+  assert.equal(payload.quantity, 1);
+  assert.equal(saved.recordedSignoffs[0].userId, admin.id);
+  assert.equal(onHand(db, part.id), 0);
+  assert.equal(listBaselines(db).length, 0);
+  const audit = db.prepare(
+    `SELECT after_json FROM audit_records WHERE action = 'transaction_committed' AND entity_id = ?`,
+  ).get(draft.id) as { after_json: string };
+  const service = JSON.parse(audit.after_json).service as { technicianUserId: string; quantity: number; partId: string };
+  assert.equal(service.technicianUserId, admin.id);
+  assert.equal(service.partId, part.id);
+  assert.equal(service.quantity, 1);
+  const before = assessVehicle(db, vehicleId, now);
+  const beforeItem = before.items.find((item) => item.ruleId === rule.id);
+  assert.ok(beforeItem);
+  assert.equal(beforeItem.status, 'unknown');
+  assert.match(beforeItem.reasons.join(' '), /not approved|unknown/i);
+
+  updateRule(db, admin, rule.id, ruleInput(part.id, 'brake-pads', {
+    name: 'Pads without an interval',
+    lapInterval: 20,
+    engineHourInterval: 2,
+    calendarIntervalDays: 5,
+  }));
+  assert.equal(listBaselines(db).length, 0);
+  const after = assessVehicle(db, vehicleId, now);
+  const afterItem = after.items.find((item) => item.ruleId === rule.id);
+  assert.ok(afterItem);
+  assert.equal(afterItem.metrics.laps, 'not_due');
+  assert.equal(afterItem.metrics.engineHours, 'not_due');
+  assert.equal(afterItem.metrics.calendar, 'due');
+  assert.equal(afterItem.status, 'due');
+  db.close();
+});
+
+test('a pending safety-critical checklist item blocks readiness and a pending other item warns', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const vehicleId = (db.prepare('SELECT id FROM vehicles').get() as { id: string }).id;
+  const part = createPart(db, admin, {
+    catalogNumber: 'PAD-READY',
+    description: 'Brake pad',
+    unitOfMeasure: 'set',
+    category: '',
+    reorderThreshold: null,
+    minimumQuantity: null,
+    desiredQuantity: null,
+    supplierName: '',
+    purchasingNotes: '',
+    kitKind: 'none',
+  });
+  linkPartCategory(db, admin, part.id, { categoryId: 'brake-pads' });
+  recordStockMovement(db, admin, {
+    partId: part.id,
+    movementType: 'receive',
+    quantityDelta: 1,
+    notes: '',
+    authorizedNegativeException: false,
+    exceptionReason: '',
+  });
+  const component = createLooseComponent(db, admin, { partId: part.id, physicalMark: 'A', notes: '' }) as { id: string };
+  const rule = createRule(db, admin, ruleInput(part.id, 'brake-pads', { name: 'Ready pads', lapInterval: 100 }));
+  commitTransaction(
+    db,
+    admin,
+    createDraftTransaction(db, admin, {
+      idempotencyKey: 'ready-pads',
+      vehicleId,
+      ruleId: rule.id,
+      kind: 'initial_installation',
+      payload: {
+        partId: part.id,
+        position: 'LF-pads',
+        quantity: 1,
+        componentId: component.id,
+        lapReading: 0,
+        engineHoursReading: null,
+        performedAt: new Date().toISOString(),
+        measurements: {},
+        signoffs: ['work_completed'],
+        technicianUserId: admin.id,
+        notes: '',
+      },
+    }).id,
+  );
+  recordSession(db, admin, {
+    vehicleId,
+    eventId: null,
+    name: 'Short',
+    lapsCompleted: 10,
+    engineHoursAdded: 1,
+    meterNote: '',
+    notes: '',
+  });
+  const ready = assessVehicle(db, vehicleId);
+  assert.equal(ready.readiness.blocksReady, false);
+  const event = createEvent(db, admin, {
+    vehicleId,
+    name: 'Weekend',
+    series: '',
+    location: '',
+    startsOn: null,
+    endsOn: null,
+    expectedLaps: null,
+    expectedEngineHours: null,
+    notes: '',
+  }) as { id: string };
+  const template = createChecklistTemplate(db, admin, { name: 'Grid', notes: '' }) as { id: string };
+  const safety = addChecklistItem(db, admin, template.id, {
+    prompt: 'Pedal firm',
+    safetyCritical: true,
+    categoryId: 'brake-pads',
+  }) as { id: string };
+  addChecklistItem(db, admin, template.id, { prompt: 'Note the fuel', safetyCritical: false, categoryId: null });
+  const run = startChecklistRun(db, admin, { eventId: event.id, templateId: template.id, clientRequestId: 'grid-1' }) as {
+    id: string;
+    items: { id: string; template_item_id: string }[];
+  };
+  const pending = assessVehicle(db, vehicleId);
+  assert.equal(pending.readiness.blocksReady, true);
+  assert.equal(pending.readiness.reasons.some((reason) => /pending safety-critical checklist/i.test(reason)), true);
+  const safetyRunItem = run.items.find((item) => item.template_item_id === safety.id);
+  if (!safetyRunItem) throw new Error('missing safety checklist item');
+  recordChecklistResult(db, admin, run.id, safetyRunItem.id, { result: 'pass', notes: '' });
+  const warned = assessVehicle(db, vehicleId);
+  assert.equal(warned.readiness.blocksReady, false);
+  assert.equal(warned.readiness.notes.some((note) => /pending checklist item/i.test(note)), true);
+  assert.equal(warned.readiness.reasons.some((reason) => /checklist/i.test(reason)), false);
   db.close();
 });
 

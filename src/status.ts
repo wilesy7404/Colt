@@ -116,6 +116,8 @@ export function summarizeReadiness(input: {
   items: AssessmentItem[];
   openCriticalDefects: number;
   failedSafetyChecklistItems?: number;
+  pendingSafetyChecklistItems?: number;
+  pendingNonCriticalChecklistItems?: number;
 }): {
   state: 'blocked' | 'no_known_blockers';
   status: OverallStatus;
@@ -134,6 +136,18 @@ export function summarizeReadiness(input: {
   if (failedChecks > 0) {
     reasons.push(
       `${failedChecks} failed safety-critical checklist item${failedChecks === 1 ? '' : 's'}. This is not a certification that the vehicle is safe.`,
+    );
+  }
+  const pendingSafety = input.pendingSafetyChecklistItems ?? 0;
+  if (pendingSafety > 0) {
+    reasons.push(
+      `${pendingSafety} pending safety-critical checklist item${pendingSafety === 1 ? '' : 's'}. A pending safety check is not ready. This is not a certification that the vehicle is safe.`,
+    );
+  }
+  const pendingOther = input.pendingNonCriticalChecklistItems ?? 0;
+  if (pendingOther > 0) {
+    notes.push(
+      `${pendingOther} pending checklist item${pendingOther === 1 ? '' : 's'} that ${pendingOther === 1 ? 'is' : 'are'} not safety-critical.`,
     );
   }
   if (input.items.length === 0) {

@@ -173,15 +173,26 @@ export function getRun(db: DatabaseSync, id: string) {
   return { ...run, items, certifiesSafety: false };
 }
 
-export function failedSafetyChecklistCount(db: DatabaseSync, vehicleId: string): number {
-  const row = one<{ c: number }>(
+export function checklistReadinessSignals(db: DatabaseSync, vehicleId: string): {
+  failedSafety: number;
+  pendingSafety: number;
+  pendingNonCritical: number;
+} {
+  const row = one<{ failed_safety: number; pending_safety: number; pending_other: number }>(
     db,
-    `SELECT COUNT(*) AS c
+    `SELECT
+       COALESCE(SUM(CASE WHEN t.safety_critical = 1 AND i.result = 'fail' THEN 1 ELSE 0 END), 0) AS failed_safety,
+       COALESCE(SUM(CASE WHEN t.safety_critical = 1 AND i.result = 'pending' THEN 1 ELSE 0 END), 0) AS pending_safety,
+       COALESCE(SUM(CASE WHEN t.safety_critical = 0 AND i.result = 'pending' THEN 1 ELSE 0 END), 0) AS pending_other
      FROM checklist_run_items i
      JOIN checklist_template_items t ON t.id = i.template_item_id
      JOIN checklist_runs r ON r.id = i.run_id
-     WHERE r.vehicle_id = ? AND t.safety_critical = 1 AND i.result = 'fail'`,
+     WHERE r.vehicle_id = ?`,
     [vehicleId],
   );
-  return row?.c ?? 0;
+  return {
+    failedSafety: row?.failed_safety ?? 0,
+    pendingSafety: row?.pending_safety ?? 0,
+    pendingNonCritical: row?.pending_other ?? 0,
+  };
 }
