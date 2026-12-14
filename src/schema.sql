@@ -166,7 +166,7 @@ CREATE TABLE maintenance_transactions (
   idempotency_key TEXT NOT NULL UNIQUE,
   vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
   rule_id TEXT REFERENCES maintenance_rules(id),
-  kind TEXT NOT NULL CHECK (kind IN ('initial_installation', 'replacement', 'inspection_only')),
+  kind TEXT NOT NULL CHECK (kind IN ('initial_installation', 'replacement', 'inspection_only', 'top_up')),
   status TEXT NOT NULL CHECK (status IN ('draft', 'committed', 'aborted')),
   payload_json TEXT NOT NULL,
   recorded_signoffs_json TEXT NOT NULL DEFAULT '[]',
@@ -413,10 +413,17 @@ CREATE TABLE defects (
   severity TEXT NOT NULL CHECK (severity IN ('needs_review', 'critical', 'safety_critical')),
   notes TEXT NOT NULL,
   status TEXT NOT NULL CHECK (status IN ('open', 'resolved')) DEFAULT 'open',
-  reported_by_user_id TEXT NOT NULL REFERENCES users(id),
+  reported_by_user_id TEXT REFERENCES users(id),
+  system_generated INTEGER NOT NULL DEFAULT 0 CHECK (system_generated IN (0, 1)),
   reported_at TEXT NOT NULL,
   resolved_at TEXT,
-  resolution_notes TEXT NOT NULL DEFAULT ''
+  resolution_notes TEXT NOT NULL DEFAULT '',
+  checklist_run_id TEXT,
+  checklist_run_item_id TEXT,
+  checklist_run_event_id TEXT REFERENCES checklist_run_events(id),
+  idempotency_key TEXT,
+  CHECK (reported_by_user_id IS NOT NULL OR system_generated = 1),
+  CHECK (system_generated = 0 OR reported_by_user_id IS NULL)
 );
 
 -- One revision per row. Editing a value inserts a new revision; old rows stay.
@@ -473,6 +480,7 @@ CREATE TABLE checklist_template_items (
   prompt TEXT NOT NULL,
   safety_critical INTEGER NOT NULL CHECK (safety_critical IN (0, 1)),
   category_id TEXT REFERENCES component_categories(id),
+  component_id TEXT REFERENCES components(id),
   created_at TEXT NOT NULL
 );
 
@@ -481,11 +489,35 @@ CREATE TABLE checklist_runs (
   template_id TEXT NOT NULL REFERENCES checklist_templates(id),
   event_id TEXT NOT NULL REFERENCES events(id),
   vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
-  status TEXT NOT NULL CHECK (status IN ('in_progress', 'completed')),
+  status TEXT NOT NULL CHECK (status IN ('in_progress', 'completed', 'abandoned')),
   client_request_id TEXT NOT NULL UNIQUE,
   created_by_user_id TEXT NOT NULL REFERENCES users(id),
   created_at TEXT NOT NULL,
-  completed_at TEXT
+  completed_at TEXT,
+  completed_by_user_id TEXT REFERENCES users(id),
+  abandoned_at TEXT,
+  abandoned_by_user_id TEXT REFERENCES users(id),
+  close_idempotency_key TEXT
+);
+
+CREATE UNIQUE INDEX idx_checklist_one_active_per_template_vehicle
+ON checklist_runs(template_id, vehicle_id)
+WHERE status = 'in_progress';
+
+CREATE UNIQUE INDEX idx_checklist_close_idempotency
+ON checklist_runs(close_idempotency_key)
+WHERE close_idempotency_key IS NOT NULL;
+
+CREATE TABLE checklist_run_events (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES checklist_runs(id),
+  event_type TEXT NOT NULL CHECK (event_type IN ('started', 'completed', 'abandoned')),
+  actor_user_id TEXT REFERENCES users(id),
+  system_generated INTEGER NOT NULL DEFAULT 0 CHECK (system_generated IN (0, 1)),
+  created_at TEXT NOT NULL,
+  notes TEXT NOT NULL DEFAULT '',
+  CHECK (actor_user_id IS NOT NULL OR system_generated = 1),
+  CHECK (system_generated = 0 OR actor_user_id IS NULL)
 );
 
 CREATE TABLE checklist_run_items (
@@ -496,7 +528,22 @@ CREATE TABLE checklist_run_items (
   notes TEXT NOT NULL DEFAULT '',
   signed_by_user_id TEXT REFERENCES users(id),
   signed_at TEXT,
+  component_id TEXT REFERENCES components(id),
   UNIQUE (run_id, template_item_id)
+);
+
+CREATE TABLE top_ups (
+  id TEXT PRIMARY KEY,
+  maintenance_transaction_id TEXT NOT NULL UNIQUE REFERENCES maintenance_transactions(id),
+  part_id TEXT NOT NULL REFERENCES parts(id),
+  vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
+  position TEXT NOT NULL,
+  quantity REAL NOT NULL CHECK (quantity > 0),
+  unit TEXT NOT NULL CHECK (length(trim(unit)) > 0),
+  notes TEXT NOT NULL DEFAULT '',
+  recorded_by_user_id TEXT NOT NULL REFERENCES users(id),
+  performed_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
 );
 
 CREATE INDEX idx_components_kit ON components(kit_id);
@@ -508,5 +555,8 @@ CREATE INDEX idx_installations_component ON installations(component_id);
 CREATE INDEX idx_baselines_rule_vehicle ON service_baselines(rule_id, vehicle_id);
 CREATE INDEX idx_audit_entity ON audit_records(entity_type, entity_id);
 CREATE INDEX idx_inspections_rule ON inspections(rule_id, vehicle_id);
+CREATE INDEX idx_top_ups_part ON top_ups(part_id);
+CREATE INDEX idx_checklist_run_events_run ON checklist_run_events(run_id);
+CREATE UNIQUE INDEX idx_defects_idempotency_key ON defects(idempotency_key) WHERE idempotency_key IS NOT NULL;
 
-INSERT INTO schema_meta (key, value) VALUES ('schema_version', '7');
+INSERT INTO schema_meta (key, value) VALUES ('schema_version', '8');

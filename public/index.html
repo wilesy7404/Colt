@@ -64,6 +64,8 @@
     <p id="readiness" class="status"></p>
     <p class="muted" id="disclaimer"></p>
     <ul id="reasons"></ul>
+    <h2>Defects</h2>
+    <ul id="defects"></ul>
     <div id="rules"></div>
     <form id="ruleForm" class="hidden">
       <h2>Add a draft rule</h2>
@@ -161,6 +163,12 @@ async function refresh() {
   text('disclaimer', readiness.disclaimer);
   document.getElementById('reasons').innerHTML = [...(readiness.reasons || []), ...(readiness.notes || [])]
     .map((reason) => '<li>' + escapeHtml(reason) + '</li>').join('');
+
+  const defects = await api('/api/defects');
+  const defectRows = defects.response.ok ? defects.body.defects || [] : [];
+  document.getElementById('defects').innerHTML = defectRows.length
+    ? defectRows.map((defect) => '<li>' + escapeHtml(defect.severity) + ' · ' + escapeHtml(defect.locationNote) + ' · ' + escapeHtml(defect.reporter || 'system') + '</li>').join('')
+    : '<li class="muted">No defects recorded.</li>';
 
   const rules = await api('/api/maintenance-rules');
   const list = rules.body.rules.length ? rules.body.rules.map((rule) => {

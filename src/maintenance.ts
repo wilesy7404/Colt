@@ -4,7 +4,7 @@ import type { User } from './auth.ts';
 import { assertAdmin, findUserById } from './auth.ts';
 import { many, newId, nowIso, one, rethrowSqlite, withTransaction } from './db.ts';
 import { AppError } from './errors.ts';
-import { applyGenericWork, ruleUsesSealedStudSet, validateGenericPayload } from './component-work.ts';
+import { applyGenericWork, applyTopUp, ruleUsesSealedStudSet, validateGenericPayload, validateTopUpPayload } from './component-work.ts';
 import { assertCatalogApprovedForConsume, getKit, getPart } from './inventory.ts';
 import { recordKitInstallEvent } from './ledger.ts';
 import { assertWritableSourceType } from './provenance.ts';
@@ -183,9 +183,23 @@ export function createRule(db: Store, actor: User, input: RuleWrite) {
     });
     throw new AppError(403, 'Only an administrator can set life to none required.', 'forbidden');
   }
+  if (actor.role !== 'administrator') {
+    audit(db, {
+      actorUserId: actor.id,
+      action: 'rule_create_rejected',
+      entityType: 'maintenance_rule',
+      entityId: 'none',
+      after: { status: 403, ruleKind: input.ruleKind ?? 'vehicle' },
+    });
+    throw new AppError(403, 'Race-day users cannot create or change maintenance rules.', 'forbidden');
+  }
   assertAdmin(actor, 'Race-day users cannot create or change maintenance rules.');
   validateRuleWrite(db, input);
-  rejectVehicleRuleLinkedToStudPart(db, actor, input);
+  rejectVehicleRuleLinkedToStudPart(db, actor, input, {
+    action: 'rule_create_rejected',
+    entityType: 'part',
+    entityId: input.partId ?? 'none',
+  });
   const id = newId();
   const createdAt = nowIso();
   try {
@@ -253,7 +267,29 @@ export function updateRule(db: Store, actor: User, id: string, input: RuleWrite)
   }
   assertAdmin(actor, 'Race-day users cannot create or change maintenance rules.');
   const before = getRule(db, id);
+  if (input.ruleKind !== 'sealed_stud_set') {
+    const part = before.part_id
+      ? one<{ kit_kind: string }>(db, 'SELECT kit_kind FROM parts WHERE id = ?', [before.part_id])
+      : undefined;
+    const linkedStud = Boolean(before.part_id) && (part?.kit_kind === 'sealed_stud_set' || !part);
+    if (before.rule_kind === 'sealed_stud_set' || linkedStud) {
+      audit(db, {
+        actorUserId: actor.id,
+        action: 'rule_kind_change_rejected',
+        entityType: 'maintenance_rule',
+        entityId: id,
+        before: { ruleKind: before.rule_kind, partId: before.part_id },
+        after: { ruleKind: input.ruleKind ?? 'vehicle', refused: true },
+      });
+      throw new AppError(409, 'A sealed stud rule cannot change rule kind.', 'stud_rules_unchanged');
+    }
+  }
   validateRuleWrite(db, input);
+  rejectVehicleRuleLinkedToStudPart(db, actor, input, {
+    action: 'rule_update_rejected',
+    entityType: 'maintenance_rule',
+    entityId: id,
+  });
   const updatedAt = nowIso();
   try {
     withTransaction(db, () => {
@@ -306,16 +342,21 @@ export function updateRule(db: Store, actor: User, id: string, input: RuleWrite)
   return mapRule(getRule(db, id));
 }
 
-function rejectVehicleRuleLinkedToStudPart(db: Store, actor: User, input: RuleWrite): void {
+function rejectVehicleRuleLinkedToStudPart(
+  db: Store,
+  actor: User,
+  input: RuleWrite,
+  record: { action: string; entityType: string; entityId: string },
+): void {
   const kind = input.ruleKind === 'sealed_stud_set' ? 'sealed_stud_set' : 'vehicle';
   if (kind === 'sealed_stud_set' || !input.partId) return;
   const part = one<{ kit_kind: string }>(db, 'SELECT kit_kind FROM parts WHERE id = ?', [input.partId]);
   if (part?.kit_kind !== 'sealed_stud_set') return;
   audit(db, {
     actorUserId: actor.id,
-    action: 'rule_create_rejected',
-    entityType: 'part',
-    entityId: input.partId,
+    action: record.action,
+    entityType: record.entityType,
+    entityId: record.entityId,
     after: { status: 409, ruleKind: 'vehicle', reason: 'A vehicle rule cannot be linked to a sealed stud part.' },
   });
   throw new AppError(409, 'A vehicle rule cannot be linked to a sealed stud part.', 'stud_rule_link');
@@ -391,8 +432,8 @@ export function createDraftTransaction(
   actor: User,
   input: { idempotencyKey: string; vehicleId: string; ruleId: string; kind: string; payload: unknown },
 ) {
-  if (!['initial_installation', 'replacement', 'inspection_only'].includes(input.kind)) {
-    throw new AppError(400, 'kind must be initial_installation, replacement, or inspection_only.', 'validation');
+  if (!['initial_installation', 'replacement', 'inspection_only', 'top_up'].includes(input.kind)) {
+    throw new AppError(400, 'kind must be initial_installation, replacement, inspection_only, or top_up.', 'validation');
   }
   getVehicle(db, input.vehicleId);
   getRule(db, input.ruleId);
@@ -444,6 +485,24 @@ export function getTransaction(db: Store, id: string) {
     createdAt: String(row.created_at),
     committedAt: row.committed_at ? String(row.committed_at) : null,
     committedByUserId: row.committed_by_user_id ? String(row.committed_by_user_id) : null,
+    topUp: mapTopUp(one<Record<string, unknown>>(db, 'SELECT * FROM top_ups WHERE maintenance_transaction_id = ?', [id])),
+  };
+}
+
+function mapTopUp(row: Record<string, unknown> | undefined) {
+  if (!row) return null;
+  return {
+    id: String(row.id),
+    maintenanceTransactionId: String(row.maintenance_transaction_id),
+    partId: String(row.part_id),
+    vehicleId: String(row.vehicle_id),
+    position: String(row.position),
+    quantity: row.quantity as number,
+    unit: String(row.unit),
+    notes: String(row.notes ?? ''),
+    recordedByUserId: String(row.recorded_by_user_id),
+    performedAt: String(row.performed_at),
+    createdAt: String(row.created_at),
   };
 }
 
@@ -494,6 +553,10 @@ export function commitTransaction(db: Store, actor: User, id: string, options: C
       [committedAt, actor.id, JSON.stringify(signoffs), id]);
       if (fresh.kind === 'inspection_only') {
         insertInspection(db, actor, inspectionFromPayload(payload, fresh.vehicle_id, String(fresh.rule_id), id));
+      } else if (fresh.kind === 'top_up') {
+        const topUpBody = asRecord(payload);
+        assertCatalogApprovedForConsume(db, topUpBody && typeof topUpBody.partId === 'string' ? topUpBody.partId : '');
+        applyTopUp(db, actor, id, payload, fresh.vehicle_id);
       } else if (ruleUsesSealedStudSet(db, rule)) {
         applyStudWork(db, actor, id, fresh.kind, payload as StudWorkPayload, rule, fresh.vehicle_id);
       } else {
@@ -539,7 +602,7 @@ export function commitTransaction(db: Store, actor: User, id: string, options: C
     if (countsAfter.baselines !== countsBefore.baselines || countsAfter.consumes !== countsBefore.consumes) {
       throw new Error('Rolled-back transaction changed stock or baselines.');
     }
-    if (error instanceof AppError && error.status === 422) {
+    if (error instanceof AppError && (error.status === 422 || error.code === 'catalog_not_approved')) {
       const message = validationMessage ?? error.message;
       db.run('UPDATE maintenance_transactions SET validation_error = ? WHERE id = ? AND status = ?', [message, id, 'draft']);
       audit(db, {
@@ -547,7 +610,7 @@ export function commitTransaction(db: Store, actor: User, id: string, options: C
         action: 'transaction_validation_recorded',
         entityType: 'maintenance_transaction',
         entityId: id,
-        after: { validationError: message },
+        after: { validationError: message, code: error.code },
       });
       if (isRejectedSigner(message)) {
         audit(db, {
@@ -595,6 +658,11 @@ function validateCommit(
   }
   if (rule.illustrative_draft === 1) return 'Illustrative draft rules cannot be used for maintenance transactions.';
   if (kind === 'inspection_only') return validateInspectionPayload(payload);
+  if (kind === 'top_up') {
+    const topUpError = validateTopUpPayload(db, payload, rule);
+    if (topUpError) return topUpError;
+    return validateTopUpCloseout(db, payload, rule, actor);
+  }
   if (ruleUsesSealedStudSet(db, rule)) {
     const lifeMissing = rule.lap_interval === null && rule.engine_hour_interval === null && rule.calendar_interval_days === null;
     if (lifeMissing && rule.life_requirement !== 'none required') {
@@ -629,6 +697,20 @@ function validateGenericCloseout(db: Store, payload: unknown, rule: RuleRow, act
   }
   if (body.engineHoursReading !== null && body.engineHoursReading !== undefined && !isNonNegativeNumber(body.engineHoursReading)) {
     return 'engineHoursReading must be a number or null.';
+  }
+  return measurementProblems(rule, asRecord(body.measurements) ?? {});
+}
+
+function validateTopUpCloseout(db: Store, payload: unknown, rule: RuleRow, actor: User): string | null {
+  const body = asRecord(payload);
+  if (!body) return 'Transaction payload must be an object.';
+  if (!isTimestamp(body.performedAt)) return 'performedAt is required and cannot be in the future.';
+  const signoffError = signoffProblems(db, body.signoffs, rule, actor);
+  if (signoffError) return signoffError;
+  if (body.technicianUserId !== undefined && body.technicianUserId !== null && body.technicianUserId !== '') {
+    if (typeof body.technicianUserId !== 'string' || body.technicianUserId !== actor.id) {
+      return 'The technician is the signed-in user. A client-supplied technician is not accepted.';
+    }
   }
   return measurementProblems(rule, asRecord(body.measurements) ?? {});
 }
@@ -1286,8 +1368,9 @@ export function reportDefect(
   withTransaction(db, () => {
     db.run(
       `INSERT INTO defects (
-        id, vehicle_id, component_id, category_id, location_note, severity, notes, status, reported_by_user_id, reported_at, resolved_at, resolution_notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, NULL, '')`,
+        id, vehicle_id, component_id, category_id, location_note, severity, notes, status,
+        reported_by_user_id, system_generated, reported_at, resolved_at, resolution_notes
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, 0, ?, NULL, '')`,
     [id, input.vehicleId, input.componentId, input.categoryId, input.locationNote.trim(), input.severity, input.notes.trim(), actor.id, reportedAt]);
     audit(db, {
       actorUserId: actor.id,
@@ -1297,7 +1380,18 @@ export function reportDefect(
       after: { severity: input.severity },
     });
   });
-  return one(db, 'SELECT * FROM defects WHERE id = ?', [id]);
+  return presentDefect(db, one(db, 'SELECT * FROM defects WHERE id = ?', [id]));
+}
+
+function presentDefect<T extends { reported_by_user_id: string | null } | undefined>(
+  db: Store,
+  row: T,
+): T extends undefined ? undefined : T & { reporter: string } {
+  if (!row) return undefined as T extends undefined ? undefined : T & { reporter: string };
+  const named = row.reported_by_user_id
+    ? one<{ display_name: string }>(db, 'SELECT display_name FROM users WHERE id = ?', [row.reported_by_user_id])
+    : undefined;
+  return { ...row, reporter: named?.display_name ?? 'system' };
 }
 
 export function resolveDefect(db: Store, actor: User, id: string, resolutionNotes: string) {
@@ -1324,11 +1418,13 @@ export function resolveDefect(db: Store, actor: User, id: string, resolutionNote
       after: { severity: defect.severity, status: 'resolved' },
     });
   });
-  return one(db, 'SELECT * FROM defects WHERE id = ?', [id]);
+  return presentDefect(db, one(db, 'SELECT * FROM defects WHERE id = ?', [id]));
 }
 
 export function listDefects(db: Store) {
-  return many(db, 'SELECT * FROM defects ORDER BY reported_at DESC');
+  return many<{ reported_by_user_id: string | null }>(db, 'SELECT * FROM defects ORDER BY reported_at DESC').map((row) =>
+    presentDefect(db, row),
+  );
 }
 
 export function getVehicle(db: Store, id: string) {

@@ -34,8 +34,26 @@ test('a new database has identity, one empty-life wheel-stud policy, and no part
   assert.equal(categories.every((category) => category.intervalsSeeded === false), true);
   assert.equal((db.one('SELECT COUNT(*) AS c FROM service_baselines') as { c: number }).c, 0);
   assert.equal((db.one('SELECT COUNT(*) AS c FROM installations') as { c: number }).c, 0);
-  assert.equal((db.one(`SELECT value FROM schema_meta WHERE key = 'schema_version'`) as { value: string }).value, '7');
-  assert.equal((db.one('PRAGMA user_version') as { user_version: number }).user_version, 7);
+  assert.equal((db.one(`SELECT value FROM schema_meta WHERE key = 'schema_version'`) as { value: string }).value, '8');
+  assert.equal((db.one('PRAGMA user_version') as { user_version: number }).user_version, 8);
+  db.close();
+});
+
+test('a defect cannot reference a checklist event that does not exist', () => {
+  const db = tempDb();
+  assert.equal((db.one('PRAGMA foreign_keys') as { foreign_keys: number }).foreign_keys, 1);
+  const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
+  assert.throws(
+    () =>
+      db.run(
+        `INSERT INTO defects (
+          id, vehicle_id, location_note, severity, notes, status, reported_by_user_id, system_generated, reported_at,
+          checklist_run_event_id
+        ) VALUES ('def-missing-event', ?, 'Pedal', 'critical', 'Opened by close', 'open', NULL, 1, ?, 'missing-event')`,
+        [vehicleId, '2024-01-01T00:00:00.000Z'],
+      ),
+    /FOREIGN KEY constraint failed/,
+  );
   db.close();
 });
 
