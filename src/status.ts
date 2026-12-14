@@ -90,6 +90,7 @@ export type AssessmentItem = {
   ruleId: string;
   name: string;
   corner: 'LF' | 'RF' | 'LR' | 'RR' | null;
+  position: string | null;
   kitId: string | null;
   safetyCritical: boolean;
   illustrativeDraft: boolean;
@@ -117,6 +118,11 @@ export function worstStatus(statuses: OverallStatus[]): OverallStatus {
 export function summarizeReadiness(input: {
   items: AssessmentItem[];
   openCriticalDefects: number;
+  failedSafetyChecklistItems?: number;
+  pendingSafetyChecklistItems?: number;
+  pendingNonCriticalChecklistItems?: number;
+  notCheckedSafetyChecklistItems?: number;
+  notCheckedNonCriticalChecklistItems?: number;
 }): {
   state: 'blocked' | 'no_known_blockers';
   status: OverallStatus;
@@ -130,6 +136,36 @@ export function summarizeReadiness(input: {
   const notes: string[] = [];
   if (input.openCriticalDefects > 0) {
     reasons.push(`${input.openCriticalDefects} open critical defect${input.openCriticalDefects === 1 ? '' : 's'}.`);
+  }
+  const failedChecks = input.failedSafetyChecklistItems ?? 0;
+  if (failedChecks > 0) {
+    reasons.push(
+      `${failedChecks} failed safety-critical checklist item${failedChecks === 1 ? '' : 's'}. This is not a certification that the vehicle is safe.`,
+    );
+  }
+  const pendingSafety = input.pendingSafetyChecklistItems ?? 0;
+  if (pendingSafety > 0) {
+    reasons.push(
+      `${pendingSafety} pending safety-critical checklist item${pendingSafety === 1 ? '' : 's'}. A pending safety check is not ready. This is not a certification that the vehicle is safe.`,
+    );
+  }
+  const pendingOther = input.pendingNonCriticalChecklistItems ?? 0;
+  if (pendingOther > 0) {
+    notes.push(
+      `${pendingOther} pending checklist item${pendingOther === 1 ? '' : 's'} that ${pendingOther === 1 ? 'is' : 'are'} not safety-critical.`,
+    );
+  }
+  const notCheckedSafety = input.notCheckedSafetyChecklistItems ?? 0;
+  if (notCheckedSafety > 0) {
+    reasons.push(
+      `${notCheckedSafety} safety-critical checklist item${notCheckedSafety === 1 ? '' : 's'} marked not checked. An item left not checked is not ready. This is not a certification that the vehicle is safe.`,
+    );
+  }
+  const notCheckedOther = input.notCheckedNonCriticalChecklistItems ?? 0;
+  if (notCheckedOther > 0) {
+    notes.push(
+      `${notCheckedOther} checklist item${notCheckedOther === 1 ? '' : 's'} marked not checked that ${notCheckedOther === 1 ? 'is' : 'are'} not safety-critical.`,
+    );
   }
   if (input.items.length === 0) {
     reasons.push('No maintenance rules are configured. Missing rules are unknown, not healthy.');
