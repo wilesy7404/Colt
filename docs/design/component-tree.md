@@ -543,7 +543,7 @@ Pit and check still require a signed-in user before the body is parsed. A missin
 22. **Exhaust model.** Section 13 is one assembly node. What belongs under it is pending.
 23. **Measurement kinds.** Pad thickness, tread depth, and rotor thickness are examples, not a seeded list. Which kind belongs on which node is pending.
 24. **Wear thresholds.** Red and amber apply to a computed percent for `wear_type = measured`. They are administrator-set and audited. No number is seeded.
-25. **2004 torque citation on the 2003 car.** The owner's-manual source string stays as written in the README and in `src/provenance.ts`. Whether that citation and the 2026-10-25 approval apply to this 2003 car is pending. This design does not change the torque value.
+25. **Torque citation, closed 2026-12-14.** Verified in the browser that the 2003 Nissan 350Z (Z33) Owner's Manual p. 6-5 ("In case of emergency", Installing the spare tire; third-party copy on carmanualsonline.info, not Nissan-hosted) reads "Wheel nut tightening torque: 80 ft-lb (108 N·m)". The value 80 ft-lb, approved by Colton Wiles on 2026-10-25, stands for the 2003 car. The stored source string in the README and in `src/provenance.ts` is still the 2004 p. 6-6 label. Replacing that citation is a separate code change: a new source revision, with the 2004 p. 6-6 label kept in history. This design does not change the torque value.
 26. **Collecting-data count.** N = 2 is the proposal. Confirm it.
 27. **Mileage and inspection wear.** `wear_type` may be `mileage` or `inspection`. Replace-at miles and inspection checks for those types are future work. No routes or screens are specified for them. Which nodes leave `unset` is an administrator choice, not a seed.
 
@@ -569,6 +569,6 @@ Pit and check still require a signed-in user before the body is parsed. A missin
 - The part page's extra fields are not chosen. Section 12 is the minimum that already works. Section 13 adds wear and the measured count on top of that minimum.
 - Section 13 is a serviceable list, not the whole car. It omits manifolds, front axles, and diff bushings on purpose. It has no brands and no fitment for the real car.
 - No wear percentage and no red or amber number appear in this doc. A measurement with no threshold stays `no_data`. The average cannot hide a worse child. `mileage` and `inspection` are placeholders. They are not calculated here.
-- The car in this design is a 2003 Nissan 350Z. Code, tests, the handoff, UI drafts, and the archived prototype still say 2004. Research citations of the 2004 manual and the 2004 Nissan schedule are unchanged on purpose.
+- The car in this design is a 2003 Nissan 350Z. Code, tests, the handoff, UI drafts, and the archived prototype still say 2004. Research citations of the 2004 manual and the 2004 Nissan schedule are unchanged on purpose. Question 25 is closed: 80 ft-lb stands, and the p. 6-5 citation is a later source revision, not an edit in this branch.
 - A version 8 backup does not restore onto version 9. Export a new backup after the upgrade. The `data/local/` ignore line is not in this commit. Do not add a real build file.
 - Section 6 and the bushing rows in section 8 are earlier sketches. Where they disagree with section 13, section 13 is the tree.
