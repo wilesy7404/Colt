@@ -5,18 +5,21 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { audit } from './audit.ts';
 import { assessVehicle } from './assessment.ts';
+import { componentStatus } from './component-status.ts';
 import { changePassword, createUser, listUsers, login, logout, requireUser, userFromToken, type User } from './auth.ts';
 import { exportSnapshot, restoreSnapshot, type Snapshot } from './backup.ts';
 import { createCategory, listCategories } from './categories.ts';
 import {
+  abandonChecklistRun,
   addChecklistItem,
+  completeChecklistRun,
   createChecklistTemplate,
   listChecklistRuns,
   listChecklistTemplates,
   recordChecklistResult,
   startChecklistRun,
 } from './checklists.ts';
-import { createLooseComponent, linkPartCategory } from './component-work.ts';
+import { createLooseComponent, linkPartCategory, listTopUps } from './component-work.ts';
 import { currentSpec, listCurrentSpecs, reviseSpec } from './provenance.ts';
 import { SCHEMA_VERSION } from './db.ts';
 import { AppError, isAppError } from './errors.ts';
@@ -90,7 +93,7 @@ type Route = {
   pattern: RegExp;
   keys: string[];
   handler: Handler;
-  admin?: { action: string; entityType: string; entity: 'id' | string; message: string };
+  admin?: { action: string; entityType?: string; entity: string; message?: string };
 };
 
 export function createApp(db: Store): http.Server {
@@ -107,12 +110,23 @@ export function createApp(db: Store): http.Server {
       const user = userFromToken(db, bearer(req));
       const limit = url.pathname === '/api/admin/restore' ? 20_000_000 : 1_000_000;
       if (match.route.admin && user && user.role !== 'administrator') {
+        let text: string | null;
         try {
-          await discardBody(req, limit);
+          text = await collectBody(req, limit);
         } catch (error) {
-          if (!isAppError(error) || error.status !== 413) throw error;
+          if (isAppError(error) && error.status === 413) auditCrewForbidden(db, user, match.route, match.params);
+          throw error;
         }
-        auditCrewForbidden(db, user, match.route, match.params);
+        let body: unknown = {};
+        if (text !== null) {
+          try {
+            body = JSON.parse(text);
+          } catch {
+            auditCrewForbidden(db, user, match.route, match.params);
+          }
+        }
+        await match.route.handler({ db, req, res, url, params: match.params, user, body });
+        return;
       }
       const body = await readBody(req, limit);
       await match.route.handler({ db, req, res, url, params: match.params, user, body });
@@ -171,6 +185,16 @@ function buildRoutes(): Route[] {
     }),
     route('POST', '/api/vehicles', ({ db, res, user, body }) => {
       const actor = requireUser(user);
+      if (actor.role !== 'administrator') {
+        audit(db, {
+          actorUserId: actor.id,
+          action: 'vehicle_create_rejected',
+          entityType: 'vehicle',
+          entityId: 'vehicles',
+          after: { status: 403 },
+        });
+        throw new AppError(403, 'Only an administrator can add vehicles.', 'forbidden');
+      }
       const obj = asObject(body);
       const year = readOptionalNumber(obj, 'year');
       send(res, 201, {
@@ -187,6 +211,10 @@ function buildRoutes(): Route[] {
       requireUser(user);
       send(res, 200, assessVehicle(db, params.id));
     }),
+    route('GET', '/api/cars/:id/component-status', ({ db, res, user, params }) => {
+      requireUser(user);
+      send(res, 200, componentStatus(db, params.id));
+    }),
     route('GET', '/api/users', ({ db, res, user }) => {
       const actor = requireUser(user);
       if (actor.role !== 'administrator') throw new AppError(403, 'Only an administrator can list users.', 'forbidden');
@@ -194,6 +222,16 @@ function buildRoutes(): Route[] {
     }),
     route('POST', '/api/users', ({ db, res, user, body }) => {
       const actor = requireUser(user);
+      if (actor.role !== 'administrator') {
+        audit(db, {
+          actorUserId: actor.id,
+          action: 'user_create_rejected',
+          entityType: 'user',
+          entityId: 'users',
+          after: { status: 403 },
+        });
+        throw new AppError(403, 'Only an administrator can manage users.', 'forbidden');
+      }
       const obj = asObject(body);
       const role = reqString(obj, 'role');
       if (role !== 'administrator' && role !== 'race_day') {
@@ -214,6 +252,16 @@ function buildRoutes(): Route[] {
     }),
     route('POST', '/api/component-categories', ({ db, res, user, body }) => {
       const actor = requireUser(user);
+      if (actor.role !== 'administrator') {
+        audit(db, {
+          actorUserId: actor.id,
+          action: 'category_create_rejected',
+          entityType: 'component_category',
+          entityId: 'categories',
+          after: { status: 403 },
+        });
+        throw new AppError(403, 'Only an administrator can add component categories.', 'forbidden');
+      }
       const obj = asObject(body);
       if (obj.lapInterval !== undefined || obj.engineHourInterval !== undefined || obj.calendarIntervalDays !== undefined || obj.torque !== undefined) {
         throw new AppError(400, 'Categories do not store intervals or torque.', 'validation');
@@ -241,7 +289,7 @@ function buildRoutes(): Route[] {
           trackingClass: trackingClass || undefined,
         }),
       });
-    }),
+    }, { action: 'part_tracking_rejected', entity: 'id' }),
     route('POST', '/api/parts', ({ db, res, user, body }) => {
       const actor = requireInventoryAdmin(db, user, 'part_create_rejected', 'catalog');
       const obj = asObject(body);
@@ -263,12 +311,12 @@ function buildRoutes(): Route[] {
           kitKind,
         }),
       });
-    }),
+    }, { action: 'part_create_rejected', entity: 'catalog' }),
     route('POST', '/api/parts/:id/approve', ({ db, res, user, params, body }) => {
       const actor = requireInventoryAdmin(db, user, 'catalog_approve_rejected', params.id);
       const obj = asObject(body);
       send(res, 200, { part: approveCatalogItem(db, actor, params.id, reqString(obj, 'approvalSource')) });
-    }),
+    }, { action: 'catalog_approve_rejected', entity: 'id' }),
     route('GET', '/api/kits', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { kits: listKits(db) });
@@ -284,7 +332,7 @@ function buildRoutes(): Route[] {
           notes: optString(obj, 'notes'),
         }),
       });
-    }),
+    }, { action: 'kit_receive_rejected', entity: 'catalog' }),
     route('POST', '/api/kits/:id/open', ({ db, res, user, params }) => {
       const actor = requireUser(user);
       send(res, 200, { kit: openKit(db, actor, params.id) });
@@ -317,12 +365,12 @@ function buildRoutes(): Route[] {
           }),
         ),
       });
-    }),
+    }, { action: 'stock_movement_rejected', entity: 'stock' }),
     route('PATCH', '/api/parts/:id', ({ db, res, user, body, params }) => {
       const actor = requireInventoryAdmin(db, user, 'part_update_rejected', params.id);
       const obj = asObject(body);
       send(res, 200, { part: setPartCatalogNumber(db, actor, params.id, reqString(obj, 'catalogNumber')) });
-    }),
+    }, { action: 'part_update_rejected', entity: 'id' }),
     route('GET', '/api/components', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { components: camelize(listComponents(db)) });
@@ -339,7 +387,7 @@ function buildRoutes(): Route[] {
           }),
         ),
       });
-    }),
+    }, { action: 'component_create_rejected', entity: 'catalog' }),
     route('GET', '/api/installations', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { installations: camelize(listInstallations(db)) });
@@ -462,6 +510,16 @@ function buildRoutes(): Route[] {
     }),
     route('POST', '/api/events', ({ db, res, user, body }) => {
       const actor = requireUser(user);
+      if (actor.role !== 'administrator') {
+        audit(db, {
+          actorUserId: actor.id,
+          action: 'event_create_rejected',
+          entityType: 'event',
+          entityId: 'events',
+          after: { status: 403 },
+        });
+        throw new AppError(403, 'Only an administrator can configure events.', 'forbidden');
+      }
       const obj = asObject(body);
       send(res, 201, {
         event: camelize(
@@ -524,6 +582,7 @@ function buildRoutes(): Route[] {
             prompt: reqString(obj, 'prompt'),
             safetyCritical: readBoolean(obj, 'safetyCritical'),
             categoryId: optionalId(obj, 'categoryId'),
+            componentId: optionalId(obj, 'componentId'),
           }),
         ),
       });
@@ -544,6 +603,18 @@ function buildRoutes(): Route[] {
           }),
         ),
       });
+    }),
+    route('POST', '/api/checklist-runs/:id/complete', ({ db, res, user, body, params }) => {
+      const actor = requireUser(user);
+      send(res, 200, { run: camelize(completeChecklistRun(db, actor, params.id, optString(asObject(body), 'idempotencyKey'))) });
+    }),
+    route('POST', '/api/checklist-runs/:id/abandon', ({ db, res, user, body, params }) => {
+      const actor = requireUser(user);
+      send(res, 200, { run: camelize(abandonChecklistRun(db, actor, params.id, optString(asObject(body), 'idempotencyKey'))) });
+    }),
+    route('GET', '/api/top-ups', ({ db, res, user }) => {
+      requireUser(user);
+      send(res, 200, { topUps: camelize(listTopUps(db)) });
     }),
     route('POST', '/api/checklist-runs/:id/items/:itemId', ({ db, res, user, body, params }) => {
       const actor = requireUser(user);
@@ -734,7 +805,7 @@ function route(
   method: string,
   pathname: string,
   handler: Handler,
-  admin?: { action: string; entityType: string; entity: 'id' | string; message: string },
+  admin?: { action: string; entityType?: string; entity: string; message?: string },
 ): Route {
   const keys: string[] = [];
   const pattern = new RegExp(
@@ -752,11 +823,11 @@ function auditCrewForbidden(db: Store, user: User, route: Route, params: Record<
   audit(db, {
     actorUserId: user.id,
     action: admin.action,
-    entityType: admin.entityType,
+    entityType: admin.entityType ?? 'part',
     entityId: admin.entity === 'id' ? params.id : admin.entity,
     after: { status: 403 },
   });
-  throw new AppError(403, admin.message, 'forbidden');
+  throw new AppError(403, admin.message ?? 'Only an administrator can change inventory.', 'forbidden');
 }
 
 function matchRoute(routes: Route[], method: string, pathname: string): { route: Route; params: Record<string, string> } | null {

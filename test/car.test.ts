@@ -952,9 +952,14 @@ test('race-day routes: usage is idempotent, defects and checklists block readine
       locationNote: 'LF pads',
       severity: 'safety_critical',
       notes: 'Pad worn to the backing plate',
+      systemGenerated: 1,
+      reportedByUserId: admin.id,
     });
     assert.equal(defect.status, 201);
     assert.equal(defect.body.defect.categoryId, 'brake-pads');
+    assert.equal(defect.body.defect.reportedByUserId, crew.id);
+    assert.equal(defect.body.defect.systemGenerated, 0);
+    assert.equal(defect.body.defect.reporter, crew.displayName);
     assert.equal(defect.body.defect.severity, 'safety_critical');
     const blocked = await api(base, crewToken, 'GET', `/api/vehicles/${vehicleId}/assessment`);
     assert.equal(blocked.body.readiness.blocksReady, true);

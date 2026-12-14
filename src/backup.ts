@@ -27,7 +27,9 @@ export const BACKUP_TABLES = [
   'checklist_templates',
   'checklist_template_items',
   'checklist_runs',
+  'checklist_run_events',
   'checklist_run_items',
+  'top_ups',
   'inspections',
   'inspection_resolutions',
   'service_baselines',
@@ -55,7 +57,9 @@ const INSERT_ORDER: (typeof BACKUP_TABLES)[number][] = [
   'checklist_templates',
   'checklist_template_items',
   'checklist_runs',
+  'checklist_run_events',
   'checklist_run_items',
+  'top_ups',
   'installations',
   'removals',
   'inspections',
@@ -220,6 +224,10 @@ export function validateSnapshotContents(snapshot: Snapshot): void {
     const number = part.catalog_number == null ? '' : String(part.catalog_number).trim();
     if (status === 'approved' && !number) {
       throw new AppError(400, 'An approved catalog item has no part number.', 'catalog_number');
+    }
+    const source = part.approval_source == null ? '' : String(part.approval_source).trim();
+    if (status === 'approved' && !source) {
+      throw new AppError(400, 'An approved catalog item has no approval source.', 'catalog_approval_source');
     }
   }
 

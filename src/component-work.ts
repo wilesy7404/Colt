@@ -3,7 +3,7 @@ import type { User } from './auth.ts';
 import { assertAdmin } from './auth.ts';
 import { getCategory } from './categories.ts';
 import type { Store } from './db.ts';
-import { newId, nowIso, one, rethrowSqlite, withTransaction } from './db.ts';
+import { many, newId, nowIso, one, rethrowSqlite, withTransaction } from './db.ts';
 import { AppError } from './errors.ts';
 import { assertCatalogApprovedForConsume, getPart, mapPart, onHand } from './inventory.ts';
 import { ruleUsesSealedStudSet } from './stud-rules.ts';
@@ -62,7 +62,19 @@ export function linkPartCategory(
     throw new AppError(400, 'That tracking class does not match the category.', 'validation');
   }
   const trackingChanged = (part.tracking_class ?? null) !== trackingClass;
-  const resetApproval = trackingChanged && part.catalog_status === 'approved';
+  const categoryChanged = (part.category_id ?? null) !== category.id;
+  if (trackingChanged && partHasStockOrMovements(db, part.id)) {
+    audit(db, {
+      actorUserId: actor.id,
+      action: 'part_tracking_change_rejected',
+      entityType: 'part',
+      entityId: part.id,
+      before: { categoryId: part.category_id ?? null, trackingClass: part.tracking_class ?? null },
+      after: { categoryId: category.id, trackingClass, refused: true },
+    });
+    throw new AppError(409, 'Tracking class cannot change once this part has stock or movements.', 'tracking_class_locked');
+  }
+  const resetApproval = (trackingChanged || categoryChanged) && part.catalog_status === 'approved';
   const nextStatus = resetApproval ? 'draft' : part.catalog_status;
   const updatedAt = nowIso();
   try {
@@ -338,4 +350,91 @@ function readingOrNull(value: unknown): number | null {
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   return value as Record<string, unknown>;
+}
+
+function partHasStockOrMovements(db: Store, partId: string): boolean {
+  const movements = one<{ c: number }>(db, 'SELECT COUNT(*) AS c FROM stock_movements WHERE part_id = ?', [partId]);
+  const components = one<{ c: number }>(db, 'SELECT COUNT(*) AS c FROM components WHERE part_id = ?', [partId]);
+  const kits = one<{ c: number }>(db, 'SELECT COUNT(*) AS c FROM kits WHERE part_id = ?', [partId]);
+  return (movements?.c ?? 0) > 0 || (components?.c ?? 0) > 0 || (kits?.c ?? 0) > 0 || onHand(db, partId) !== 0;
+}
+
+export function validateTopUpPayload(db: Store, payload: unknown, rule: RuleLike): string | null {
+  const body = asRecord(payload);
+  if (!body) return 'Transaction payload must be an object.';
+  if (body.kitId || body.studs || body.wheel) {
+    return 'A top-up is not a sealed stud set. Stud positions and stud sets stay on the existing stud transaction.';
+  }
+  if (body.componentId || body.oldComponentId) return 'A top-up is not an installation. It does not take a component id.';
+  if (typeof body.partId !== 'string' || !body.partId) return 'partId is required.';
+  const part = one<PartLink & { unit_of_measure: string }>(
+    db,
+    'SELECT id, catalog_number, kit_kind, category_id, tracking_class, unit_of_measure FROM parts WHERE id = ?',
+    [body.partId],
+  );
+  if (!part) return 'Part was not found.';
+  if (part.kit_kind === 'sealed_stud_set') return 'Wheel-stud sets keep the existing sealed-set rules.';
+  if (part.tracking_class !== 'bulk') return 'A top-up is only for a bulk fluid. Counted and serialized parts stay on installation records.';
+  assertCatalogApprovedForConsume(db, part.id);
+  if (!part.category_id) return 'The part has no category tracking class.';
+  if (!rule.part_id && !rule.category) return 'The rule is not linked to a part or category, so it cannot record a top-up.';
+  if (rule.part_id && rule.part_id !== part.id) return 'The part does not match the part on the maintenance rule.';
+  if (rule.category && rule.category !== part.category_id) return 'The part category does not match the maintenance rule.';
+  if (typeof body.position !== 'string' || !body.position.trim()) return 'position is required.';
+  if (STUD_SLOT.test(body.position.trim())) return 'That position is a wheel-stud slot. Use a different position for this fluid.';
+  if (typeof body.quantity !== 'number' || !Number.isFinite(body.quantity) || body.quantity <= 0) {
+    return 'quantity must be a positive number. A bulk top-up may be a fraction. It is not defaulted.';
+  }
+  if (typeof body.unit !== 'string' || body.unit.trim() !== part.unit_of_measure) {
+    return 'unit must match the part unit of measure. A top-up does not invent a unit.';
+  }
+  if (onHand(db, part.id) < body.quantity) return 'Not enough stock is on hand. Nothing was consumed.';
+  return null;
+}
+
+export function applyTopUp(db: Store, actor: User, transactionId: string, payload: unknown, vehicleId: string): void {
+  const body = asRecord(payload);
+  if (!body) throw new AppError(422, 'Transaction payload must be an object.', 'incomplete_transaction');
+  const part = one<PartLink & { unit_of_measure: string }>(
+    db,
+    'SELECT id, catalog_number, kit_kind, category_id, tracking_class, unit_of_measure FROM parts WHERE id = ?',
+    [String(body.partId)],
+  );
+  if (!part || part.tracking_class !== 'bulk') throw new AppError(422, 'A top-up is only for a bulk fluid.', 'incomplete_transaction');
+  assertCatalogApprovedForConsume(db, part.id);
+  const committed = one<{ status: string }>(db, 'SELECT status FROM maintenance_transactions WHERE id = ?', [transactionId]);
+  if (committed?.status !== 'committed') {
+    throw new AppError(422, 'Stock changes only when the maintenance transaction commits.', 'incomplete_transaction');
+  }
+  const createdAt = nowIso();
+  db.run(
+    `INSERT INTO top_ups (
+      id, maintenance_transaction_id, part_id, vehicle_id, position, quantity, unit, notes,
+      recorded_by_user_id, performed_at, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      newId(),
+      transactionId,
+      part.id,
+      vehicleId,
+      String(body.position).trim(),
+      Number(body.quantity),
+      part.unit_of_measure,
+      typeof body.notes === 'string' ? body.notes : '',
+      actor.id,
+      body.performedAt,
+      createdAt,
+    ],
+  );
+  db.run(
+    `INSERT INTO stock_movements (
+      id, part_id, kit_id, movement_type, quantity_delta, authorized_negative_exception, exception_reason,
+      maintenance_transaction_id, notes, catalog_number_snapshot, actor_user_id, created_at
+    ) VALUES (?, ?, NULL, 'consume', ?, 0, NULL, ?, ?, ?, ?, ?)`,
+    [newId(), part.id, -Number(body.quantity), transactionId, 'Consumed on a committed fluid top-up', part.catalog_number, actor.id, createdAt],
+  );
+}
+
+export function listTopUps(db: Store) {
+  return many(db, 'SELECT * FROM top_ups ORDER BY created_at');
 }
