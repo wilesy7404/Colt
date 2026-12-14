@@ -61,20 +61,33 @@ export function linkPartCategory(
   if (category.tracking_class && trackingClass !== category.tracking_class) {
     throw new AppError(400, 'That tracking class does not match the category.', 'validation');
   }
+  const trackingChanged = (part.tracking_class ?? null) !== trackingClass;
+  const resetApproval = trackingChanged && part.catalog_status === 'approved';
+  const nextStatus = resetApproval ? 'draft' : part.catalog_status;
   const updatedAt = nowIso();
   try {
     withTransaction(db, () => {
-      db.run(`UPDATE parts SET category_id = ?, tracking_class = ?, updated_at = ? WHERE id = ?`, [category.id,
-        trackingClass,
-        updatedAt,
-        part.id,]);
+      db.run(
+        `UPDATE parts SET category_id = ?, tracking_class = ?, catalog_status = ?, updated_at = ? WHERE id = ?`,
+        [category.id, trackingClass, nextStatus, updatedAt, part.id],
+      );
       audit(db, {
         actorUserId: actor.id,
         action: 'part_tracking_set',
         entityType: 'part',
         entityId: part.id,
-        before: { categoryId: part.category_id ?? null, trackingClass: part.tracking_class ?? null },
-        after: { categoryId: category.id, trackingClass },
+        before: {
+          categoryId: part.category_id ?? null,
+          trackingClass: part.tracking_class ?? null,
+          catalogStatus: part.catalog_status,
+          approvalSource: part.approval_source,
+        },
+        after: {
+          categoryId: category.id,
+          trackingClass,
+          catalogStatus: nextStatus,
+          approvalSource: part.approval_source,
+        },
       });
     });
   } catch (error) {

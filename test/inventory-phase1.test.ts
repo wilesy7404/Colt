@@ -4,7 +4,7 @@ import { assessVehicle } from '../src/assessment.ts';
 import { checksumTables, exportSnapshot, restoreSnapshot, type Snapshot } from '../src/backup.ts';
 import { newId, openDatabase } from '../src/db.ts';
 import { AppError } from '../src/errors.ts';
-import { approveCatalogItem, createKit, createPart, listParts, onHand, recordStockMovement, sealedCount } from '../src/inventory.ts';
+import { approveCatalogItem, createKit, createPart, listParts, onHand, recordStockMovement, sealedCount, setPartCatalogNumber } from '../src/inventory.ts';
 import {
   consumeCounted,
   consumeSealedKit,
@@ -100,6 +100,8 @@ test('wheel-stud reorder warns at 4 or fewer sealed bags and ignores loose studs
   assert.equal(studs.catalogNumber, null);
   assert.equal(studs.sealedSetTarget, 4);
   assert.equal(studs.reorderWarning, true);
+  setPartCatalogNumber(db, admin, studs.id, 'FIXTURE-STUDS');
+  approveCatalogItem(db, admin, studs.id, 'Test fixture approval. Not a real source.');
   for (let index = 1; index <= 4; index += 1) {
     createKit(db, admin, { partId: studs.id, humanLabel: `BAG-${index}`, location: '', notes: '' });
   }
@@ -121,7 +123,7 @@ test('wheel-stud reorder warns at 4 or fewer sealed bags and ignores loose studs
   const blank = countedPart(db, 'FIXTURE-BLANK');
   assert.equal(blank.reorderWarning, null);
   assert.equal(blank.reorderStatus, 'unknown');
-  const watched = countedPart(db, 'FIXTURE-WATCH', 2);
+  const watched = approvedCounted(db, 'FIXTURE-WATCH', 2);
   recordStockMovement(db, admin, { partId: watched.id, movementType: 'receive', quantityDelta: 2, notes: 'fixture' });
   assert.equal(view(db, watched.id).reorderWarning, true);
   recordStockMovement(db, admin, { partId: watched.id, movementType: 'receive', quantityDelta: 1, notes: 'fixture' });
@@ -146,6 +148,7 @@ test('a sealed bag can be corrected once before install, and a return is always 
     purchasingNotes: '',
     kitKind: 'sealed_stud_set',
   });
+  approveCatalogItem(db, admin, part.id, 'Test fixture approval. Not a real source.');
   const bag = createKit(db, admin, { partId: part.id, humanLabel: 'BAG-A', location: '', notes: '' });
   const before = counts(db);
   assert.equal(codeOf(() => postConsumeCorrection(db, crew, {
@@ -966,7 +969,7 @@ test('a refused correction, return, or scrap writes a rejection audit and no led
 test('an adjust without a reason is refused', () => {
   const db = tempDb();
   const admin = actor(db, 'admin');
-  const part = countedPart(db, 'FIXTURE-REASON');
+  const part = approvedCounted(db, 'FIXTURE-REASON');
   recordStockMovement(db, admin, { partId: part.id, movementType: 'receive', quantityDelta: 2, notes: 'fixture' });
   assert.equal(codeOf(() => recordStockMovement(db, admin, {
     partId: part.id,
@@ -1054,7 +1057,17 @@ test('an unapproved catalog item cannot be consumed', () => {
   const admin = actor(db, 'admin');
   const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
   const part = countedPart(db, 'FIXTURE-DRAFT');
+  const beforeReceive = counts(db);
+  assert.equal(codeOf(() => recordStockMovement(db, admin, {
+    partId: part.id,
+    movementType: 'receive',
+    quantityDelta: 1,
+    notes: 'fixture',
+  })), 'catalog_not_approved');
+  assert.equal(counts(db).movements, beforeReceive.movements);
+  approveCatalogItem(db, admin, part.id, 'Test fixture approval. Not a real source.');
   recordStockMovement(db, admin, { partId: part.id, movementType: 'receive', quantityDelta: 1, notes: 'fixture' });
+  db.run(`UPDATE parts SET catalog_status = 'draft' WHERE id = ?`, [part.id]);
   const before = counts(db);
   assert.equal(codeOf(() => consumeCounted(db, admin, {
     idempotencyKey: 'draft-consume',

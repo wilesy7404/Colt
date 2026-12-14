@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { audit } from './audit.ts';
 import { assessVehicle } from './assessment.ts';
 import { changePassword, createUser, listUsers, login, logout, requireUser, userFromToken, type User } from './auth.ts';
 import { exportSnapshot, restoreSnapshot, type Snapshot } from './backup.ts';
@@ -216,7 +217,7 @@ function buildRoutes(): Route[] {
       send(res, 200, { parts: listParts(db) });
     }),
     route('POST', '/api/parts/:id/tracking', ({ db, res, user, body, params }) => {
-      const actor = requireUser(user);
+      const actor = requireInventoryAdmin(db, user, 'part_tracking_rejected', params.id);
       const obj = asObject(body);
       const trackingClass = optString(obj, 'trackingClass');
       send(res, 200, {
@@ -227,7 +228,7 @@ function buildRoutes(): Route[] {
       });
     }),
     route('POST', '/api/parts', ({ db, res, user, body }) => {
-      const actor = requireUser(user);
+      const actor = requireInventoryAdmin(db, user, 'part_create_rejected', 'catalog');
       const obj = asObject(body);
       const kitKind = reqString(obj, 'kitKind');
       if (kitKind !== 'none' && kitKind !== 'sealed_stud_set') {
@@ -249,7 +250,7 @@ function buildRoutes(): Route[] {
       });
     }),
     route('POST', '/api/parts/:id/approve', ({ db, res, user, params, body }) => {
-      const actor = requireUser(user);
+      const actor = requireInventoryAdmin(db, user, 'catalog_approve_rejected', params.id);
       const obj = asObject(body);
       send(res, 200, { part: approveCatalogItem(db, actor, params.id, reqString(obj, 'approvalSource')) });
     }),
@@ -258,7 +259,7 @@ function buildRoutes(): Route[] {
       send(res, 200, { kits: listKits(db) });
     }),
     route('POST', '/api/kits', ({ db, res, user, body }) => {
-      const actor = requireUser(user);
+      const actor = requireInventoryAdmin(db, user, 'kit_receive_rejected', 'catalog');
       const obj = asObject(body);
       send(res, 201, {
         kit: createKit(db, actor, {
@@ -278,7 +279,7 @@ function buildRoutes(): Route[] {
       send(res, 200, { stockMovements: camelize(listStockMovements(db)) });
     }),
     route('POST', '/api/stock-movements', ({ db, res, user, body }) => {
-      const actor = requireUser(user);
+      const actor = requireInventoryAdmin(db, user, 'stock_movement_rejected', 'stock');
       const obj = asObject(body);
       const movementType = reqString(obj, 'movementType');
       if (movementType === 'consume') {
@@ -303,7 +304,7 @@ function buildRoutes(): Route[] {
       });
     }),
     route('PATCH', '/api/parts/:id', ({ db, res, user, body, params }) => {
-      const actor = requireUser(user);
+      const actor = requireInventoryAdmin(db, user, 'part_update_rejected', params.id);
       const obj = asObject(body);
       send(res, 200, { part: setPartCatalogNumber(db, actor, params.id, reqString(obj, 'catalogNumber')) });
     }),
@@ -312,7 +313,7 @@ function buildRoutes(): Route[] {
       send(res, 200, { components: camelize(listComponents(db)) });
     }),
     route('POST', '/api/components', ({ db, res, user, body }) => {
-      const actor = requireUser(user);
+      const actor = requireInventoryAdmin(db, user, 'component_create_rejected', 'catalog');
       const obj = asObject(body);
       send(res, 201, {
         component: camelize(
@@ -697,6 +698,21 @@ function nullableNumber(obj: Record<string, unknown>, key: string): number | nul
 function optionalId(obj: Record<string, unknown>, key: string): string | null {
   if (!Object.prototype.hasOwnProperty.call(obj, key) || obj[key] === null || obj[key] === undefined || obj[key] === '') return null;
   return reqString(obj, key);
+}
+
+function requireInventoryAdmin(db: Store, user: User | null, action: string, entityId: string): User {
+  const actor = requireUser(user);
+  if (actor.role !== 'administrator') {
+    audit(db, {
+      actorUserId: actor.id,
+      action,
+      entityType: 'part',
+      entityId,
+      after: { status: 403 },
+    });
+    throw new AppError(403, 'Only an administrator can change inventory.', 'forbidden');
+  }
+  return actor;
 }
 
 function route(method: string, pathname: string, handler: Handler): Route {
