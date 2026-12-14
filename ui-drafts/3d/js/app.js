@@ -50,24 +50,67 @@ function shiftPose(pose, ndcX, ndcY, fovDeg, aspect) {
   return { position: [cam.x, cam.y, cam.z], target: [look.x, look.y, look.z] };
 }
 
+const CAR_CORNERS = [];
+for (const x of [-2.15, 2.16]) {
+  for (const y of [0, 1.28]) {
+    for (const z of [-0.96, 0.96]) CAR_CORNERS.push(new THREE.Vector3(x, y, z));
+  }
+}
+
+function projectSpan(cam, vw, vh) {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const corner of CAR_CORNERS) {
+    const p = corner.clone().project(cam);
+    const sx = (p.x * 0.5 + 0.5) * vw;
+    const sy = (-p.y * 0.5 + 0.5) * vh;
+    minX = Math.min(minX, sx);
+    maxX = Math.max(maxX, sx);
+    minY = Math.min(minY, sy);
+    maxY = Math.max(maxY, sy);
+  }
+  return { w: maxX - minX, h: maxY - minY, cx: (minX + maxX) / 2, cy: (minY + maxY) / 2 };
+}
+
 function isoView(phone, open = false) {
-  const width = Math.max(1, stage.clientWidth);
-  const height = Math.max(1, stage.clientHeight);
-  const aspect = width / height;
+  const vw = Math.max(1, stage.clientWidth);
+  const vh = Math.max(1, stage.clientHeight);
+  const aspect = vw / vh;
   const fov = phone ? 32 : 28;
-  const dist = fitDistance(
-    fov,
-    aspect,
-    2.55,
-    phone ? 0.8 : 0.52,
-    open && phone ? 0.3 : (phone ? 0.46 : 0.64),
-  );
-  const pose = orbitPose(dist, 36, 30, [0, 0.42, 0]);
-  if (!phone) return pose;
-  const top = 48;
-  const bot = open ? height * 0.45 - 12 : height - 148;
-  const ndcY = 1 - 2 * (((top + bot) / 2) / height);
-  return shiftPose(pose, open ? -0.06 : 0, ndcY, fov, aspect);
+  const targetW = vw * (open && phone ? 0.85 : (phone ? 0.87 : 0.57));
+  let aimX = vw * 0.5;
+  let aimY = vh * 0.46;
+  if (open && phone) aimY = vh * 0.2;
+  else if (phone) aimY = (52 + (vh - 148)) / 2;
+  else if (open) aimX = vw * 0.3;
+  let dist = 9;
+  let look = new THREE.Vector3(0, 0.48, 0);
+  const cam = new THREE.PerspectiveCamera(fov, aspect, 0.1, 100);
+  for (let i = 0; i < 6; i += 1) {
+    const pose = orbitPose(dist, 36, 30, [look.x, look.y, look.z]);
+    cam.fov = fov;
+    cam.aspect = aspect;
+    cam.position.set(...pose.position);
+    cam.up.set(0, 1, 0);
+    cam.lookAt(look);
+    cam.updateProjectionMatrix();
+    cam.updateMatrixWorld();
+    const box = projectSpan(cam, vw, vh);
+    if (box.w > 8) dist *= box.w / targetW;
+    const errX = (aimX - box.cx) / vw;
+    const errY = (box.cy - aimY) / vh;
+    const shifted = shiftPose(
+      { position: [cam.position.x, cam.position.y, cam.position.z], target: [look.x, look.y, look.z] },
+      errX,
+      errY,
+      fov,
+      aspect,
+    );
+    look.set(shifted.target[0], shifted.target[1], shifted.target[2]);
+  }
+  return orbitPose(dist, 36, 30, [look.x, look.y, look.z]);
 }
 
 const VIEWS = {
@@ -441,9 +484,9 @@ function startWebGL() {
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
   pmrem.dispose();
-  scene.add(new THREE.HemisphereLight(0xffffff, 0xe4e4e2, 0.55));
-  const key = new THREE.DirectionalLight(0xfffaf5, 1.45);
-  key.position.set(4, 10, 6);
+  scene.add(new THREE.HemisphereLight(0xffffff, 0xb5b5b0, 0.95));
+  const key = new THREE.DirectionalLight(0xfff6ee, 2.1);
+  key.position.set(3.5, 9, 5);
   scene.add(key);
   const fill = new THREE.DirectionalLight(0xffffff, 0.35);
   fill.position.set(-6, 4, -2);
@@ -691,20 +734,40 @@ function layoutLabels(camera, anchors, world, ndc, forward) {
 }
 
 function placeByAnchorSide(list, rect, topL, topR, bot) {
+  let carX = 0;
+  for (const item of list) carX += item.ax;
+  carX = list.length ? carX / list.length : rect.width / 2;
   const left = [];
   const right = [];
-  for (const item of list) (item.ax < rect.width / 2 ? left : right).push(item);
-  stackSide(left, 8, false, topL, bot);
-  stackSide(right, rect.width - 8, true, topR, bot);
+  for (const item of list) (item.ax < carX ? left : right).push(item);
+  seatColumn(left, false, topL, bot);
+  seatColumn(right, true, topR, bot);
 }
 
-function stackSide(list, edge, fromRight, top, bot) {
+function seatColumn(list, fromRight, top, bot) {
   list.sort((a, b) => a.ay - b.ay);
-  list.forEach((item, index) => {
-    const t = list.length === 1 ? 0.5 : index / (list.length - 1);
-    item.y = lerp(top + item.h / 2, bot - item.h / 2, t);
-    item.x = fromRight ? edge - item.w / 2 : edge + item.w / 2;
-  });
+  const gap = 18;
+  for (const item of list) {
+    item.y = item.ay;
+    item.x = fromRight ? item.ax + gap + item.w / 2 : item.ax - gap - item.w / 2;
+  }
+  for (let pass = 0; pass < 12; pass += 1) {
+    for (let i = 0; i < list.length - 1; i += 1) {
+      const a = list[i];
+      const b = list[i + 1];
+      const overlap = (a.h + b.h) / 2 + 6 - (b.y - a.y);
+      if (overlap > 0) {
+        a.y -= overlap / 2;
+        b.y += overlap / 2;
+      }
+    }
+  }
+  for (const item of list) {
+    item.y = clamp(item.y, top + item.h / 2, bot - item.h / 2);
+    const minX = 6 + item.w / 2;
+    const maxX = (typeof window !== 'undefined' ? stage.clientWidth : 400) - 6 - item.w / 2;
+    item.x = clamp(item.x, minX, maxX);
+  }
 }
 
 function lerp(a, b, t) {

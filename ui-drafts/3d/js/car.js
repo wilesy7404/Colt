@@ -88,16 +88,18 @@ function ringAt(x) {
   const top = sample(CROWN, x);
   const bot = archBottom(x);
   const cab = sample(CABIN, x);
-  const shoulder = lerp(bot, top, cab > 0.05 ? 0.36 : 0.5);
+  const bulge = x > 0.2 ? smooth((x - 0.2) / 1.4) * 0.18 : (x < -1.35 ? 0.08 : 0.02);
+  const fender = top + bulge;
+  const rail = cab > 0.08 ? cab : w * 0.22;
   const plus = [
     [top, 0],
-    [top - 0.012, cab > 0.05 ? cab * 0.45 : w * 0.22],
-    [lerp(shoulder, top, 0.78), cab > 0.05 ? cab : w * 0.48],
-    [shoulder, w * 0.98],
-    [lerp(bot, shoulder, 0.55), w],
-    [lerp(bot, shoulder, 0.18), w * 0.985],
-    [bot, bot > 0.32 ? w * 0.96 : w * 0.7],
-    [bot + 0.01, 0.16],
+    [top - 0.01, rail * 0.62],
+    [lerp(top, fender, cab > 0.08 ? 0.15 : 0.55), rail],
+    [fender, w * 0.78],
+    [lerp(fender, bot, 0.28), w],
+    [lerp(fender, bot, 0.62), w * 0.97],
+    [bot, bot > 0.32 ? w * 0.93 : w * 0.74],
+    [bot + 0.01, 0.2],
   ];
   const ring = plus.slice();
   for (let i = plus.length - 2; i >= 1; i -= 1) ring.push([plus[i][0], -plus[i][1]]);
@@ -149,7 +151,7 @@ function stations() {
 export function createCar(THREE) {
   const group = new THREE.Group();
   const bodyMat = new THREE.MeshStandardMaterial({
-    color: 0xf2f2f0,
+    color: 0xededeb,
     roughness: 0.52,
     metalness: 0.04,
     envMapIntensity: 0.7,
@@ -210,15 +212,6 @@ export function createCar(THREE) {
       }
       group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(arch), edgeMat));
     }
-    const zDoor = sign * 0.9;
-    const door = [
-      new THREE.Vector3(0.28, 0.42, zDoor),
-      new THREE.Vector3(0.28, 0.78, zDoor),
-      new THREE.Vector3(-0.48, 0.82, zDoor),
-      new THREE.Vector3(-0.55, 0.44, zDoor),
-      new THREE.Vector3(0.28, 0.42, zDoor),
-    ];
-    group.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(door), edgeMat));
   }
 
   const lip = new THREE.Mesh(
@@ -229,11 +222,11 @@ export function createCar(THREE) {
   group.add(lip);
 
   for (const sign of [1, -1]) {
-    const pod = new THREE.Mesh(new THREE.SphereGeometry(0.14, 18, 12), lampMat);
-    pod.scale.set(0.7, 1.25, 0.48);
-    pod.position.set(1.88, 0.56, sign * 0.58);
-    pod.rotation.z = -0.85;
-    pod.rotation.y = sign * 0.55;
+    const pod = new THREE.Mesh(new THREE.SphereGeometry(0.13, 16, 12), lampMat);
+    pod.scale.set(0.62, 1.35, 0.42);
+    pod.position.set(1.62, 0.7, sign * 0.62);
+    pod.rotation.z = -0.7;
+    pod.rotation.y = sign * 0.45;
     group.add(pod);
     const tail = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.07, 0.5), lampMat);
     tail.position.set(-2.1, 0.66, sign * 0.42);
@@ -328,13 +321,13 @@ function glassStrip(THREE, parent, material, x0, x1, width0, width1, lift) {
 }
 
 function addFlushGlass(THREE, parent, material) {
-  glassStrip(THREE, parent, material, 0.12, -0.2, 0.95, 0.78, 0.02);
-  glassStrip(THREE, parent, material, -0.62, -1.18, 0.7, 0.08, 0.02);
+  glassStrip(THREE, parent, material, 0.16, -0.16, 0.78, 0.62, 0.012);
+  glassStrip(THREE, parent, material, -0.58, -1.12, 0.62, 0.06, 0.012);
   for (const sign of [1, -1]) {
     const positions = [
-      -0.05, 0.95, sign * 0.5,
-      -0.55, 1.05, sign * 0.48,
-      -0.95, 0.78, sign * 0.42,
+      0.02, 0.9, sign * 0.5,
+      -0.42, 1.02, sign * 0.46,
+      -0.88, 0.84, sign * 0.36,
     ];
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -346,34 +339,39 @@ function addFlushGlass(THREE, parent, material) {
 function makeWheel(THREE, parent, x, z, part) {
   const spin = new THREE.Group();
   spin.position.set(x, WHEEL_Y, z);
-  const align = new THREE.Group();
-  align.rotation.x = Math.PI / 2;
-  spin.add(align);
   const side = z > 0 ? 1 : -1;
   const tireMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 0.72, metalness: 0.05 });
-  const rimMat = new THREE.MeshStandardMaterial({ color: 0xf7f7f7, roughness: 0.32, metalness: 0.55 });
+  const rimMat = new THREE.MeshStandardMaterial({ color: 0xc8c8c4, roughness: 0.35, metalness: 0.6 });
   const darkMat = new THREE.MeshStandardMaterial({ color: 0x2a2a2a, roughness: 0.4, metalness: 0.4 });
   const mark = (mesh) => {
     mesh.userData.part = part;
     return mesh;
   };
-  const tire = mark(new THREE.Mesh(new THREE.CylinderGeometry(TIRE_R, TIRE_R, TIRE_W, 28), tireMat));
-  align.add(tire);
-  const brake = mark(new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.02, 18), darkMat));
-  brake.position.y = -side * 0.02;
-  align.add(brake);
-  const rim = mark(new THREE.Mesh(new THREE.CylinderGeometry(RIM_R, RIM_R, 0.04, 24), rimMat));
-  rim.position.y = side * 0.02;
-  align.add(rim);
-  const hub = mark(new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.03, 12), darkMat));
-  hub.position.y = side * 0.03;
-  align.add(hub);
+  const tire = mark(new THREE.Mesh(
+    new THREE.TorusGeometry((TIRE_R + RIM_R) / 2, (TIRE_R - RIM_R) / 2, 10, 28),
+    tireMat,
+  ));
+  spin.add(tire);
+  const brake = mark(new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.018, 20), darkMat));
+  brake.rotation.x = Math.PI / 2;
+  brake.position.z = -side * 0.012;
+  spin.add(brake);
+  const rim = mark(new THREE.Mesh(
+    new THREE.TorusGeometry(RIM_R, 0.018, 8, 24),
+    rimMat,
+  ));
+  rim.position.z = side * 0.02;
+  spin.add(rim);
+  const hub = mark(new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.03, 12), rimMat));
+  hub.rotation.x = Math.PI / 2;
+  hub.position.z = side * 0.03;
+  spin.add(hub);
   for (let i = 0; i < 5; i += 1) {
-    const angle = (i / 5) * Math.PI * 2;
-    const spoke = mark(new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.018, RIM_R * 0.78), rimMat));
-    spoke.position.set(Math.sin(angle) * RIM_R * 0.38, side * 0.028, Math.cos(angle) * RIM_R * 0.38);
-    spoke.rotation.y = -angle;
-    align.add(spoke);
+    const angle = (i / 5) * Math.PI * 2 + 0.2;
+    const spoke = mark(new THREE.Mesh(new THREE.BoxGeometry(0.038, RIM_R * 0.72, 0.016), rimMat));
+    spoke.position.set(Math.cos(angle) * RIM_R * 0.42, Math.sin(angle) * RIM_R * 0.42, side * 0.028);
+    spoke.rotation.z = angle - Math.PI / 2;
+    spin.add(spoke);
   }
   parent.add(spin);
   const ring = new THREE.Mesh(
