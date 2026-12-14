@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { BACKUP_TABLES, checksumTables, exportSnapshot, restoreSnapshot, type Snapshot } from '../src/backup.ts';
+import { addChecklistItem, createChecklistTemplate, recordChecklistResult, startChecklistRun } from '../src/checklists.ts';
 import { openDatabase } from '../src/db.ts';
 import { AppError } from '../src/errors.ts';
 import { createUser, login as loginUser, LOCAL_DEV_CREW_PASSWORD } from '../src/auth.ts';
@@ -140,7 +141,7 @@ test('export and restore round-trip every table except the new restore audit row
     },
   });
   commitTransaction(db, admin, replacement.id);
-  createEvent(db, admin, {
+  const event = createEvent(db, admin, {
     vehicleId: fixture.vehicle.id,
     name: 'Test event',
     series: '',
@@ -150,7 +151,21 @@ test('export and restore round-trip every table except the new restore audit row
     expectedLaps: null,
     expectedEngineHours: null,
     notes: '',
-  });
+  }) as { id: string };
+  const template = createChecklistTemplate(db, admin, { name: 'Round trip', notes: '' }) as { id: string };
+  const templateItem = addChecklistItem(db, admin, template.id, {
+    prompt: 'Look at the brakes',
+    safetyCritical: true,
+    categoryId: 'brake-pads',
+  }) as { id: string };
+  const run = startChecklistRun(db, admin, {
+    eventId: event.id,
+    templateId: template.id,
+    clientRequestId: 'backup-checklist',
+  }) as { id: string; items: { id: string; template_item_id: string }[] };
+  const runItem = run.items.find((item) => item.template_item_id === templateItem.id);
+  if (!runItem) throw new Error('checklist run did not copy the template item');
+  recordChecklistResult(db, admin, run.id, runItem.id, { result: 'pass', notes: 'Round trip' });
   recordSession(db, admin, {
     vehicleId: fixture.vehicle.id,
     eventId: null,
@@ -182,6 +197,7 @@ test('export and restore round-trip every table except the new restore audit row
   reportDefect(db, admin, {
     vehicleId: fixture.vehicle.id,
     componentId: null,
+    categoryId: null,
     locationNote: 'RF',
     severity: 'needs_review',
     notes: 'Noted during the round trip.',

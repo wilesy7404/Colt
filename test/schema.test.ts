@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { newId } from '../src/db.ts';
 import { createKit, onHand } from '../src/inventory.ts';
+import { listCategories } from '../src/categories.ts';
 import { listRules } from '../src/maintenance.ts';
 import { studFixture, tempDb } from './helpers.ts';
 
@@ -20,6 +21,7 @@ test('a new database has identity, one empty-life wheel-stud policy, and no part
   const rules = listRules(db);
   assert.equal(rules.length, 1);
   assert.equal(rules[0].name, 'Wheel studs');
+  assert.equal(rules[0].ruleKind, 'sealed_stud_set');
   assert.equal(rules[0].lapInterval, null);
   assert.equal(rules[0].engineHourInterval, null);
   assert.equal(rules[0].calendarIntervalDays, null);
@@ -27,8 +29,13 @@ test('a new database has identity, one empty-life wheel-stud policy, and no part
   assert.equal(rules[0].verifiedInterval, false);
   assert.equal(rules[0].sourceType, 'Colton decision 2026-10-25 (relayed by Sarg)');
   assert.equal(rules[0].lifeRequirement, 'none required');
+  const categories = listCategories(db);
+  assert.ok(categories.length >= 10);
+  assert.equal(categories.every((category) => category.intervalsSeeded === false), true);
   assert.equal((db.one('SELECT COUNT(*) AS c FROM service_baselines') as { c: number }).c, 0);
   assert.equal((db.one('SELECT COUNT(*) AS c FROM installations') as { c: number }).c, 0);
+  assert.equal((db.one(`SELECT value FROM schema_meta WHERE key = 'schema_version'`) as { value: string }).value, '7');
+  assert.equal((db.one('PRAGMA user_version') as { user_version: number }).user_version, 7);
   db.close();
 });
 
@@ -53,6 +60,13 @@ test('every domain table uses a stable text id', () => {
     'maintenance_transactions',
     'service_baselines',
     'defects',
+    'spec_values',
+    'inspection_resolutions',
+    'component_categories',
+    'checklist_templates',
+    'checklist_template_items',
+    'checklist_runs',
+    'checklist_run_items',
   ];
   for (const table of tables) {
     const columns = db.many(`PRAGMA table_info(${table})`) as { name: string; pk: number; type: string }[];

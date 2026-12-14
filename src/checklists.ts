@@ -1,0 +1,230 @@
+import { audit } from './audit.ts';
+import type { User } from './auth.ts';
+import { assertAdmin } from './auth.ts';
+import { getCategory } from './categories.ts';
+import type { Store } from './db.ts';
+import { many, newId, nowIso, one, withTransaction } from './db.ts';
+import { AppError } from './errors.ts';
+
+const RESULTS = new Set(['pass', 'fail', 'not_checked']);
+
+export function createChecklistTemplate(db: Store, actor: User, input: { name: string; notes: string }) {
+  assertAdmin(actor, 'Only an administrator can define checklist templates.');
+  if (!input.name.trim()) throw new AppError(400, 'Checklist name is required.', 'validation');
+  const id = newId();
+  const createdAt = nowIso();
+  withTransaction(db, () => {
+    db.run(
+      `INSERT INTO checklist_templates (id, name, notes, active, created_by_user_id, created_at, updated_at)
+       VALUES (?, ?, ?, 1, ?, ?, ?)`,
+      [id, input.name.trim(), input.notes, actor.id, createdAt, createdAt],
+    );
+    audit(db, { actorUserId: actor.id, action: 'checklist_template_created', entityType: 'checklist_template', entityId: id });
+  });
+  return getTemplate(db, id);
+}
+
+export function addChecklistItem(
+  db: Store,
+  actor: User,
+  templateId: string,
+  input: { prompt: string; safetyCritical: boolean; categoryId: string | null },
+) {
+  assertAdmin(actor, 'Only an administrator can define checklist items.');
+  const template = one<{ id: string }>(db, 'SELECT id FROM checklist_templates WHERE id = ?', [templateId]);
+  if (!template) throw new AppError(404, 'Checklist template was not found.', 'not_found');
+  if (!input.prompt.trim()) throw new AppError(400, 'Checklist prompt is required.', 'validation');
+  if (input.categoryId) getCategory(db, input.categoryId);
+  const sort = one<{ n: number }>(
+    db,
+    'SELECT COALESCE(MAX(sort_order), 0) + 1 AS n FROM checklist_template_items WHERE template_id = ?',
+    [templateId],
+  );
+  const id = newId();
+  const createdAt = nowIso();
+  withTransaction(db, () => {
+    db.run(
+      `INSERT INTO checklist_template_items (id, template_id, sort_order, prompt, safety_critical, category_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [id, templateId, sort?.n ?? 1, input.prompt.trim(), input.safetyCritical ? 1 : 0, input.categoryId, createdAt],
+    );
+    audit(db, {
+      actorUserId: actor.id,
+      action: 'checklist_item_defined',
+      entityType: 'checklist_template_item',
+      entityId: id,
+      after: { templateId, safetyCritical: input.safetyCritical },
+    });
+  });
+  return one(db, 'SELECT * FROM checklist_template_items WHERE id = ?', [id]);
+}
+
+export function listChecklistTemplates(db: Store) {
+  const templates = many<{ id: string }>(db, 'SELECT id FROM checklist_templates ORDER BY created_at');
+  return templates.map((row) => getTemplate(db, row.id));
+}
+
+export function getTemplate(db: Store, id: string) {
+  const template = one<Record<string, unknown>>(db, 'SELECT * FROM checklist_templates WHERE id = ?', [id]);
+  if (!template) throw new AppError(404, 'Checklist template was not found.', 'not_found');
+  const items = many(db, 'SELECT * FROM checklist_template_items WHERE template_id = ? ORDER BY sort_order, id', [id]);
+  return { ...template, items, certifiesSafety: false };
+}
+
+export function startChecklistRun(
+  db: Store,
+  actor: User,
+  input: { eventId: string; templateId: string; clientRequestId: string },
+) {
+  if (!input.clientRequestId.trim()) throw new AppError(400, 'clientRequestId is required.', 'validation');
+  const existing = one<{ id: string }>(db, 'SELECT id FROM checklist_runs WHERE client_request_id = ?', [input.clientRequestId.trim()]);
+  if (existing) {
+    const run = getRun(db, existing.id);
+    if (run.event_id !== input.eventId || run.template_id !== input.templateId) {
+      throw new AppError(409, 'That client id was already used for a different checklist run.', 'conflict');
+    }
+    return run;
+  }
+  const event = one<{ id: string; vehicle_id: string }>(db, 'SELECT id, vehicle_id FROM events WHERE id = ?', [input.eventId]);
+  if (!event) throw new AppError(404, 'Event was not found.', 'not_found');
+  const template = one<{ id: string; active: number }>(db, 'SELECT id, active FROM checklist_templates WHERE id = ?', [input.templateId]);
+  if (!template) throw new AppError(404, 'Checklist template was not found.', 'not_found');
+  if (template.active !== 1) throw new AppError(409, 'That checklist template is not active.', 'conflict');
+  const items = many<{ id: string }>(db, 'SELECT id FROM checklist_template_items WHERE template_id = ? ORDER BY sort_order, id', [template.id]);
+  if (items.length === 0) throw new AppError(400, 'The checklist template has no items.', 'validation');
+  const id = newId();
+  const createdAt = nowIso();
+  withTransaction(db, () => {
+    db.run(
+      `INSERT INTO checklist_runs (
+        id, template_id, event_id, vehicle_id, status, client_request_id, created_by_user_id, created_at, completed_at
+      ) VALUES (?, ?, ?, ?, 'in_progress', ?, ?, ?, NULL)`,
+      [id, template.id, event.id, event.vehicle_id, input.clientRequestId.trim(), actor.id, createdAt],
+    );
+    for (const item of items) {
+      db.run(
+        `INSERT INTO checklist_run_items (id, run_id, template_item_id, result, notes, signed_by_user_id, signed_at)
+         VALUES (?, ?, ?, 'pending', '', NULL, NULL)`,
+        [newId(), id, item.id],
+      );
+    }
+    audit(db, {
+      actorUserId: actor.id,
+      action: 'checklist_run_started',
+      entityType: 'checklist_run',
+      entityId: id,
+      after: { eventId: event.id, templateId: template.id },
+    });
+  });
+  return getRun(db, id);
+}
+
+export function recordChecklistResult(
+  db: Store,
+  actor: User,
+  runId: string,
+  itemId: string,
+  input: { result: string; notes: string },
+) {
+  if (!RESULTS.has(input.result)) throw new AppError(400, 'result must be pass, fail, or not_checked.', 'validation');
+  const run = one<{ id: string; status: string }>(db, 'SELECT id, status FROM checklist_runs WHERE id = ?', [runId]);
+  if (!run) throw new AppError(404, 'Checklist run was not found.', 'not_found');
+  if (run.status !== 'in_progress') throw new AppError(409, 'That checklist run is already completed.', 'conflict');
+  const item = one<{ id: string; result: string; safety_critical: number }>(
+    db,
+    `SELECT i.id AS id, i.result AS result, t.safety_critical AS safety_critical
+     FROM checklist_run_items i
+     JOIN checklist_template_items t ON t.id = i.template_item_id
+     WHERE i.id = ? AND i.run_id = ?`,
+    [itemId, runId],
+  );
+  if (!item) throw new AppError(404, 'Checklist item was not found on this run.', 'not_found');
+  if (item.safety_critical === 1 && item.result === 'fail' && input.result !== 'fail' && actor.role !== 'administrator') {
+    audit(db, {
+      actorUserId: actor.id,
+      action: 'checklist_fail_clear_rejected',
+      entityType: 'checklist_run_item',
+      entityId: item.id,
+      before: { result: 'fail' },
+      after: { attemptedResult: input.result, refused: true },
+    });
+    throw new AppError(403, 'Only an administrator can clear a safety-critical checklist failure.', 'forbidden');
+  }
+  const signedAt = nowIso();
+  withTransaction(db, () => {
+    db.run(
+      `UPDATE checklist_run_items
+       SET result = ?, notes = ?, signed_by_user_id = ?, signed_at = ?
+       WHERE id = ?`,
+      [input.result, input.notes, actor.id, signedAt, item.id],
+    );
+    audit(db, {
+      actorUserId: actor.id,
+      action: 'checklist_item_signed',
+      entityType: 'checklist_run_item',
+      entityId: item.id,
+      after: { result: input.result, signedByUserId: actor.id, certifiesSafety: false },
+    });
+  });
+  return one(db, 'SELECT * FROM checklist_run_items WHERE id = ?', [item.id]);
+}
+
+export function listChecklistRuns(db: Store) {
+  const runs = many<{ id: string }>(db, 'SELECT id FROM checklist_runs ORDER BY created_at');
+  return runs.map((row) => getRun(db, row.id));
+}
+
+export function getRun(db: Store, id: string) {
+  const run = one<Record<string, unknown> & { id: string; event_id: string; template_id: string }>(
+    db,
+    'SELECT * FROM checklist_runs WHERE id = ?',
+    [id],
+  );
+  if (!run) throw new AppError(404, 'Checklist run was not found.', 'not_found');
+  const items = many(
+    db,
+    `SELECT i.*, t.prompt, t.safety_critical, t.category_id, t.sort_order
+     FROM checklist_run_items i
+     JOIN checklist_template_items t ON t.id = i.template_item_id
+     WHERE i.run_id = ?
+     ORDER BY t.sort_order, i.id`,
+    [id],
+  );
+  return { ...run, items, certifiesSafety: false };
+}
+
+export function checklistReadinessSignals(db: Store, vehicleId: string): {
+  failedSafety: number;
+  pendingSafety: number;
+  pendingNonCritical: number;
+  notCheckedSafety: number;
+  notCheckedNonCritical: number;
+} {
+  const row = one<{
+    failed_safety: number;
+    pending_safety: number;
+    pending_other: number;
+    not_checked_safety: number;
+    not_checked_other: number;
+  }>(
+    db,
+    `SELECT
+       COALESCE(SUM(CASE WHEN t.safety_critical = 1 AND i.result = 'fail' THEN 1 ELSE 0 END), 0) AS failed_safety,
+       COALESCE(SUM(CASE WHEN t.safety_critical = 1 AND i.result = 'pending' THEN 1 ELSE 0 END), 0) AS pending_safety,
+       COALESCE(SUM(CASE WHEN t.safety_critical = 0 AND i.result = 'pending' THEN 1 ELSE 0 END), 0) AS pending_other,
+       COALESCE(SUM(CASE WHEN t.safety_critical = 1 AND i.result = 'not_checked' THEN 1 ELSE 0 END), 0) AS not_checked_safety,
+       COALESCE(SUM(CASE WHEN t.safety_critical = 0 AND i.result = 'not_checked' THEN 1 ELSE 0 END), 0) AS not_checked_other
+     FROM checklist_run_items i
+     JOIN checklist_template_items t ON t.id = i.template_item_id
+     JOIN checklist_runs r ON r.id = i.run_id
+     WHERE r.vehicle_id = ?`,
+    [vehicleId],
+  );
+  return {
+    failedSafety: row?.failed_safety ?? 0,
+    pendingSafety: row?.pending_safety ?? 0,
+    pendingNonCritical: row?.pending_other ?? 0,
+    notCheckedSafety: row?.not_checked_safety ?? 0,
+    notCheckedNonCritical: row?.not_checked_other ?? 0,
+  };
+}

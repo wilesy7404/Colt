@@ -41,6 +41,36 @@ CREATE TABLE auth_sessions (
   revoked_at TEXT
 );
 
+-- Data-driven catalog for the rest of the car. No intervals, torques, or part numbers.
+-- tracking_class follows the inventory spec: sealed_kit, counted, bulk, serialized.
+-- sealed_kit is reserved for the existing wheel-stud bags and is not seeded here.
+CREATE TABLE component_categories (
+  id TEXT PRIMARY KEY,
+  group_key TEXT NOT NULL,
+  name TEXT NOT NULL,
+  spec_category TEXT NOT NULL CHECK (
+    spec_category IN (
+      'brake_pad', 'brake_rotor', 'filter', 'spare', 'brake_fluid', 'engine_oil', 'other_fluid', 'tire', 'other'
+    )
+  ),
+  tracking_class TEXT CHECK (
+    tracking_class IS NULL OR tracking_class IN ('sealed_kit', 'counted', 'bulk', 'serialized')
+  ),
+  description TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  CHECK (
+    (spec_category = 'other' AND tracking_class IS NULL)
+    OR (spec_category = 'brake_pad' AND tracking_class = 'counted')
+    OR (spec_category = 'brake_rotor' AND tracking_class = 'counted')
+    OR (spec_category = 'filter' AND tracking_class = 'counted')
+    OR (spec_category = 'spare' AND tracking_class = 'counted')
+    OR (spec_category = 'brake_fluid' AND tracking_class = 'bulk')
+    OR (spec_category = 'engine_oil' AND tracking_class = 'bulk')
+    OR (spec_category = 'other_fluid' AND tracking_class = 'bulk')
+    OR (spec_category = 'tire' AND tracking_class = 'serialized')
+  )
+);
+
 -- Catalog identity. A part number is not a physical component and not a kit.
 CREATE TABLE parts (
   id TEXT PRIMARY KEY,
@@ -55,6 +85,10 @@ CREATE TABLE parts (
   purchasing_notes TEXT NOT NULL DEFAULT '',
   kit_kind TEXT NOT NULL DEFAULT 'none' CHECK (kit_kind IN ('none', 'sealed_stud_set')),
   sealed_set_size INTEGER,
+  category_id TEXT REFERENCES component_categories(id),
+  tracking_class TEXT CHECK (
+    tracking_class IS NULL OR tracking_class IN ('counted', 'bulk', 'serialized')
+  ),
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   CHECK (
@@ -115,7 +149,7 @@ CREATE TABLE maintenance_rules (
   life_requirement TEXT NOT NULL DEFAULT 'not stated' CHECK (life_requirement IN ('not stated', 'none required')),
   rule_kind TEXT NOT NULL DEFAULT 'vehicle' CHECK (rule_kind IN ('vehicle', 'sealed_stud_set')),
   safety_critical INTEGER NOT NULL DEFAULT 0 CHECK (safety_critical IN (0, 1)),
-  rule_status TEXT NOT NULL DEFAULT 'draft' CHECK (rule_status IN ('draft', 'active', 'retired')),
+  rule_status TEXT NOT NULL DEFAULT 'draft' CHECK (rule_status IN ('draft', 'proposed', 'active', 'retired')),
   illustrative_draft INTEGER NOT NULL DEFAULT 0 CHECK (illustrative_draft IN (0, 1)),
   created_by_user_id TEXT NOT NULL REFERENCES users(id),
   created_at TEXT NOT NULL,
@@ -228,6 +262,7 @@ CREATE TABLE stock_movements (
   idempotency_key TEXT UNIQUE,
   request_hash TEXT,
   notes TEXT NOT NULL DEFAULT '',
+  catalog_number_snapshot TEXT,
   actor_user_id TEXT NOT NULL REFERENCES users(id),
   created_at TEXT NOT NULL,
   CHECK (movement_type != 'consume' OR maintenance_transaction_id IS NOT NULL),
@@ -308,15 +343,23 @@ CREATE TABLE sessions (
   vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
   event_id TEXT REFERENCES events(id),
   name TEXT NOT NULL,
-  laps_completed REAL NOT NULL CHECK (laps_completed >= 0),
-  engine_hours_added REAL NOT NULL CHECK (engine_hours_added >= 0),
+  laps_completed REAL NOT NULL,
+  engine_hours_added REAL NOT NULL,
   laps_total_after REAL,
   engine_hours_total_after REAL,
   totals_before_were_unknown INTEGER NOT NULL CHECK (totals_before_were_unknown IN (0, 1)),
   meter_note TEXT NOT NULL DEFAULT '',
   notes TEXT NOT NULL DEFAULT '',
+  client_request_id TEXT NOT NULL UNIQUE,
+  corrects_session_id TEXT REFERENCES sessions(id),
+  replacement_laps REAL,
+  replacement_engine_hours REAL,
   recorded_by_user_id TEXT NOT NULL REFERENCES users(id),
-  recorded_at TEXT NOT NULL
+  recorded_at TEXT NOT NULL,
+  CHECK (
+    corrects_session_id IS NOT NULL
+    OR (laps_completed >= 0 AND engine_hours_added >= 0)
+  )
 );
 
 CREATE TABLE inspections (
@@ -363,8 +406,9 @@ CREATE TABLE defects (
   id TEXT PRIMARY KEY,
   vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
   component_id TEXT REFERENCES components(id),
+  category_id TEXT REFERENCES component_categories(id),
   location_note TEXT NOT NULL,
-  severity TEXT NOT NULL CHECK (severity IN ('needs_review', 'critical')),
+  severity TEXT NOT NULL CHECK (severity IN ('needs_review', 'critical', 'safety_critical')),
   notes TEXT NOT NULL,
   status TEXT NOT NULL CHECK (status IN ('open', 'resolved')) DEFAULT 'open',
   reported_by_user_id TEXT NOT NULL REFERENCES users(id),
@@ -409,6 +453,50 @@ CREATE TABLE audit_records (
   created_at TEXT NOT NULL
 );
 
+-- Admin-defined event prep. The signer on a run item is the authenticated user.
+CREATE TABLE checklist_templates (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  notes TEXT NOT NULL DEFAULT '',
+  active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+  created_by_user_id TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE checklist_template_items (
+  id TEXT PRIMARY KEY,
+  template_id TEXT NOT NULL REFERENCES checklist_templates(id),
+  sort_order INTEGER NOT NULL,
+  prompt TEXT NOT NULL,
+  safety_critical INTEGER NOT NULL CHECK (safety_critical IN (0, 1)),
+  category_id TEXT REFERENCES component_categories(id),
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE checklist_runs (
+  id TEXT PRIMARY KEY,
+  template_id TEXT NOT NULL REFERENCES checklist_templates(id),
+  event_id TEXT NOT NULL REFERENCES events(id),
+  vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
+  status TEXT NOT NULL CHECK (status IN ('in_progress', 'completed')),
+  client_request_id TEXT NOT NULL UNIQUE,
+  created_by_user_id TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  completed_at TEXT
+);
+
+CREATE TABLE checklist_run_items (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES checklist_runs(id),
+  template_item_id TEXT NOT NULL REFERENCES checklist_template_items(id),
+  result TEXT NOT NULL CHECK (result IN ('pending', 'pass', 'fail', 'not_checked')),
+  notes TEXT NOT NULL DEFAULT '',
+  signed_by_user_id TEXT REFERENCES users(id),
+  signed_at TEXT,
+  UNIQUE (run_id, template_item_id)
+);
+
 CREATE INDEX idx_components_kit ON components(kit_id);
 CREATE INDEX idx_stock_part ON stock_movements(part_id);
 CREATE INDEX idx_stock_unit ON stock_movements(stock_unit_id);
@@ -419,4 +507,4 @@ CREATE INDEX idx_baselines_rule_vehicle ON service_baselines(rule_id, vehicle_id
 CREATE INDEX idx_audit_entity ON audit_records(entity_type, entity_id);
 CREATE INDEX idx_inspections_rule ON inspections(rule_id, vehicle_id);
 
-INSERT INTO schema_meta (key, value) VALUES ('schema_version', '6');
+INSERT INTO schema_meta (key, value) VALUES ('schema_version', '7');

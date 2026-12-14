@@ -1,5 +1,7 @@
+import { checklistReadinessSignals } from './checklists.ts';
 import type { Store } from './db.ts';
 import { many, one } from './db.ts';
+import { assessGenericRule } from './generic-assessment.ts';
 import { getVehicle, mapVehicle, ruleLifeLabel, type RuleRow } from './maintenance.ts';
 import { cornersPendingDisposition } from './ledger.ts';
 import {
@@ -21,14 +23,23 @@ export function assessVehicle(db: Store, vehicleId: string, now = new Date()) {
   );
   const items: AssessmentItem[] = rules.flatMap((rule) => {
     if (isSealedStudRule(db, rule)) return CORNERS.map((corner) => evaluateCorner(db, vehicle, rule, corner, now));
-    return [evaluateCorner(db, vehicle, rule, null, now)];
+    return assessGenericRule(db, vehicle, rule, now);
   });
   const openCritical = one<{ c: number }>(
     db,
-    `SELECT COUNT(*) AS c FROM defects WHERE vehicle_id = ? AND status = 'open' AND severity = 'critical'`,
+    `SELECT COUNT(*) AS c FROM defects WHERE vehicle_id = ? AND status = 'open' AND severity IN ('critical', 'safety_critical')`,
     [vehicle.id],
   );
-  const readiness = summarizeReadiness({ items, openCriticalDefects: openCritical?.c ?? 0 });
+  const checks = checklistReadinessSignals(db, vehicle.id);
+  const readiness = summarizeReadiness({
+    items,
+    openCriticalDefects: openCritical?.c ?? 0,
+    failedSafetyChecklistItems: checks.failedSafety,
+    pendingSafetyChecklistItems: checks.pendingSafety,
+    pendingNonCriticalChecklistItems: checks.pendingNonCritical,
+    notCheckedSafetyChecklistItems: checks.notCheckedSafety,
+    notCheckedNonCriticalChecklistItems: checks.notCheckedNonCritical,
+  });
   const pendingCorners = cornersPendingDisposition(db, vehicle.id);
   for (const corner of pendingCorners) {
     readiness.reasons.push(
@@ -57,6 +68,31 @@ function evaluateCorner(
   corner: (typeof CORNERS)[number] | null,
   now: Date,
 ): AssessmentItem {
+  if (rule.rule_status !== 'active') {
+    return {
+      ruleId: rule.id,
+      name: corner ? `${rule.name} ${corner}` : rule.name,
+      corner,
+      position: corner,
+      kitId: null,
+      safetyCritical: rule.safety_critical === 1,
+      illustrativeDraft: rule.illustrative_draft === 1,
+      ruleStatus: rule.rule_status,
+      status: 'unknown',
+      metrics: {
+        laps: rule.lap_interval === null ? 'not_applicable' : 'unknown',
+        engineHours: rule.engine_hour_interval === null ? 'not_applicable' : 'unknown',
+        calendar: rule.calendar_interval_days === null ? 'not_applicable' : 'unknown',
+      },
+      reasons: ['This rule is not approved. Proposed and other unapproved rules are unknown, not healthy.'],
+      label:
+        rule.rule_status === 'proposed'
+          ? 'PROPOSED — not an approved interval'
+          : rule.illustrative_draft === 1
+            ? 'ILLUSTRATIVE DRAFT — not an approved interval'
+            : null,
+    };
+  }
   const kitIds = corner ? activeKitIds(db, vehicle.id, corner) : [];
   const kitId = kitIds.length === 1 ? kitIds[0] : null;
   const hasActiveSet = corner === null || kitIds.length === 1;
@@ -156,6 +192,7 @@ function evaluateCorner(
     ruleId: rule.id,
     name,
     corner,
+    position: corner,
     kitId,
     safetyCritical: rule.safety_critical === 1,
     illustrativeDraft: rule.illustrative_draft === 1,
