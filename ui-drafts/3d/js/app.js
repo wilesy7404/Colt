@@ -2,11 +2,12 @@ import * as THREE from 'three';
 import { OrbitControls } from '../vendor/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from '../vendor/addons/environments/RoomEnvironment.js';
 import { createContactShadow } from './car.js';
+import { cameraPresets, presetById } from './camera-presets.js';
 import { loadRaceCar, pickZone } from './model.js';
 import { TELEMETRY_SAMPLE } from './example-status.js';
 import { DOT, LEGEND, PANEL_FOOTER, PARTS, openItemsLine, partById } from './view.js';
 
-const GLIDE_MS = 460;
+const GLIDE_MS = cameraPresets.glideMs;
 
 function orbitPose(dist, azimuthDeg, elevationDeg, target) {
   const az = (azimuthDeg * Math.PI) / 180;
@@ -86,12 +87,23 @@ function projectSpan(cam, vw, vh) {
 function safeFrame(phone, open) {
   const vw = Math.max(1, stage.clientWidth);
   const vh = Math.max(1, stage.clientHeight);
+  const stageBox = stage.getBoundingClientRect();
   const top = phone ? (open ? 96 : 108) : 48;
-  let bottom = phone ? vh - 148 : vh - 20;
+  let bottom = vh - 12;
   let left = phone ? 8 : 16;
   let right = vw - (phone ? 8 : 16);
+  if (!open) {
+    for (const id of phone ? ['cams', 'open-items', 'hint'] : ['open-items', 'hint']) {
+      const el = document.getElementById(id);
+      if (!el || el.hidden) continue;
+      const box = el.getBoundingClientRect();
+      const y = box.top - stageBox.top;
+      if (y > 40 && y < vh) bottom = Math.min(bottom, y - 8);
+    }
+  }
   if (open && phone) bottom = vh * 0.46;
   if (open && !phone) right = vw * 0.56;
+  if (bottom < top + 80) bottom = vh - 12;
   return { vw, vh, top, bottom, left, right };
 }
 
@@ -99,8 +111,8 @@ function fitOrbit(azimuth, elevation, phone, open) {
   const frame = safeFrame(phone, open);
   const fov = phone ? 30 : 26;
   const aspect = frame.vw / frame.vh;
-  const wide = phone ? 0.92 : 0.7;
-  let tall = phone && !open ? 0.72 : 0.94;
+  const wide = phone ? 0.98 : 0.7;
+  let tall = phone && !open ? 0.98 : 0.94;
   if (phone && !open && mode === 'tel') tall = 0.48;
   const maxW = Math.max(40, (frame.right - frame.left) * wide);
   const maxH = Math.max(40, (frame.bottom - frame.top) * tall);
@@ -138,9 +150,8 @@ function isoView(phone, open = false) {
 }
 
 function namedView(name, phone, open = false) {
-  if (name === 'front') return fitOrbit(2, 12, phone, open);
-  if (name === 'top') return fitOrbit(24, 78, phone, open);
-  return isoView(phone, open);
+  const view = presetById(name);
+  return fitOrbit(view.azimuth, view.elevation, phone, open);
 }
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 
@@ -173,6 +184,8 @@ let autoOn = false;
 let savedPose = null;
 let glide = null;
 let sceneBits = null;
+let loopOn = false;
+let kick = () => {};
 const anchorSlots = {};
 
 openLine.textContent = openItemsLine();
@@ -236,6 +249,7 @@ tabPre.addEventListener('click', () => setMode('pre'));
 tabTel.addEventListener('click', () => setMode('tel'));
 backBtn.addEventListener('click', () => closePart());
 panel.addEventListener('keydown', onPanelKey);
+buildCameraButtons();
 document.getElementById('cams').addEventListener('click', onCameraClick);
 document.getElementById('about-open').addEventListener('click', () => document.getElementById('about').showModal());
 document.getElementById('about-close').addEventListener('click', () => document.getElementById('about').close());
@@ -362,20 +376,29 @@ function setMode(next) {
   if (sceneBits && viewName === 'iso' && !openId) glideTo(viewPose(isoView(phoneLayout(), false)));
 }
 
+function buildCameraButtons() {
+  const cams = document.getElementById('cams');
+  cams.replaceChildren();
+  for (const view of cameraPresets.views) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.dataset.view = view.id;
+    btn.textContent = view.label;
+    btn.setAttribute('aria-pressed', String(view.id === 'iso'));
+    cams.append(btn);
+  }
+}
+
 function onCameraClick(event) {
   const btn = event.target.closest('button');
   if (!btn || openId || !sceneBits) return;
-  if (btn.dataset.view === 'auto') {
-    autoOn = !autoOn;
-    paintCams();
-    return;
-  }
   viewName = btn.dataset.view;
   autoOn = false;
   const pose = viewPose(namedView(viewName, phoneLayout()));
   pose.viewName = viewName;
   glideTo(pose);
   paintCams();
+  kick();
 }
 
 function paintCams() {
@@ -534,12 +557,11 @@ async function startWebGL() {
   controls.enableDamping = true;
   controls.dampingFactor = 0.08;
   controls.enablePan = false;
-  controls.minDistance = 0.8;
-  controls.maxDistance = 40;
-  controls.minPolarAngle = 0.04;
-  controls.maxPolarAngle = Math.PI / 2 - 0.03;
+  controls.enableRotate = cameraPresets.allowOrbit;
+  controls.minPolarAngle = 0.02;
+  controls.maxPolarAngle = Math.PI - 0.08;
   controls.touches.ONE = THREE.TOUCH.ROTATE;
-  controls.touches.TWO = THREE.TOUCH.DOLLY_PAN;
+  controls.touches.TWO = THREE.TOUCH.DOLLY;
 
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -555,7 +577,7 @@ async function startWebGL() {
 
   const floor = new THREE.Mesh(
     new THREE.PlaneGeometry(80, 80),
-    new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false, depthWrite: false }),
   );
   floor.rotation.x = -Math.PI / 2;
   floor.raycast = () => {};
@@ -575,11 +597,17 @@ async function startWebGL() {
     modelNote.textContent = 'PLACEHOLDER MODEL';
   }
   yaw.add(model.group);
-  yaw.add(createContactShadow(THREE));
+  const shadow = createContactShadow(THREE);
+  yaw.add(shadow);
   rig.add(yaw);
   scene.add(rig);
+  const bounds = new THREE.Box3().setFromObject(model.group);
+  const span = bounds.getSize(new THREE.Vector3());
+  const reach = 0.5 * Math.hypot(span.x, span.y, span.z);
+  controls.minDistance = Math.max(0.6, reach * 0.45);
+  controls.maxDistance = reach * 4.5;
 
-  sceneBits = { camera, controls, rig, yaw, model, renderer, corners: model.corners, editAnchors };
+  sceneBits = { camera, controls, rig, yaw, model, renderer, corners: model.corners, editAnchors, floor, shadow };
   applyPose(viewPose(isoView(stage.clientWidth < 800)));
   controls.update();
   paintCams();
@@ -613,9 +641,13 @@ async function startWebGL() {
     if (picked.zone) openPart(picked.zone.part);
   });
   controls.addEventListener('start', () => {
-    if (!autoOn) viewName = 'custom';
+    glide = null;
+    viewName = 'custom';
+    autoOn = false;
     paintCams();
+    kick();
   });
+  controls.addEventListener('change', kick);
 
   const world = new THREE.Vector3();
   const ndc = new THREE.Vector3();
@@ -632,31 +664,43 @@ async function startWebGL() {
     camera.updateProjectionMatrix();
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(width, height, false);
+    kick();
   }
   resize();
   new ResizeObserver(resize).observe(stage);
 
   function frame() {
-    requestAnimationFrame(frame);
     const dt = 0.016;
     sampleT += dt;
-    if (!reduceMotion) {
+    const gliding = stepGlide();
+    controls.autoRotate = autoOn && !openId && !gliding && cameraPresets.allowOrbit;
+    controls.autoRotateSpeed = 0.45;
+    controls.enabled = cameraPresets.allowOrbit && !openId;
+    const moved = gliding ? false : controls.update();
+    const under = camera.position.y < 0.02;
+    floor.visible = !under;
+    shadow.material.opacity = under ? 0 : 1;
+    const busy = moved || gliding || autoOn || mode === 'tel' || frames < 4;
+    if (busy && !reduceMotion) {
       for (const wheel of model.wheels) wheel.rotation.z += dt * 0.08;
     }
-    const gliding = stepGlide();
-    controls.autoRotate = autoOn && !openId && !gliding;
-    controls.autoRotateSpeed = 0.45;
-    controls.enabled = !openId && !gliding;
-    if (!gliding) controls.update();
     renderer.render(scene, camera);
     if (!openId) layoutLabels(camera, model.anchors, world, ndc, forward);
     else clearLeaders();
     if (mode === 'tel') paintSamples(sampleT);
     frames += 1;
     if (frames === 3) window.__ready = true;
+    window.__eyeY = camera.position.y;
     placeModelNote();
+    if (busy) requestAnimationFrame(frame);
+    else loopOn = false;
   }
-  requestAnimationFrame(frame);
+  kick = () => {
+    if (loopOn) return;
+    loopOn = true;
+    requestAnimationFrame(frame);
+  };
+  kick();
   window.__open = openPart;
   window.__close = closePart;
   window.__pose = (azimuth, elevation, distance) => {
@@ -722,13 +766,14 @@ function glideTo(pose) {
     start: performance.now(),
     ms: reduceMotion ? 1 : GLIDE_MS,
   };
+  kick();
 }
 
 function stepGlide() {
   if (!glide || !sceneBits) return false;
   const { camera, controls, rig, yaw } = sceneBits;
   const t = Math.min(1, (performance.now() - glide.start) / glide.ms);
-  const eased = t < 0.5 ? 4 * t * t * t : 1 - ((-2 * t + 2) ** 3) / 2;
+  const eased = easeInOutCubic(t);
   camera.position.lerpVectors(glide.from.cam, glide.to.cam, eased);
   controls.target.lerpVectors(glide.from.target, glide.to.target, eased);
   rig.position.lerpVectors(glide.from.rig, glide.to.rig, eased);
@@ -739,6 +784,10 @@ function stepGlide() {
   glide = null;
   controls.update();
   return false;
+}
+
+function easeInOutCubic(t) {
+  return t < 0.5 ? 4 * t * t * t : 1 - ((-2 * t + 2) ** 3) / 2;
 }
 
 function frameOpen(base) {
@@ -823,7 +872,7 @@ function placeByAnchorSide(list, rect, topL, topR, bot) {
   }
   const left = [];
   const right = [];
-  for (const item of list) (item.ax < car.cx ? left : right).push(item);
+  for (const item of list) (item.ax < rect.width / 2 ? left : right).push(item);
   packPhoneColumn(left, false, rect, topL, bot);
   packPhoneColumn(right, true, rect, topR, bot);
   uncrossLabels(left.concat(right), Math.max(topL, topR), bot);
@@ -898,11 +947,7 @@ function turn(p, q, r) {
 }
 
 function packPhoneColumn(list, fromRight, rect, top, bot) {
-  const edgeX = fromRight ? rect.width - 8 : 8;
-  list.sort((a, b) => {
-    const angle = (item) => Math.atan2(item.ay - rect.height / 2, fromRight ? edgeX - item.ax : item.ax - edgeX);
-    return angle(a) - angle(b) || a.partId.localeCompare(b.partId);
-  });
+  list.sort((a, b) => a.ay - b.ay || a.partId.localeCompare(b.partId));
   for (const item of list) {
     item.w = item.el.offsetWidth || item.w;
     item.h = item.el.offsetHeight || item.h;

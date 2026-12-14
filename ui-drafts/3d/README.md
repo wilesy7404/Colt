@@ -36,7 +36,7 @@ Telemetry numbers are a short demo loop. Each card says SAMPLE, and the header s
 
 The page loads a GLB. `model-config.js` points at `models/local/car.glb` first. That folder is gitignored. A later Sketchfab file may live only there and must never be committed. If it is missing, the page loads `models/placeholder-350z.glb` and shows PLACEHOLDER MODEL. If that file also fails, it builds a coupe in code and shows a note.
 
-The placeholder is a processed copy of the vevalabs 350Z. The body is a silver ghost shell, about 30% opacity, with a dark `#111` fresnel rim so the silhouette reads on white. Red `#E10600` is reserved for the selected part. Inside are a tube cage, a stock-size visual approximation of the wheels and vented brakes, a longitudinal V6, three unlabeled fluid fills, and coilovers. Those wheel shapes are a visual approximation, not a recorded spec. A faint SAMPLE livery uses the DM Racing mark. See `LIVERY-NEEDED.md` for the real stickers.
+The placeholder is a processed copy of the vevalabs 350Z. The body is a silver ghost shell, about 30% opacity, with a dark `#111` fresnel rim so the silhouette reads on white. Red `#E10600` is reserved for the selected part. Inside are a tube cage, stock 18 in wheels and vented brakes, a longitudinal V6, three unlabeled fluid fills, and coilovers. The wheels use the confirmed stock sizes and are not shown as numbers in the UI. The engine, coilovers, arms, and cage are visual representations, not specs. A faint SAMPLE livery uses the DM Racing mark. See `LIVERY-NEEDED.md` for the real stickers.
 
 On load the model is normalized: the configured forward axis is turned to +X, up is turned to +Y, the length is scaled to 4.3 m, the car is centered on x and z, and the lowest point is placed on y = 0. The placeholder faces +X. `model-config.js` holds a per-file name map for materials and anchors. Defaults match `Body`, `Glass`, `Tire`, `Rim`, `Wheel_*`, and `Brake_Caliper_*`, and tolerate extra prefixes. Facing the nose, +Z is on the viewer's left, which is the car's right. The car's left is -Z. `Wheel_0_1` is the left front.
 
@@ -71,7 +71,7 @@ Anchor names: `anchor_LF_wheel`, `anchor_RF_wheel`, `anchor_LR_wheel`, `anchor_R
 - Labels are projected HTML so they stay a fixed size. If two would overlap, one is moved or hidden, and a leader line is dropped when it would cross another.
 - Tuned for a phone at 390×844 and a tablet at 1024×768. Other sizes reflow, but those two were the ones checked.
 - `devicePixelRatio` is capped at 2. If WebGL is missing, the same parts are a list.
-- Dragging orbits the car. Pinch zoom uses OrbitControls’ two-finger dolly. Front, Iso, and Top glide to fixed cameras. Auto-rotate is off until it is turned on.
+- Dragging orbits the car, including underneath. Pinch zoom is a two-finger dolly, clamped to the car size. Side, Front, Rear, Underneath, Top, and Iso ease the camera over 750 ms. Dragging during that move takes over.
 - The panel is a right sheet on a wide screen and a bottom sheet on a narrow one. The car glides left and turns slightly while it opens.
 - Unknown blocks readiness in the API shape. This draft shows that as grey No data, not a warning banner.
 - Sample temperatures use °F and pressures use psi as labels on the demo loop only. They are not a sensor specification.

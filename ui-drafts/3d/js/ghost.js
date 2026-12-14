@@ -82,33 +82,35 @@ function addOutline(THREE, mesh) {
   mesh.add(edges);
 }
 
-// Stock-size visual approximation, not a recorded spec.
-// Front 225/45R18 and rear 245/45R18 set the radius and section only.
+// stock size, confirmed by Colton 2026-12-14
+// Front 225/45R18, rear 245/45R18. Not shown in the UI.
 function tireProfile(THREE, overallRadius, sectionWidth) {
   const half = sectionWidth / 2;
-  const bead = overallRadius - sectionWidth * 0.38;
-  const side = sectionWidth * 0.2;
+  const rimR = 0.2286;
   const y0 = -half;
   const y1 = half;
+  const wall = 0.012;
+  const tread = overallRadius;
   const pts = [
-    [bead, y0],
-    [overallRadius - 0.018, y0 + side * 0.4],
-    [overallRadius - 0.003, y0 + side],
-    [overallRadius, y0 + side + 0.004],
+    [rimR + 0.006, y0],
+    [rimR + 0.012, y0 + 0.003],
+    [tread - 0.001, y0 + wall],
+    [tread, y0 + wall + 0.001],
   ];
-  const tread0 = y0 + side + 0.004;
-  const tread1 = y1 - side - 0.004;
-  for (let i = 1; i <= 3; i += 1) {
-    const y = tread0 + ((tread1 - tread0) * i) / 4;
-    pts.push([overallRadius, y - 0.005], [overallRadius - 0.007, y], [overallRadius, y + 0.005]);
+  const tread0 = y0 + wall + 0.001;
+  const tread1 = y1 - wall - 0.001;
+  pts.push([tread, tread0]);
+  for (let i = 1; i <= 4; i += 1) {
+    const y = tread0 + ((tread1 - tread0) * i) / 5;
+    pts.push([tread, y - 0.007], [tread - 0.014, y], [tread, y + 0.007]);
   }
   pts.push(
-    [overallRadius, tread1],
-    [overallRadius - 0.003, y1 - side],
-    [overallRadius - 0.018, y1 - side * 0.4],
-    [bead, y1],
+    [tread, tread1],
+    [tread - 0.001, y1 - wall],
+    [rimR + 0.012, y1 - 0.003],
+    [rimR + 0.006, y1],
   );
-  const geo = new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y)), 18);
+  const geo = new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y)), 24);
   geo.rotateX(Math.PI / 2);
   return geo;
 }
@@ -132,22 +134,25 @@ function addWheel(THREE, parent, part, position, materials) {
   spin.name = `wheel_${part}`;
   group.add(spin);
   const tire = new THREE.Mesh(tireProfile(THREE, overallRadius, sectionWidth), materials.tire);
-  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, sectionWidth * 0.62, 16), materials.rim);
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.21, sectionWidth * 0.55, 20), materials.wheel);
   barrel.rotation.x = Math.PI / 2;
+  const lip = new THREE.Mesh(new THREE.TorusGeometry(0.218, 0.008, 6, 20), materials.wheel);
+  lip.rotation.x = Math.PI / 2;
   const face = position.z >= 0 ? 1 : -1;
-  for (let i = 0; i < 10; i += 1) {
+  lip.position.z = face * sectionWidth * 0.22;
+  for (let i = 0; i < 12; i += 1) {
     const holder = new THREE.Group();
-    holder.rotation.z = (i / 10) * Math.PI * 2;
-    const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.014, 0.01), materials.rim);
-    spoke.position.set(0.125, 0, face * 0.03);
-    markPart(spoke, part, materials.rim, materials.hot);
+    holder.rotation.z = (i / 12) * Math.PI * 2;
+    const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.012, 0.008), materials.wheel);
+    spoke.position.set(0.12, 0, face * 0.04);
+    markPart(spoke, part, materials.wheel, materials.hot);
     holder.add(spoke);
     spin.add(holder);
   }
-  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.03, 12), materials.rim);
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.02, 12), materials.wheel);
   hub.rotation.x = Math.PI / 2;
   hub.position.z = face * 0.03;
-  spin.add(tire, barrel, hub);
+  spin.add(tire, barrel, lip, hub);
   const rotor = new THREE.Group();
   for (const z of [-0.01, 0.01]) {
     const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.142, 0.142, 0.005, 16), materials.brake);
@@ -167,9 +172,9 @@ function addWheel(THREE, parent, part, position, materials) {
   const caliper = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.09, 0.035), materials.brake);
   caliper.position.set(0.015, 0.1, face * 0.02);
   group.add(caliper);
-  for (const mesh of [tire, barrel, hub, caliper, ...rotor.children]) {
+  for (const mesh of [tire, barrel, lip, hub, caliper, ...rotor.children]) {
     markPart(mesh, part, mesh.material, materials.hot);
-    if (mesh === tire || mesh === caliper) addOutline(THREE, mesh);
+    if (mesh === caliper) addOutline(THREE, mesh);
   }
   parent.add(group);
   return group;
@@ -273,8 +278,9 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
     depthWrite: false,
   });
   const materials = {
-    tire: solidMaterial(THREE, 0x161616, 0.02, 0.9),
-    rim: solidMaterial(THREE, 0xd0d0ce, 0.55, 0.32),
+    tire: solidMaterial(THREE, 0x101010, 0.05, 0.92),
+    wheel: solidMaterial(THREE, 0x161616, 0.55, 0.38),
+    rim: solidMaterial(THREE, 0x2a2a2a, 0.7, 0.28),
     brake: solidMaterial(THREE, 0x3c3c3c, 0.35, 0.45),
     engine: solidMaterial(THREE, 0x2c2c2c, 0.25, 0.5),
     fluid: solidMaterial(THREE, 0x163848, 0.08, 0.35),

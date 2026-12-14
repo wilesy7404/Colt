@@ -377,15 +377,18 @@ body.no-webgl .hint { display: none; }
   .crumb { max-width: calc(100% - 24px); }
   .cams {
     top: auto;
-    left: 8px;
-    right: 8px;
-    bottom: 6px;
+    left: 0;
+    right: 0;
+    bottom: 0;
     max-width: none;
     flex-wrap: nowrap;
-    justify-content: flex-end;
+    justify-content: flex-start;
     gap: 4px;
+    overflow-x: auto;
+    padding: 6px 8px;
+    -webkit-overflow-scrolling: touch;
   }
-  .cams button { padding: 0 8px; font-size: 11px; }
+  .cams button { flex: 0 0 auto; padding: 0 10px; font-size: 11px; }
   .hint { left: 10px; right: auto; bottom: 112px; max-width: none; text-align: left; }
   .open-items {
     left: 8px;
