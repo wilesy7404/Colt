@@ -5,21 +5,14 @@ import { assertAdmin, findUserById } from './auth.ts';
 import { many, newId, nowIso, one, rethrowSqlite, withTransaction } from './db.ts';
 import { AppError } from './errors.ts';
 import { applyGenericWork, ruleUsesSealedStudSet, validateGenericPayload } from './component-work.ts';
-import { getKit, getPart } from './inventory.ts';
+import { assertCatalogApprovedForConsume, getKit, getPart } from './inventory.ts';
+import { recordKitInstallEvent } from './ledger.ts';
 import { assertWritableSourceType } from './provenance.ts';
 import type { RuleAction } from './status.ts';
 import { findUsageByClientRequestId, usageMatches } from './usage.ts';
 
 const WHEELS = new Set(['LF', 'RF', 'LR', 'RR']);
 const DISPOSITIONS = new Set(['reused', 'failed', 'scrapped', 'inspected', 'retained_as_evidence', 'unknown']);
-const DISPOSITION_STATUS: Record<string, string> = {
-  reused: 'removed',
-  failed: 'failed',
-  scrapped: 'scrapped',
-  inspected: 'removed',
-  retained_as_evidence: 'evidence',
-  unknown: 'removed',
-};
 
 export type RuleRow = {
   id: string;
@@ -71,7 +64,7 @@ export type SignoffInput = string | { label: string; userId?: string; signedAt?:
 export type StudWorkPayload = {
   kitId: string;
   wheel: 'LF' | 'RF' | 'LR' | 'RR';
-  studs: StudLine[];
+  studs?: StudLine[];
   lapReading: number | null;
   engineHoursReading: number | null;
   performedAt: string;
@@ -192,6 +185,7 @@ export function createRule(db: Store, actor: User, input: RuleWrite) {
   }
   assertAdmin(actor, 'Race-day users cannot create or change maintenance rules.');
   validateRuleWrite(db, input);
+  rejectVehicleRuleLinkedToStudPart(db, actor, input);
   const id = newId();
   const createdAt = nowIso();
   try {
@@ -310,6 +304,21 @@ export function updateRule(db: Store, actor: User, id: string, input: RuleWrite)
     rethrowSqlite(error);
   }
   return mapRule(getRule(db, id));
+}
+
+function rejectVehicleRuleLinkedToStudPart(db: Store, actor: User, input: RuleWrite): void {
+  const kind = input.ruleKind === 'sealed_stud_set' ? 'sealed_stud_set' : 'vehicle';
+  if (kind === 'sealed_stud_set' || !input.partId) return;
+  const part = one<{ kit_kind: string }>(db, 'SELECT kit_kind FROM parts WHERE id = ?', [input.partId]);
+  if (part?.kit_kind !== 'sealed_stud_set') return;
+  audit(db, {
+    actorUserId: actor.id,
+    action: 'rule_create_rejected',
+    entityType: 'part',
+    entityId: input.partId,
+    after: { status: 409, ruleKind: 'vehicle', reason: 'A vehicle rule cannot be linked to a sealed stud part.' },
+  });
+  throw new AppError(409, 'A vehicle rule cannot be linked to a sealed stud part.', 'stud_rule_link');
 }
 
 function validateRuleWrite(db: Store, input: RuleWrite): void {
@@ -647,7 +656,9 @@ function validateStudPayload(
   if (!body) return 'Transaction payload must be an object.';
   if (typeof body.kitId !== 'string' || !body.kitId) return 'kitId is required.';
   if (!WHEELS.has(String(body.wheel))) return 'wheel must be LF, RF, LR, or RR.';
-  if (!Array.isArray(body.studs) || body.studs.length !== 5) return 'A sealed stud set transaction must include exactly five studs.';
+  if (Array.isArray(body.studs) && body.studs.length > 0) {
+    return 'A sealed stud bag is installed as one set. It does not name individual studs.';
+  }
   if (!isTimestamp(body.performedAt)) return 'performedAt is required and cannot be in the future.';
   const signoffError = signoffProblems(db, body.signoffs, rule, actor);
   if (signoffError) return signoffError;
@@ -658,8 +669,9 @@ function validateStudPayload(
   }
   const occupied = one(
     db,
-    `SELECT id FROM installations WHERE vehicle_id = ? AND status = 'active' AND position LIKE ?`,
-    [vehicleId, `${String(body.wheel)}-%`],
+    `SELECT id FROM installations
+     WHERE vehicle_id = ? AND status = 'active' AND (position = ? OR position LIKE ?)`,
+    [vehicleId, String(body.wheel), `${String(body.wheel)}-%`],
   );
   if (kind === 'initial_installation' && occupied) {
     return 'This corner already has an active stud set. Installing another set requires a replacement that records the removal in the same transaction.';
@@ -683,45 +695,10 @@ function validateStudPayload(
   } catch {
     return 'Kit was not found.';
   }
-  if (kit.status !== 'opened') return 'The sealed set must be opened before its studs can be installed, and it cannot already be consumed.';
+  if (kit.status !== 'sealed') return 'The sealed bag must still be sealed, and it cannot already be installed.';
   if (kit.part_id !== rule.part_id) return 'The kit part does not match the part on the maintenance rule.';
-  const kitComponents = many<{ id: string; status: string; kit_id: string }>(
-    db,
-    'SELECT id, status, kit_id FROM components WHERE kit_id = ?',
-    [kit.id],
-  );
-  if (kitComponents.length !== 5) return 'The opened set does not contain exactly five studs.';
-
-  const seenIndexes = new Set<number>();
-  const seenComponents = new Set<string>();
-  const seenOld = new Set<string>();
-  for (const raw of body.studs as unknown[]) {
-    const line = asRecord(raw);
-    if (!line) return 'Each stud line must be an object.';
-    const index = line.index;
-    if (typeof index !== 'number' || !Number.isInteger(index) || index < 1 || index > 5 || seenIndexes.has(index)) {
-      return 'Stud positions must be 1 through 5 with no duplicates.';
-    }
-    seenIndexes.add(index);
-    if (typeof line.componentId !== 'string' || seenComponents.has(line.componentId)) return 'Each new stud component must be present exactly once.';
-    seenComponents.add(line.componentId);
-    const component = kitComponents.find((item) => item.id === line.componentId);
-    if (!component || component.status !== 'in_stock') return 'Every new stud must be an in-stock component from the same sealed set.';
-    if (kind === 'replacement') {
-      if (typeof line.oldComponentId !== 'string' || !line.oldComponentId) return 'Replacement requires the old component id for every stud.';
-      if (line.oldComponentId === line.componentId || seenOld.has(line.oldComponentId)) {
-        return 'Old component ids must be unique and different from the new studs.';
-      }
-      seenOld.add(String(line.oldComponentId));
-      const position = `${body.wheel}-${index}`;
-      const installation = one(
-        db,
-        `SELECT id FROM installations
-         WHERE component_id = ? AND vehicle_id = ? AND position = ? AND status = 'active'`,
-        [line.oldComponentId, vehicleId, position],
-      );
-      if (!installation) return `No active installation was found for the old stud at ${position}.`;
-    }
+  if (kind === 'replacement' && !occupied) {
+    return 'This corner has no installed set to replace.';
   }
   if (kind === 'replacement') {
     if (typeof body.removalReason !== 'string' || !body.removalReason.trim()) return 'removalReason is required.';
@@ -755,24 +732,24 @@ function applyStudWork(
 ): void {
   const createdAt = nowIso();
   const measurements = JSON.stringify(payload.measurements ?? {});
-  for (const stud of [...payload.studs].sort((a, b) => a.index - b.index)) {
-    const position = `${payload.wheel}-${stud.index}`;
-    if (kind === 'replacement') {
-      const installation = one<{ id: string; component_id: string }>(
-        db,
-        `SELECT id, component_id FROM installations
-         WHERE component_id = ? AND vehicle_id = ? AND position = ? AND status = 'active'`,
-        [stud.oldComponentId, vehicleId, position],
-      );
-      if (!installation) throw new AppError(422, `No active installation was found at ${position}.`, 'incomplete_transaction');
-      db.run(
-        `INSERT INTO removals (
-          id, installation_id, component_id, removed_at, removed_by_user_id, lap_reading, engine_hours_reading,
-          reason, disposition, failure_evidence_notes, notes, maintenance_transaction_id, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [newId(),
+  const corner = payload.wheel;
+  if (kind === 'replacement') {
+    const installation = one<{ id: string; kit_id: string | null }>(
+      db,
+      `SELECT id, kit_id FROM installations
+       WHERE vehicle_id = ? AND status = 'active' AND (position = ? OR position LIKE ?)`,
+      [vehicleId, corner, `${corner}-%`],
+    );
+    if (!installation) throw new AppError(422, `No active installation was found at ${corner}.`, 'incomplete_transaction');
+    db.run(
+      `INSERT INTO removals (
+        id, installation_id, component_id, kit_id, removed_at, removed_by_user_id, lap_reading, engine_hours_reading,
+        reason, disposition, failure_evidence_notes, notes, maintenance_transaction_id, created_at
+      ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        newId(),
         installation.id,
-        stud.oldComponentId,
+        installation.kit_id,
         payload.performedAt,
         actor.id,
         payload.lapReading,
@@ -782,21 +759,40 @@ function applyStudWork(
         payload.failureEvidenceNotes ?? '',
         payload.notes ?? '',
         transactionId,
-        createdAt,]);
-      db.run(`UPDATE installations SET status = 'superseded' WHERE id = ?`, [installation.id]);
-      db.run(`UPDATE components SET status = ?, updated_at = ? WHERE id = ?`, [DISPOSITION_STATUS[String(payload.disposition)] ?? 'removed',
         createdAt,
-        stud.oldComponentId,]);
+      ],
+    );
+    db.run(`UPDATE installations SET status = 'superseded' WHERE id = ?`, [installation.id]);
+    if (installation.kit_id) {
+      const removedKit = one<{ part_id: string }>(db, 'SELECT part_id FROM kits WHERE id = ?', [installation.kit_id]);
+      db.run(`UPDATE kits SET status = 'scrapped', updated_at = ? WHERE id = ?`, [createdAt, installation.kit_id]);
+      db.run(
+        `INSERT INTO stock_movements (
+          id, part_id, kit_id, movement_type, quantity_delta, authorized_negative_exception, exception_reason,
+          maintenance_transaction_id, notes, actor_user_id, created_at
+        ) VALUES (?, ?, ?, 'scrap', 0, 0, NULL, ?, ?, ?, ?)`,
+        [
+          newId(),
+          removedKit?.part_id,
+          installation.kit_id,
+          transactionId,
+          'Scrapped the installed set while replacing it.',
+          actor.id,
+          createdAt,
+        ],
+      );
     }
-    db.run(
-      `INSERT INTO installations (
-        id, component_id, vehicle_id, position, installed_at, installed_by_user_id, lap_reading, engine_hours_reading,
-        measurements_json, procedure_source, procedure_revision, notes, status, maintenance_transaction_id, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
-    [newId(),
-      stud.componentId,
+  }
+  db.run(
+    `INSERT INTO installations (
+      id, component_id, kit_id, vehicle_id, position, installed_at, installed_by_user_id, lap_reading, engine_hours_reading,
+      measurements_json, procedure_source, procedure_revision, notes, status, maintenance_transaction_id, created_at
+    ) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+    [
+      newId(),
+      payload.kitId,
       vehicleId,
-      position,
+      corner,
       payload.performedAt,
       actor.id,
       payload.lapReading,
@@ -806,30 +802,35 @@ function applyStudWork(
       rule.procedure_revision,
       payload.notes ?? '',
       transactionId,
-      createdAt,]);
-    db.run(`UPDATE components SET status = 'installed', updated_at = ? WHERE id = ?`, [createdAt, stud.componentId]);
-  }
-  const remaining = one<{ c: number }>(
-    db,
-    `SELECT COUNT(*) AS c FROM components WHERE kit_id = ? AND status = 'in_stock'`,
-    [payload.kitId],
+      createdAt,
+    ],
   );
-  if (!remaining || remaining.c !== 0) {
-    throw new AppError(422, 'The sealed set still has in-stock studs, so it was not consumed.', 'incomplete_transaction');
-  }
   const consumed = db.run(
-    `UPDATE kits SET status = 'consumed', consumed_at = ?, consumed_by_transaction_id = ?, updated_at = ? WHERE id = ? AND status = 'opened'`,
+    `UPDATE kits SET status = 'consumed', consumed_at = ?, consumed_by_transaction_id = ?, updated_at = ? WHERE id = ? AND status = 'sealed'`,
   [payload.performedAt, transactionId, createdAt, payload.kitId]);
   if (Number(consumed.changes) !== 1) {
     throw new AppError(422, 'The sealed set could not be consumed because it was no longer opened.', 'incomplete_transaction');
   }
   const kit = getKit(db, payload.kitId);
+  const consumeId = newId();
+  assertCatalogApprovedForConsume(db, kit.part_id);
   db.run(
     `INSERT INTO stock_movements (
       id, part_id, kit_id, movement_type, quantity_delta, authorized_negative_exception, exception_reason,
       maintenance_transaction_id, notes, actor_user_id, created_at
     ) VALUES (?, ?, ?, 'consume', -1, 0, NULL, ?, ?, ?, ?)`,
-  [newId(), kit.part_id, kit.id, transactionId, 'Consumed sealed set on committed maintenance transaction', actor.id, createdAt]);
+  [consumeId, kit.part_id, kit.id, transactionId, 'Consumed sealed set on committed maintenance transaction', actor.id, createdAt]);
+  recordKitInstallEvent(db, {
+    kitId: kit.id,
+    partId: kit.part_id,
+    vehicleId,
+    wheelCorner: payload.wheel,
+    maintenanceTransactionId: transactionId,
+    consumeMovementId: consumeId,
+    actorId: actor.id,
+    occurredAt: createdAt,
+    performedAt: payload.performedAt,
+  });
   db.run(
     `INSERT INTO service_baselines (
       id, rule_id, vehicle_id, position, baseline_laps, baseline_engine_hours, baseline_date,
@@ -933,12 +934,12 @@ export function resolveUnscopedFail(
 function currentKitId(db: Store, vehicleId: string, corner: string): string | null {
   const row = one<{ kit_id: string | null }>(
     db,
-    `SELECT c.kit_id AS kit_id
+    `SELECT COALESCE(i.kit_id, c.kit_id) AS kit_id
      FROM installations i
-     JOIN components c ON c.id = i.component_id
-     WHERE i.vehicle_id = ? AND i.status = 'active' AND i.position LIKE ?
+     LEFT JOIN components c ON c.id = i.component_id
+     WHERE i.vehicle_id = ? AND i.status = 'active' AND (i.position = ? OR i.position LIKE ?)
      LIMIT 1`,
-    [vehicleId, `${corner}-%`],
+    [vehicleId, corner, `${corner}-%`],
   );
   return row?.kit_id ?? null;
 }
@@ -955,22 +956,21 @@ function currentPassEvidence(
       vehicle_id: string;
       rule_id: string | null;
       component_id: string | null;
+      kit_id: string | null;
       result: string;
       performed_at: string;
     }>(
       db,
-      'SELECT id, vehicle_id, rule_id, component_id, result, performed_at FROM inspections WHERE id = ?',
+      'SELECT id, vehicle_id, rule_id, component_id, kit_id, result, performed_at FROM inspections WHERE id = ?',
       [passId],
     );
-    if (!pass || pass.result !== 'pass' || pass.rule_id !== failure.rule_id || pass.vehicle_id !== failure.vehicle_id || !pass.component_id) {
+    if (!pass || pass.result !== 'pass' || pass.rule_id !== failure.rule_id || pass.vehicle_id !== failure.vehicle_id || !pass.kit_id) {
       return 'Each reference must be a passing inspection of this rule on this car.';
     }
     if (Date.parse(pass.performed_at) < Date.parse(failure.performed_at)) {
       return 'A pass recorded before the failure is stale.';
     }
-    const kit = one<{ kit_id: string | null }>(db, 'SELECT kit_id FROM components WHERE id = ?', [pass.component_id]);
-    if (!kit?.kit_id) return 'A pass on a removed set does not resolve the failure.';
-    const corner = STUD_CORNERS.find((item) => currentKitId(db, failure.vehicle_id, item) === kit.kit_id);
+    const corner = STUD_CORNERS.find((item) => currentKitId(db, failure.vehicle_id, item) === pass.kit_id);
     if (!corner) return 'A pass on a removed set does not resolve the failure.';
     covered.add(corner);
   }
@@ -994,15 +994,15 @@ function replacedSetEvidence(
     const rows = db.many<{ position: string; installed_at: string; removed_at: string | null }>(
       `SELECT i.position AS position, i.installed_at AS installed_at, r.removed_at AS removed_at
        FROM installations i
-       JOIN components c ON c.id = i.component_id
+       LEFT JOIN components c ON c.id = i.component_id
        LEFT JOIN removals r ON r.installation_id = i.id
-       WHERE i.vehicle_id = ? AND c.kit_id = ?`,
+       WHERE i.vehicle_id = ? AND COALESCE(i.kit_id, c.kit_id) = ?`,
       [failure.vehicle_id, kitId],
     );
     if (rows.length === 0) return 'A replaced set named in the resolution is not on this car.';
-    const corner = STUD_CORNERS.find((item) => rows.some((row) => row.position.startsWith(`${item}-`)));
+    const corner = STUD_CORNERS.find((item) => rows.some((row) => row.position === item || row.position.startsWith(`${item}-`)));
     if (!corner) return 'A replaced set named in the resolution is not on this car.';
-    const atCorner = rows.filter((row) => row.position.startsWith(`${corner}-`));
+    const atCorner = rows.filter((row) => row.position === corner || row.position.startsWith(`${corner}-`));
     const installedWhenFailed = atCorner.some((row) => {
       const installedAt = Date.parse(row.installed_at);
       const removedAt = row.removed_at === null ? null : Date.parse(row.removed_at);
@@ -1029,6 +1029,7 @@ export function recordInspection(
     sessionId: string | null;
     ruleId: string | null;
     componentId: string | null;
+    kitId?: string | null;
     inspectionKind: string;
     result: string;
     measurements: Record<string, unknown>;
@@ -1064,6 +1065,7 @@ function insertInspection(
     sessionId: string | null;
     ruleId: string | null;
     componentId: string | null;
+    kitId?: string | null;
     inspectionKind: string;
     result: string;
     measurements: Record<string, unknown>;
@@ -1075,15 +1077,16 @@ function insertInspection(
   const id = newId();
   db.run(
     `INSERT INTO inspections (
-      id, vehicle_id, event_id, session_id, rule_id, component_id, inspection_kind, result, measurements_json,
+      id, vehicle_id, event_id, session_id, rule_id, component_id, kit_id, inspection_kind, result, measurements_json,
       notes, performed_by_user_id, performed_at, maintenance_transaction_id, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   [id,
     input.vehicleId,
     input.eventId,
     input.sessionId,
     input.ruleId,
-    input.componentId,
+    input.componentId ?? null,
+    input.kitId ?? null,
     input.inspectionKind,
     input.result,
     JSON.stringify(input.measurements ?? {}),

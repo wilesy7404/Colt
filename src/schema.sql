@@ -89,6 +89,8 @@ CREATE TABLE parts (
   tracking_class TEXT CHECK (
     tracking_class IS NULL OR tracking_class IN ('counted', 'bulk', 'serialized')
   ),
+  catalog_status TEXT NOT NULL DEFAULT 'draft' CHECK (catalog_status IN ('draft', 'approved', 'retired')),
+  approval_source TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   CHECK (
@@ -180,7 +182,7 @@ CREATE TABLE kits (
   id TEXT PRIMARY KEY,
   human_label TEXT NOT NULL UNIQUE,
   part_id TEXT NOT NULL REFERENCES parts(id),
-  status TEXT NOT NULL CHECK (status IN ('sealed', 'opened', 'consumed')),
+  status TEXT NOT NULL CHECK (status IN ('sealed', 'opened', 'consumed', 'scrapped')),
   location TEXT NOT NULL DEFAULT '',
   notes TEXT NOT NULL DEFAULT '',
   opened_at TEXT,
@@ -191,23 +193,92 @@ CREATE TABLE kits (
   updated_at TEXT NOT NULL
 );
 
+-- Serialized units and bulk containers. Sealed stud bags stay in kits.
+-- `retired` is entered only by an explicit audited administrator action.
+CREATE TABLE stock_units (
+  id TEXT PRIMARY KEY,
+  part_id TEXT NOT NULL REFERENCES parts(id),
+  tracking_class TEXT NOT NULL CHECK (tracking_class IN ('serialized', 'bulk')),
+  state TEXT NOT NULL CHECK (state IN (
+    'in_stock', 'installed', 'removed - pending disposition', 'scrapped', 'retired',
+    'sealed', 'opened', 'empty'
+  )),
+  group_id TEXT,
+  quantity_remaining REAL CHECK (quantity_remaining IS NULL OR quantity_remaining >= 0),
+  capacity REAL,
+  unit_code TEXT,
+  usage_count INTEGER,
+  usage_label TEXT,
+  condition TEXT CHECK (condition IS NULL OR condition IN ('new', 'used')),
+  location_note TEXT NOT NULL DEFAULT '',
+  received_at TEXT NOT NULL,
+  notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  CHECK (tracking_class != 'serialized' OR condition IN ('new', 'used'))
+);
+
+-- Install or removal of one kit or one serialized unit. Append-only.
+CREATE TABLE stock_events (
+  id TEXT PRIMARY KEY,
+  maintenance_transaction_id TEXT NOT NULL REFERENCES maintenance_transactions(id),
+  stock_unit_id TEXT REFERENCES stock_units(id),
+  kit_id TEXT REFERENCES kits(id),
+  related_movement_id TEXT,
+  history_unknown INTEGER NOT NULL DEFAULT 0 CHECK (history_unknown IN (0, 1)),
+  part_id TEXT REFERENCES parts(id),
+  vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
+  event_kind TEXT NOT NULL CHECK (event_kind IN ('installation', 'removal')),
+  wheel_corner TEXT CHECK (wheel_corner IS NULL OR wheel_corner IN ('LF', 'RF', 'LR', 'RR')),
+  position_note TEXT,
+  removal_reason_code TEXT CHECK (removal_reason_code IS NULL OR removal_reason_code IN ('failure', 'other')),
+  removal_reason_detail TEXT,
+  disposition TEXT,
+  occurred_at TEXT NOT NULL,
+  performed_at TEXT,
+  committed_by_user_id TEXT NOT NULL REFERENCES users(id),
+  technician_user_id TEXT NOT NULL REFERENCES users(id),
+  CHECK (event_kind != 'removal' OR (
+    removal_reason_code IS NOT NULL AND length(trim(COALESCE(removal_reason_detail, ''))) > 0
+  ))
+);
+
 CREATE TABLE stock_movements (
   id TEXT PRIMARY KEY,
   part_id TEXT NOT NULL REFERENCES parts(id),
   kit_id TEXT REFERENCES kits(id),
+  stock_unit_id TEXT REFERENCES stock_units(id),
   movement_type TEXT NOT NULL CHECK (
-    movement_type IN ('receive', 'reserve', 'release_reservation', 'consume', 'adjust', 'open_kit')
+    movement_type IN (
+      'receive', 'reserve', 'release_reservation', 'consume', 'adjust', 'open_kit', 'return', 'scrap'
+    )
   ),
   quantity_delta REAL NOT NULL,
-  authorized_negative_exception INTEGER NOT NULL DEFAULT 0 CHECK (authorized_negative_exception IN (0, 1)),
+  authorized_negative_exception INTEGER NOT NULL DEFAULT 0 CHECK (authorized_negative_exception = 0),
   exception_reason TEXT,
   maintenance_transaction_id TEXT REFERENCES maintenance_transactions(id),
+  reason_code TEXT,
+  reason_text TEXT,
+  related_movement_id TEXT REFERENCES stock_movements(id),
+  related_stock_event_id TEXT REFERENCES stock_events(id),
+  idempotency_key TEXT UNIQUE,
+  request_hash TEXT,
   notes TEXT NOT NULL DEFAULT '',
   catalog_number_snapshot TEXT,
   actor_user_id TEXT NOT NULL REFERENCES users(id),
   created_at TEXT NOT NULL,
   CHECK (movement_type != 'consume' OR maintenance_transaction_id IS NOT NULL),
-  CHECK (authorized_negative_exception = 0 OR length(trim(COALESCE(exception_reason, ''))) > 0)
+  CHECK (movement_type != 'return' OR related_movement_id IS NOT NULL),
+  CHECK (movement_type != 'return' OR length(trim(COALESCE(reason_text, ''))) > 0),
+  CHECK (
+    reason_code IS NULL
+    OR reason_code != 'consume_correction'
+    OR (
+      movement_type = 'adjust'
+      AND related_movement_id IS NOT NULL
+      AND length(trim(COALESCE(reason_text, ''))) > 0
+    )
+  )
 );
 
 -- Physical component identity. kit_id is immutable once written (see triggers).
@@ -226,7 +297,8 @@ CREATE TABLE components (
 
 CREATE TABLE installations (
   id TEXT PRIMARY KEY,
-  component_id TEXT NOT NULL REFERENCES components(id),
+  component_id TEXT REFERENCES components(id),
+  kit_id TEXT REFERENCES kits(id),
   vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
   position TEXT NOT NULL,
   installed_at TEXT NOT NULL,
@@ -239,10 +311,11 @@ CREATE TABLE installations (
   notes TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL CHECK (status IN ('active', 'superseded')),
   maintenance_transaction_id TEXT NOT NULL REFERENCES maintenance_transactions(id),
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  CHECK (component_id IS NOT NULL OR kit_id IS NOT NULL)
 );
 
--- One active component per vehicle position. A second stud set at the same corner cannot stay active.
+-- One active set per vehicle position. A second stud bag at the same corner cannot stay active.
 CREATE UNIQUE INDEX idx_installations_one_active_per_position
 ON installations(vehicle_id, position)
 WHERE status = 'active';
@@ -250,7 +323,8 @@ WHERE status = 'active';
 CREATE TABLE removals (
   id TEXT PRIMARY KEY,
   installation_id TEXT NOT NULL REFERENCES installations(id),
-  component_id TEXT NOT NULL REFERENCES components(id),
+  component_id TEXT REFERENCES components(id),
+  kit_id TEXT REFERENCES kits(id),
   removed_at TEXT NOT NULL,
   removed_by_user_id TEXT NOT NULL REFERENCES users(id),
   lap_reading REAL,
@@ -262,7 +336,8 @@ CREATE TABLE removals (
   failure_evidence_notes TEXT NOT NULL DEFAULT '',
   notes TEXT NOT NULL DEFAULT '',
   maintenance_transaction_id TEXT NOT NULL REFERENCES maintenance_transactions(id),
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  CHECK (component_id IS NOT NULL OR kit_id IS NOT NULL)
 );
 
 CREATE TABLE sessions (
@@ -296,6 +371,7 @@ CREATE TABLE inspections (
   session_id TEXT REFERENCES sessions(id),
   rule_id TEXT REFERENCES maintenance_rules(id),
   component_id TEXT REFERENCES components(id),
+  kit_id TEXT REFERENCES kits(id),
   inspection_kind TEXT NOT NULL CHECK (inspection_kind IN ('pre_event', 'pre_session', 'component', 'other')),
   result TEXT NOT NULL CHECK (result IN ('pass', 'fail', 'incomplete', 'unknown')),
   measurements_json TEXT NOT NULL DEFAULT '{}',
@@ -425,9 +501,12 @@ CREATE TABLE checklist_run_items (
 
 CREATE INDEX idx_components_kit ON components(kit_id);
 CREATE INDEX idx_stock_part ON stock_movements(part_id);
+CREATE INDEX idx_stock_unit ON stock_movements(stock_unit_id);
+CREATE INDEX idx_stock_events_unit ON stock_events(stock_unit_id);
+CREATE INDEX idx_stock_events_kit ON stock_events(kit_id);
 CREATE INDEX idx_installations_component ON installations(component_id);
 CREATE INDEX idx_baselines_rule_vehicle ON service_baselines(rule_id, vehicle_id);
 CREATE INDEX idx_audit_entity ON audit_records(entity_type, entity_id);
 CREATE INDEX idx_inspections_rule ON inspections(rule_id, vehicle_id);
 
-INSERT INTO schema_meta (key, value) VALUES ('schema_version', '6');
+INSERT INTO schema_meta (key, value) VALUES ('schema_version', '7');

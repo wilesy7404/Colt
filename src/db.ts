@@ -5,7 +5,7 @@ import { openSqlite, type Store } from './data/sqlite-store.ts';
 
 export type { Store } from './data/sqlite-store.ts';
 
-export const SCHEMA_VERSION = '6';
+export const SCHEMA_VERSION = '7';
 
 export const TRIGGER_NAMES = [
   'components_no_delete',
@@ -21,11 +21,20 @@ export const TRIGGER_NAMES = [
   'audit_no_update',
   'transactions_committed_immutable',
   'components_kit_immutable',
+  'components_reject_stud_pieces',
   'components_match_kit',
   'components_require_kit_for_sealed_parts',
   'baselines_require_committed',
   'consume_requires_committed',
   'stock_no_silent_negative',
+  'stock_no_negative_exception',
+  'stock_reject_sealed_return',
+  'stock_reject_bad_return',
+  'stock_reject_bad_correction',
+  'stock_units_no_delete',
+  'stock_units_identity_immutable',
+  'stock_events_no_delete',
+  'stock_events_no_update',
   'spec_values_no_delete',
   'spec_values_no_update',
   'sessions_no_delete',
@@ -57,7 +66,7 @@ export function openUnmigrated(dbPath: string): Store {
   return openSqlite(dbPath);
 }
 
-export type MigrateOptions = { failAt?: 'after_drop_parts' | 'after_v6_categories' };
+export type MigrateOptions = { failAt?: 'after_drop_parts' | 'after_v6_categories' | 'after_v7_drop_triggers' };
 
 export function migrate(db: Store, options: MigrateOptions = {}): void {
   const existing = db.one<{ name: string }>(
@@ -75,21 +84,22 @@ export function migrate(db: Store, options: MigrateOptions = {}): void {
     upgradeFrom2(db, options);
     return;
   }
-  if (version?.value === '3' || version?.value === '4') {
+  if (version?.value === '3' || version?.value === '4' || version?.value === '5') {
     withForeignKeysOff(db, () =>
       withTransaction(db, () => {
         if (version.value === '3') upgradeFrom3(db);
         ensureRuleKind(db);
         upgradeFrom5(db, options);
+        upgradeInventory(db, options);
         finishMigration(db);
       }),
     );
     return;
   }
-  if (version?.value === '5') {
+  if (version?.value === '6') {
     withForeignKeysOff(db, () =>
       withTransaction(db, () => {
-        upgradeFrom5(db, options);
+        upgradeInventory(db, options);
         finishMigration(db);
       }),
     );
@@ -200,6 +210,7 @@ function upgradeFrom2(db: Store, options: MigrateOptions = {}): void {
       upgradeFrom3(db);
       ensureRuleKind(db);
       upgradeFrom5(db, options);
+      upgradeInventory(db, options);
       finishMigration(db);
     });
   });
@@ -595,6 +606,446 @@ function upgradeFrom3(db: Store): void {
   `);
 }
 
+/** Schema 7. Version 6 is the rest-of-car catalog. Inventory tables come after it. */
+function upgradeInventory(db: Store, options: MigrateOptions = {}): void {
+  dropTriggers(db);
+  if (options.failAt === 'after_v7_drop_triggers') {
+    throw new Error('forced upgrade failure');
+  }
+  db.exec(`
+    CREATE TABLE kits_v5 (
+      id TEXT PRIMARY KEY,
+      human_label TEXT NOT NULL UNIQUE,
+      part_id TEXT NOT NULL REFERENCES parts(id),
+      status TEXT NOT NULL CHECK (status IN ('sealed', 'opened', 'consumed', 'scrapped')),
+      location TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      opened_at TEXT,
+      opened_by_user_id TEXT REFERENCES users(id),
+      consumed_at TEXT,
+      consumed_by_transaction_id TEXT REFERENCES maintenance_transactions(id),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )
+  `);
+  db.exec(`
+    INSERT INTO kits_v5 (
+      id, human_label, part_id, status, location, notes, opened_at, opened_by_user_id,
+      consumed_at, consumed_by_transaction_id, created_at, updated_at
+    )
+    SELECT
+      id, human_label, part_id, status, location, notes, opened_at, opened_by_user_id,
+      consumed_at, consumed_by_transaction_id, created_at, updated_at
+    FROM kits
+  `);
+  db.exec('DROP TABLE kits');
+  db.exec('ALTER TABLE kits_v5 RENAME TO kits');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS stock_units (
+      id TEXT PRIMARY KEY,
+      part_id TEXT NOT NULL REFERENCES parts(id),
+      tracking_class TEXT NOT NULL CHECK (tracking_class IN ('serialized', 'bulk')),
+      state TEXT NOT NULL CHECK (state IN (
+        'in_stock', 'installed', 'removed - pending disposition', 'scrapped', 'retired',
+        'sealed', 'opened', 'empty'
+      )),
+      group_id TEXT,
+      quantity_remaining REAL CHECK (quantity_remaining IS NULL OR quantity_remaining >= 0),
+      capacity REAL,
+      unit_code TEXT,
+      usage_count INTEGER,
+      usage_label TEXT,
+      condition TEXT CHECK (condition IS NULL OR condition IN ('new', 'used')),
+      location_note TEXT NOT NULL DEFAULT '',
+      received_at TEXT NOT NULL,
+      notes TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      CHECK (tracking_class != 'serialized' OR condition IN ('new', 'used'))
+    )
+  `);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS stock_events (
+      id TEXT PRIMARY KEY,
+      maintenance_transaction_id TEXT NOT NULL REFERENCES maintenance_transactions(id),
+      stock_unit_id TEXT REFERENCES stock_units(id),
+      kit_id TEXT REFERENCES kits(id),
+      related_movement_id TEXT,
+      history_unknown INTEGER NOT NULL DEFAULT 0 CHECK (history_unknown IN (0, 1)),
+      part_id TEXT REFERENCES parts(id),
+      vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
+      event_kind TEXT NOT NULL CHECK (event_kind IN ('installation', 'removal')),
+      wheel_corner TEXT CHECK (wheel_corner IS NULL OR wheel_corner IN ('LF', 'RF', 'LR', 'RR')),
+      position_note TEXT,
+      removal_reason_code TEXT CHECK (removal_reason_code IS NULL OR removal_reason_code IN ('failure', 'other')),
+      removal_reason_detail TEXT,
+      disposition TEXT,
+      occurred_at TEXT NOT NULL,
+      performed_at TEXT,
+      committed_by_user_id TEXT NOT NULL REFERENCES users(id),
+      technician_user_id TEXT NOT NULL REFERENCES users(id),
+      CHECK (event_kind != 'removal' OR (
+        removal_reason_code IS NOT NULL AND length(trim(COALESCE(removal_reason_detail, ''))) > 0
+      ))
+    )
+  `);
+  db.exec(`
+    CREATE TABLE stock_movements_v5 (
+      id TEXT PRIMARY KEY,
+      part_id TEXT NOT NULL REFERENCES parts(id),
+      kit_id TEXT REFERENCES kits(id),
+      stock_unit_id TEXT REFERENCES stock_units(id),
+      movement_type TEXT NOT NULL CHECK (
+        movement_type IN (
+          'receive', 'reserve', 'release_reservation', 'consume', 'adjust', 'open_kit', 'return', 'scrap'
+        )
+      ),
+      quantity_delta REAL NOT NULL,
+      authorized_negative_exception INTEGER NOT NULL DEFAULT 0 CHECK (authorized_negative_exception = 0),
+      exception_reason TEXT,
+      maintenance_transaction_id TEXT REFERENCES maintenance_transactions(id),
+      reason_code TEXT,
+      reason_text TEXT,
+      related_movement_id TEXT REFERENCES stock_movements_v5(id),
+      related_stock_event_id TEXT REFERENCES stock_events(id),
+      idempotency_key TEXT UNIQUE,
+      request_hash TEXT,
+      notes TEXT NOT NULL DEFAULT '',
+      catalog_number_snapshot TEXT,
+      actor_user_id TEXT NOT NULL REFERENCES users(id),
+      created_at TEXT NOT NULL,
+      CHECK (movement_type != 'consume' OR maintenance_transaction_id IS NOT NULL),
+      CHECK (movement_type != 'return' OR related_movement_id IS NOT NULL),
+      CHECK (movement_type != 'return' OR length(trim(COALESCE(reason_text, ''))) > 0),
+      CHECK (
+        reason_code IS NULL
+        OR reason_code != 'consume_correction'
+        OR (
+          movement_type = 'adjust'
+          AND related_movement_id IS NOT NULL
+          AND length(trim(COALESCE(reason_text, ''))) > 0
+        )
+      )
+    )
+  `);
+  db.exec(`
+    INSERT INTO stock_movements_v5 (
+      id, part_id, kit_id, stock_unit_id, movement_type, quantity_delta, authorized_negative_exception,
+      exception_reason, maintenance_transaction_id, reason_code, reason_text, related_movement_id,
+      related_stock_event_id, idempotency_key, request_hash, notes, catalog_number_snapshot, actor_user_id, created_at
+    )
+    SELECT
+      id, part_id, kit_id, NULL, movement_type, quantity_delta, authorized_negative_exception,
+      exception_reason, maintenance_transaction_id, NULL, NULL, NULL,
+      NULL, NULL, NULL, notes, catalog_number_snapshot, actor_user_id, created_at
+    FROM stock_movements
+  `);
+  db.exec('DROP TABLE stock_movements');
+  db.exec('ALTER TABLE stock_movements_v5 RENAME TO stock_movements');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_stock_part ON stock_movements(part_id)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_stock_unit ON stock_movements(stock_unit_id)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_stock_events_unit ON stock_events(stock_unit_id)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_stock_events_kit ON stock_events(kit_id)');
+  const partColumns = db.many<{ name: string }>('PRAGMA table_info(parts)');
+  if (!partColumns.some((column) => column.name === 'catalog_status')) {
+    db.exec(`ALTER TABLE parts ADD COLUMN catalog_status TEXT NOT NULL DEFAULT 'draft' CHECK (catalog_status IN ('draft', 'approved', 'retired'))`);
+  }
+  if (!partColumns.some((column) => column.name === 'approval_source')) {
+    db.exec('ALTER TABLE parts ADD COLUMN approval_source TEXT');
+  }
+  const inspectionColumns = db.many<{ name: string }>('PRAGMA table_info(inspections)');
+  if (!inspectionColumns.some((column) => column.name === 'kit_id')) {
+    db.exec('ALTER TABLE inspections ADD COLUMN kit_id TEXT REFERENCES kits(id)');
+  }
+  db.exec(`
+    CREATE TABLE installations_v6 (
+      id TEXT PRIMARY KEY,
+      component_id TEXT REFERENCES components(id),
+      kit_id TEXT REFERENCES kits(id),
+      vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
+      position TEXT NOT NULL,
+      installed_at TEXT NOT NULL,
+      installed_by_user_id TEXT NOT NULL REFERENCES users(id),
+      lap_reading REAL,
+      engine_hours_reading REAL,
+      measurements_json TEXT NOT NULL DEFAULT '{}',
+      procedure_source TEXT NOT NULL DEFAULT '',
+      procedure_revision TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL CHECK (status IN ('active', 'superseded')),
+      maintenance_transaction_id TEXT NOT NULL REFERENCES maintenance_transactions(id),
+      created_at TEXT NOT NULL,
+      CHECK (component_id IS NOT NULL OR kit_id IS NOT NULL)
+    )
+  `);
+  db.exec(`
+    INSERT INTO installations_v6 (
+      id, component_id, kit_id, vehicle_id, position, installed_at, installed_by_user_id, lap_reading,
+      engine_hours_reading, measurements_json, procedure_source, procedure_revision, notes, status,
+      maintenance_transaction_id, created_at
+    )
+    SELECT
+      id, component_id, NULL, vehicle_id, position, installed_at, installed_by_user_id, lap_reading,
+      engine_hours_reading, measurements_json, procedure_source, procedure_revision, notes, status,
+      maintenance_transaction_id, created_at
+    FROM installations
+  `);
+  db.exec('DROP TABLE installations');
+  db.exec('ALTER TABLE installations_v6 RENAME TO installations');
+  db.exec(`
+    CREATE UNIQUE INDEX idx_installations_one_active_per_position
+    ON installations(vehicle_id, position)
+    WHERE status = 'active'
+  `);
+  db.exec('CREATE INDEX IF NOT EXISTS idx_installations_component ON installations(component_id)');
+  db.exec(`
+    CREATE TABLE removals_v6 (
+      id TEXT PRIMARY KEY,
+      installation_id TEXT NOT NULL REFERENCES installations(id),
+      component_id TEXT REFERENCES components(id),
+      kit_id TEXT REFERENCES kits(id),
+      removed_at TEXT NOT NULL,
+      removed_by_user_id TEXT NOT NULL REFERENCES users(id),
+      lap_reading REAL,
+      engine_hours_reading REAL,
+      reason TEXT NOT NULL,
+      disposition TEXT NOT NULL CHECK (
+        disposition IN ('reused', 'failed', 'scrapped', 'inspected', 'retained_as_evidence', 'unknown')
+      ),
+      failure_evidence_notes TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      maintenance_transaction_id TEXT NOT NULL REFERENCES maintenance_transactions(id),
+      created_at TEXT NOT NULL,
+      CHECK (component_id IS NOT NULL OR kit_id IS NOT NULL)
+    )
+  `);
+  db.exec(`
+    INSERT INTO removals_v6 (
+      id, installation_id, component_id, kit_id, removed_at, removed_by_user_id, lap_reading, engine_hours_reading,
+      reason, disposition, failure_evidence_notes, notes, maintenance_transaction_id, created_at
+    )
+    SELECT
+      id, installation_id, component_id, NULL, removed_at, removed_by_user_id, lap_reading, engine_hours_reading,
+      reason, disposition, failure_evidence_notes, notes, maintenance_transaction_id, created_at
+    FROM removals
+  `);
+  db.exec('DROP TABLE removals');
+  db.exec('ALTER TABLE removals_v6 RENAME TO removals');
+  convertPerStudInstallations(db);
+  dropTriggers(db);
+  db.exec(triggersSql);
+}
+
+type PerStudInstallation = {
+  id: string;
+  component_id: string | null;
+  vehicle_id: string;
+  position: string;
+  installed_at: string;
+  installed_by_user_id: string;
+  lap_reading: number | null;
+  engine_hours_reading: number | null;
+  measurements_json: string;
+  procedure_source: string;
+  procedure_revision: string;
+  notes: string;
+  status: string;
+  maintenance_transaction_id: string;
+  created_at: string;
+  component_kit_id: string | null;
+};
+
+type PerStudRemoval = {
+  id: string;
+  installation_id: string;
+  removed_at: string;
+  removed_by_user_id: string;
+  lap_reading: number | null;
+  engine_hours_reading: number | null;
+  reason: string;
+  disposition: string;
+  failure_evidence_notes: string;
+  notes: string;
+  maintenance_transaction_id: string;
+  created_at: string;
+};
+
+/**
+ * Old installs stored five rows, LF-1 through LF-5. A set-level row is written only when those
+ * five already name one kit through their components and agree on the install facts. The original
+ * rows stay, with that known kit id. Anything else rolls the upgrade back.
+ */
+function convertPerStudInstallations(db: Store): void {
+  const slotRows = db.many<PerStudInstallation>(
+    `SELECT i.id, i.component_id, i.vehicle_id, i.position, i.installed_at, i.installed_by_user_id,
+            i.lap_reading, i.engine_hours_reading, i.measurements_json, i.procedure_source,
+            i.procedure_revision, i.notes, i.status, i.maintenance_transaction_id, i.created_at,
+            c.kit_id AS component_kit_id
+     FROM installations i
+     LEFT JOIN components c ON c.id = i.component_id
+     WHERE i.position GLOB 'L[FR]-[1-5]' OR i.position GLOB 'R[FR]-[1-5]'`,
+  );
+  if (slotRows.length === 0) return;
+  const groups = new Map<string, PerStudInstallation[]>();
+  for (const row of slotRows) {
+    const corner = row.position.slice(0, 2);
+    const key = `${row.vehicle_id}|${corner}|${row.maintenance_transaction_id}|${row.status}`;
+    const list = groups.get(key) ?? [];
+    list.push(row);
+    groups.set(key, list);
+  }
+  for (const rows of groups.values()) {
+    const corner = rows[0].position.slice(0, 2);
+    const indexes = rows.map((row) => row.position.slice(3)).sort().join(',');
+    const kitIds = new Set(rows.map((row) => row.component_kit_id));
+    const shared = (pick: (row: PerStudInstallation) => unknown) => rows.every((row) => pick(row) === pick(rows[0]));
+    const kitId = rows[0].component_kit_id;
+    if (
+      rows.length !== 5
+      || indexes !== '1,2,3,4,5'
+      || kitIds.size !== 1
+      || !kitId
+      || !shared((row) => row.installed_at)
+      || !shared((row) => row.installed_by_user_id)
+      || !shared((row) => row.lap_reading)
+      || !shared((row) => row.engine_hours_reading)
+      || !shared((row) => row.measurements_json)
+      || !shared((row) => row.procedure_source)
+      || !shared((row) => row.procedure_revision)
+      || !shared((row) => row.notes)
+    ) {
+      throw new Error(
+        `Refusing to migrate per-stud rows at ${corner}. Those rows do not share one known kit and the same install facts, so a set-level record would be a guess. The upgrade is rolled back and the rows are unchanged.`,
+      );
+    }
+    const ids = rows.map((row) => row.id);
+    const removals = db.many<PerStudRemoval>(
+      `SELECT id, installation_id, removed_at, removed_by_user_id, lap_reading, engine_hours_reading,
+              reason, disposition, failure_evidence_notes, notes, maintenance_transaction_id, created_at
+       FROM removals WHERE installation_id IN (${ids.map(() => '?').join(',')})`,
+      ids,
+    );
+    if (rows[0].status === 'active' && removals.length > 0) {
+      throw new Error(
+        `Refusing to migrate per-stud rows at ${corner}. Active stud rows already have removals, so a set-level record would drop or invent history. The upgrade is rolled back and the rows are unchanged.`,
+      );
+    }
+    if (rows[0].status !== 'active' && removals.length !== 5) {
+      throw new Error(
+        `Refusing to migrate per-stud rows at ${corner}. The five stud rows are not all still installed and do not all have a removal. The upgrade is rolled back and the rows are unchanged.`,
+      );
+    }
+    const removalShared = (pick: (row: PerStudRemoval) => unknown) =>
+      removals.every((row) => pick(row) === pick(removals[0]));
+    if (
+      removals.length === 5
+      && (
+        !removalShared((row) => row.removed_at)
+        || !removalShared((row) => row.removed_by_user_id)
+        || !removalShared((row) => row.lap_reading)
+        || !removalShared((row) => row.engine_hours_reading)
+        || !removalShared((row) => row.reason)
+        || !removalShared((row) => row.disposition)
+        || !removalShared((row) => row.failure_evidence_notes)
+        || !removalShared((row) => row.notes)
+        || !removalShared((row) => row.maintenance_transaction_id)
+      )
+    ) {
+      throw new Error(
+        `Refusing to migrate per-stud rows at ${corner}. The five removals do not agree, so one set-level removal would be a guess. The upgrade is rolled back and the rows are unchanged.`,
+      );
+    }
+    const already = db.one<{ id: string }>(
+      `SELECT id FROM installations WHERE vehicle_id = ? AND position = ? AND status = 'active'`,
+      [rows[0].vehicle_id, corner],
+    );
+    if (rows[0].status === 'active' && already) {
+      throw new Error(
+        `Refusing to migrate per-stud rows at ${corner}. That corner already has an active set-level installation. The upgrade is rolled back and the rows are unchanged.`,
+      );
+    }
+    const setId = newId();
+    const createdAt = [...rows.map((row) => row.created_at)].sort()[0];
+    for (const row of rows) {
+      db.run(`UPDATE installations SET kit_id = ?, status = ? WHERE id = ?`, [
+        kitId,
+        row.status === 'active' ? 'superseded' : row.status,
+        row.id,
+      ]);
+    }
+    db.run(
+      `INSERT INTO installations (
+        id, component_id, kit_id, vehicle_id, position, installed_at, installed_by_user_id, lap_reading,
+        engine_hours_reading, measurements_json, procedure_source, procedure_revision, notes, status,
+        maintenance_transaction_id, created_at
+      ) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        setId,
+        kitId,
+        rows[0].vehicle_id,
+        corner,
+        rows[0].installed_at,
+        rows[0].installed_by_user_id,
+        rows[0].lap_reading,
+        rows[0].engine_hours_reading,
+        rows[0].measurements_json,
+        rows[0].procedure_source,
+        rows[0].procedure_revision,
+        rows[0].notes,
+        rows[0].status === 'active' ? 'active' : rows[0].status,
+        rows[0].maintenance_transaction_id,
+        createdAt,
+      ],
+    );
+    if (removals.length === 5) {
+      for (const removal of removals) {
+        db.run(`UPDATE removals SET kit_id = ? WHERE id = ?`, [kitId, removal.id]);
+      }
+      db.run(
+        `INSERT INTO removals (
+          id, installation_id, component_id, kit_id, removed_at, removed_by_user_id, lap_reading,
+          engine_hours_reading, reason, disposition, failure_evidence_notes, notes,
+          maintenance_transaction_id, created_at
+        ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          newId(),
+          setId,
+          kitId,
+          removals[0].removed_at,
+          removals[0].removed_by_user_id,
+          removals[0].lap_reading,
+          removals[0].engine_hours_reading,
+          removals[0].reason,
+          removals[0].disposition,
+          removals[0].failure_evidence_notes,
+          removals[0].notes,
+          removals[0].maintenance_transaction_id,
+          [...removals.map((row) => row.created_at)].sort()[0],
+        ],
+      );
+    }
+    db.run(
+      `INSERT INTO audit_records (id, actor_user_id, action, entity_type, entity_id, before_json, after_json, created_at)
+       VALUES (?, ?, 'per_stud_rows_converted', 'installation', ?, ?, ?, ?)`,
+      [
+        newId(),
+        rows[0].installed_by_user_id,
+        setId,
+        JSON.stringify(rows.map((row) => ({
+          id: row.id,
+          position: row.position,
+          componentId: row.component_id,
+          notes: row.notes,
+          measurementsJson: row.measurements_json,
+          status: row.status,
+        }))),
+        JSON.stringify({ id: setId, position: corner, kitId, componentId: null }),
+        nowIso(),
+      ],
+    );
+  }
+}
+
 export function nowIso(): string {
   return new Date().toISOString();
 }
@@ -645,6 +1096,9 @@ export function rethrowSqlite(error: unknown): never {
   if (/sealed set is full/i.test(message)) {
     throw new AppError(409, 'That sealed set is already full. Studs from another set cannot be mixed in.', 'kit_full');
   }
+  if (/no per-stud rows/i.test(message)) {
+    throw new AppError(409, 'A sealed stud bag has no per-stud rows.', 'no_stud_rows');
+  }
   if (/loose untracked components/i.test(message)) {
     throw new AppError(409, 'Sealed-set parts cannot be stored as loose components.', 'kit_required');
   }
@@ -657,8 +1111,23 @@ export function rethrowSqlite(error: unknown): never {
   if (/sealed stud sets keep the existing kit rules/i.test(message)) {
     throw new AppError(409, 'Wheel-stud sets keep the existing sealed-set rules.', 'stud_rules_unchanged');
   }
-  if (/stock would go negative/i.test(message)) {
+  if (/stock would go negative/i.test(message) || /negative stock exception is not allowed/i.test(message)) {
     throw new AppError(409, 'That movement would make stock negative.', 'negative_stock');
+  }
+  if (/sealed kit cannot be returned/i.test(message)) {
+    throw new AppError(409, 'A sealed kit cannot be returned.', 'sealed_kit_return');
+  }
+  if (/over return/i.test(message)) {
+    throw new AppError(409, 'That return is more than the consume still has out.', 'over_return');
+  }
+  if (/double return/i.test(message)) {
+    throw new AppError(409, 'That consume or removal was already returned.', 'double_return');
+  }
+  if (/return reference is missing/i.test(message)) {
+    throw new AppError(400, 'A return must name the consume it reverses.', 'return_reference');
+  }
+  if (/consume correction is not allowed/i.test(message)) {
+    throw new AppError(409, 'That consume correction is not allowed.', 'consume_correction');
   }
   if (/stock consume requires a committed/i.test(message) || /service baseline requires a committed/i.test(message)) {
     throw new AppError(409, 'Stock and service baselines change only when a maintenance transaction commits.', 'incomplete_transaction');

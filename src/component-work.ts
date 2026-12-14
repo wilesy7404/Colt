@@ -5,7 +5,10 @@ import { getCategory } from './categories.ts';
 import type { Store } from './db.ts';
 import { newId, nowIso, one, rethrowSqlite, withTransaction } from './db.ts';
 import { AppError } from './errors.ts';
-import { getPart, mapPart, onHand } from './inventory.ts';
+import { assertCatalogApprovedForConsume, getPart, mapPart, onHand } from './inventory.ts';
+import { ruleUsesSealedStudSet } from './stud-rules.ts';
+
+export { ruleUsesSealedStudSet };
 
 const DISPOSITIONS = new Set(['reused', 'failed', 'scrapped', 'inspected', 'retained_as_evidence', 'unknown']);
 const DISPOSITION_STATUS: Record<string, string> = {
@@ -38,15 +41,6 @@ type RuleLike = {
   procedure_source: string;
   procedure_revision: string;
 };
-
-export function ruleUsesSealedStudSet(db: Store, rule: { part_id: string | null; rule_kind?: string }): boolean {
-  if (rule.rule_kind === 'sealed_stud_set') return true;
-  if (!rule.part_id) return false;
-  const part = one<{ kit_kind: string }>(db, 'SELECT kit_kind FROM parts WHERE id = ?', [rule.part_id]);
-  if (!part) return true;
-  if (part.kit_kind === 'none') return false;
-  return true;
-}
 
 export function linkPartCategory(
   db: Store,
@@ -260,6 +254,7 @@ export function applyGenericWork(
       createdAt,]);
     db.run(`UPDATE components SET status = 'installed', updated_at = ? WHERE id = ?`, [createdAt, body.componentId]);
   }
+  assertCatalogApprovedForConsume(db, part.id);
   db.run(
     `INSERT INTO stock_movements (
       id, part_id, kit_id, movement_type, quantity_delta, authorized_negative_exception, exception_reason,
