@@ -2,7 +2,7 @@
 
 A defect is something the crew found. It stays open until a role the matrix allows closes it. A critical defect keeps the ready lamp off for as long as it is open.
 
-Priorities and modes are defined in [README.md](README.md). Reporting a defect is Allow for the Race-day user (ROLE-M09). Closing a defect, or editing one that someone else reported, is ROLE-M19. Both named roles are TBD there, so the server refuses those writes until the team changes the matrix. That refusal is the role rule. It is not a gap in this test.
+Priorities and modes are defined in [README.md](README.md). Reporting a defect is Allow for the Race-day user and for Admin (ROLE-M09, ROLE-07). Closing a defect, or editing one that someone else reported, is ROLE-M19. Both named roles are TBD there, so the server refuses those writes until the team changes the matrix. That refusal is the role rule. It is not a gap in this test.
 
 Severity is stored and shown. The value `critical` is the one that blocks the car. This plan does not invent a numbered scale.
 

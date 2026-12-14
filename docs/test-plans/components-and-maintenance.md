@@ -90,14 +90,14 @@ Corner records follow [unknown-and-readiness.md](unknown-and-readiness.md). Work
 **Steps**
 
 1. Submit a completed service: component, corner when it has one, date, the readings the job needs, what was done, and the sign-off.
-2. Leave signer and technician blank, or fill them with the signed-in user only.
+2. Do not name a different signer.
 3. Read history, baseline, stock, and status.
 
 **Expected result**
 
 - One service record exists for that component and, when it applies, that corner.
 - The baseline matches the readings on the job. Laps are not copied into hours.
-- Signer and technician are the logged-in Race-day user (ROLE-09).
+- `committed_by_user_id` and, when an installation is written, `installed_by_user_id` are the logged-in Race-day user (ROLE-09). The job stores no technician field.
 - Stock is unchanged when the job names no stock item. When it names one, the atomic plan's complete-job rule holds.
 - If the owner has not entered an interval, the status stays UNKNOWN (CMP-02) even though the work is on file.
 - If the owner has entered an interval and the readings sit inside it, the status may show not due for those metrics only.

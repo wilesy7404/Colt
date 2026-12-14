@@ -108,7 +108,6 @@ These questions block a race-weekend release. The server refuses the related wri
 | --- | --- | --- |
 | AQ-UNK-1 | What makes a record stale? | [unknown-and-readiness.md](unknown-and-readiness.md) |
 | AQ-ROLE-1 | Who may export a backup, and who may restore one? | [roles-and-authorization.md](roles-and-authorization.md) |
-| AQ-ROLE-7 | May an Admin account perform race-day writes? | [roles-and-authorization.md](roles-and-authorization.md) |
 | AQ-ROLE-9 | Who may read the maintenance log on screen? | [roles-and-authorization.md](roles-and-authorization.md) |
 | AQ-BR-1 | How do accounts work after restore, without plain-text passwords in the file? | [backup-restore.md](backup-restore.md) |
 | AQ-AT-2 | Which harness will stop a save or a restore in the middle? This is a tool to build, not a product guess. | [atomic-transactions.md](atomic-transactions.md) |
@@ -117,6 +116,7 @@ Other open questions are listed in the documents. Several of them already have a
 
 | ID | Question | Fail-closed behavior already tested |
 | --- | --- | --- |
+| AQ-ROLE-7 | A stricter split that would stop Admin from race-day writes | FUTURE. Not a current failure. Admin may log laps, report defects, and sign off (ROLE-07). |
 | AQ-AT-1 | How a repeated save is recognized as the same job | Same job cannot be applied twice |
 | AQ-AT-4 | Whether two whole sets can ever be named on one corner | A corner names one set; a mix is refused |
 | AQ-AT-5 | Whether reserved stock can be used for another job | Looking at the screen does not reserve a set |

@@ -6,7 +6,7 @@ Before an event the crew works a checklist. The items come from a template the A
 
 Priorities and modes are defined in [README.md](README.md). Checklist words in this plan are test labels, not a real NASA or SCCA procedure. The owner writes the real items later.
 
-Template and event-plan edits are Admin writes (ROLE-M06). Completing an item is a Race-day write (ROLE-M07). Admin completion stays TBD until AQ-ROLE-7 is answered.
+Template and event-plan edits are Admin writes (ROLE-M06). Completing an item is a Race-day write (ROLE-M07). Admin completion of a checklist item stays TBD. A stricter rule that would also block Admin from laps, defects, or sign-off is FUTURE note AQ-ROLE-7, not a current failure.
 
 ## EVT-01 — Create an event from a template
 

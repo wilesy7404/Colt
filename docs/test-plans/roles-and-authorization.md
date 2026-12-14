@@ -27,13 +27,13 @@ A person who is not signed in is refused for every write and every read of team 
 | ROLE-M05 | Save a measurement or inspection result on a job | TBD | Allow |
 | ROLE-M06 | Add or change an event plan | Allow | Refuse |
 | ROLE-M07 | Complete a checklist item | TBD | Allow |
-| ROLE-M08 | Record laps or engine hours | TBD | Allow |
+| ROLE-M08 | Record laps or engine hours | Allow | Allow |
 | ROLE-M20 | Edit a lap or engine-hour session | TBD | Allow |
 | ROLE-M21 | Delete a lap or engine-hour session | TBD | Allow |
-| ROLE-M09 | Report a defect | TBD | Allow |
+| ROLE-M09 | Report a defect | Allow | Allow |
 | ROLE-M10 | Change forecast settings | Allow | Refuse |
 | ROLE-M11 | Change stock outside a finished job (receive, count, reserve, scrap) | Allow | Refuse |
-| ROLE-M12 | Sign off a valid replacement | TBD | Allow |
+| ROLE-M12 | Sign off a valid replacement | Allow | Allow |
 | ROLE-M13 | Record a negative-stock exception | TBD | TBD |
 | ROLE-M14 | Delete history, or change a stored history line in place | TBD | Refuse |
 | ROLE-M15 | Export a backup | TBD | TBD |
@@ -45,6 +45,7 @@ A person who is not signed in is refused for every write and every read of team 
 Basis, in short:
 
 - Allow on Admin rows ROLE-M01 through ROLE-M04, ROLE-M06, ROLE-M10, and ROLE-M11 follows the handoff list of what Admin manages.
+- Admin may record laps, report defects, and sign off a replacement (ROLE-M08, ROLE-M09, ROLE-M12). See ROLE-07. A stricter split that would refuse those writes is FUTURE note AQ-ROLE-7, not a current failure.
 - Allow on Race-day rows ROLE-M05 and ROLE-M07 through ROLE-M09 and ROLE-M12 follows the handoff list of race-day work. Changing a limit, a rule, or an interval is not part of that work.
 - ROLE-M12 for the Race-day user is a way a job consumes stock in this plan. The consume and the baseline move happen inside that save, or not at all (AT-01 and AT-25). Signer rules are ROLE-08, ROLE-09, and ROLE-10.
 - ROLE-M20 and ROLE-M21 let the Race-day user correct a session log. That is separate from component history (ROLE-M14). Admin stays TBD under AQ-ROLE-7. **Status:** FUTURE (rebuild). Not a current failure. The current build has no session edit or delete route. See USE-05, USE-06, and USE-07.
@@ -190,7 +191,7 @@ Forecasts, when they are shown, are labeled as estimates. That check lives in [u
 
 - The server refuses each request. Nothing is saved.
 - The garage is unchanged. No set is consumed. No baseline moves.
-- The named person is not stored as signer or technician.
+- The named person is not the signer. The job stores no technician field. Nothing is committed, so there is no `committed_by_user_id` and no `installed_by_user_id` for that attempt.
 - Each refusal is audited as `signoff_rejected` (AUD-09).
 
 ## ROLE-09 — The server writes the logged-in user
@@ -203,9 +204,9 @@ Forecasts, when they are shown, are labeled as estimates. That check lives in [u
 **Steps**
 
 1. Submit a valid AT-01 job.
-2. Read the signer and the technician on the stored job, and who is on the log.
+2. Read `committed_by_user_id` on the job and `installed_by_user_id` on the installation.
 
-**Expected result:** Signer and technician are the Race-day account that submitted. The log who is that same account. A different signer is ROLE-08 or ROLE-10, not this case.
+**Expected result:** Both are the signed-in Race-day user. The job stores no technician field. A different signer is ROLE-08 or ROLE-10, not this case.
 
 ## ROLE-10 — An admin may verify a different active signer
 
@@ -216,32 +217,42 @@ Forecasts, when they are shown, are labeled as estimates. That check lives in [u
 
 **Steps**
 
-1. As Admin, commit the job naming the active user as signer with `adminVerified` set to true. Leave the technician as the signed-in Admin.
-2. Read the stored sign-off, the technician, the commit time, and the commit audit row.
+1. As Admin, commit the job naming the active user as signer with `adminVerified` set to true.
+2. Read the stored signer, `committed_by_user_id`, `installed_by_user_id` on the installation, the commit time, and the commit audit row.
 3. As Admin, start a new job naming that same active user, without `adminVerified` set to true.
 4. As Admin, commit a job with `adminVerified` set to true naming the inactive user.
 5. As the Race-day user, submit a job naming someone else as signer or as technician.
 
 **Expected result**
 
-- Step 1 commits. The stored signer id is the active user who was named. The verifier is the session Admin. The timestamp is the server's commit time. The commit audit row includes `adminAttributedSignoffs` with that signer's id. The technician stored for the job is the session Admin.
+- Step 1 commits. The stored signer id is the active user who was named. The verifier is the session Admin. The timestamp is the server's commit time. The commit audit row includes `adminAttributedSignoffs` with that signer's id. `committed_by_user_id` and `installed_by_user_id` are the signed-in Admin. The job stores no technician field.
 - Step 3 is rejected and audited as `signoff_rejected`. No set is consumed and the baseline does not move.
 - Step 4 is rejected and audited as `signoff_rejected`. The inactive user is not stored as signer.
 - Step 5 is ROLE-08: rejected and audited as `signoff_rejected`.
 - See the Who rule in [audit-trail.md](audit-trail.md) and the ROLE-10 row in [README.md](README.md).
 
-## ROLE-07 — Admin race-day work stays unanswered on purpose
+## ROLE-07 — Admin may log laps, report defects, and sign off
 
 - **Priority:** P0
 - **Mode:** Automatable
 
+**Preconditions:** Standard garage. Admin is signed in. One sealed test set is on the shelf for the sign-off.
+
 **Steps**
 
-1. As Admin, attempt a checklist completion, a lap entry, a defect report, and a replacement sign-off.
+1. Record a session with laps and engine hours.
+2. Report a defect.
+3. Sign off a valid replacement.
 
-**Expected result:** Until AQ-ROLE-7 is answered, each of these is refused, the garage is unchanged aside from records the Admin was already allowed to write, and no stud set is consumed.
+**Expected result**
 
-**Open question AQ-ROLE-7. Blocks release.** The handoff lists race-day writes under the Race-day user and does not say whether Admin may also perform them. A recommended answer, not yet the pass rule: Admin may do every race-day write in addition to admin writes. Accept that in writing, change the TBD cells, and add the positive tests. Until then, stud sign-off tests run as the Race-day user.
+- All three are saved.
+- The session totals include the laps and hours Admin entered.
+- The defect reporter is the Admin account.
+- On the replacement, `committed_by_user_id` is the Admin, and `installed_by_user_id` on the installation is the Admin. The job stores no technician field.
+- Stock and the baseline change only for that completed sign-off.
+
+**FUTURE note, AQ-ROLE-7.** A stricter separation of duties, in which Admin could not perform race-day writes, is not the current rule and is not a current failure. Checklist completion by Admin stays TBD until that question is answered.
 
 ## Open questions for this matrix
 
