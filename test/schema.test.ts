@@ -39,6 +39,24 @@ test('a new database has identity, one empty-life wheel-stud policy, and no part
   db.close();
 });
 
+test('a defect cannot reference a checklist event that does not exist', () => {
+  const db = tempDb();
+  assert.equal((db.one('PRAGMA foreign_keys') as { foreign_keys: number }).foreign_keys, 1);
+  const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
+  assert.throws(
+    () =>
+      db.run(
+        `INSERT INTO defects (
+          id, vehicle_id, location_note, severity, notes, status, reported_by_user_id, system_generated, reported_at,
+          checklist_run_event_id
+        ) VALUES ('def-missing-event', ?, 'Pedal', 'critical', 'Opened by close', 'open', NULL, 1, ?, 'missing-event')`,
+        [vehicleId, '2024-01-01T00:00:00.000Z'],
+      ),
+    /FOREIGN KEY constraint failed/,
+  );
+  db.close();
+});
+
 test('every domain table uses a stable text id', () => {
   const db = tempDb();
   const tables = [

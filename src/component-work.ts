@@ -374,6 +374,7 @@ export function validateTopUpPayload(db: Store, payload: unknown, rule: RuleLike
   if (!part) return 'Part was not found.';
   if (part.kit_kind === 'sealed_stud_set') return 'Wheel-stud sets keep the existing sealed-set rules.';
   if (part.tracking_class !== 'bulk') return 'A top-up is only for a bulk fluid. Counted and serialized parts stay on installation records.';
+  assertCatalogApprovedForConsume(db, part.id);
   if (!part.category_id) return 'The part has no category tracking class.';
   if (!rule.part_id && !rule.category) return 'The rule is not linked to a part or category, so it cannot record a top-up.';
   if (rule.part_id && rule.part_id !== part.id) return 'The part does not match the part on the maintenance rule.';
@@ -399,6 +400,7 @@ export function applyTopUp(db: Store, actor: User, transactionId: string, payloa
     [String(body.partId)],
   );
   if (!part || part.tracking_class !== 'bulk') throw new AppError(422, 'A top-up is only for a bulk fluid.', 'incomplete_transaction');
+  assertCatalogApprovedForConsume(db, part.id);
   const committed = one<{ status: string }>(db, 'SELECT status FROM maintenance_transactions WHERE id = ?', [transactionId]);
   if (committed?.status !== 'committed') {
     throw new AppError(422, 'Stock changes only when the maintenance transaction commits.', 'incomplete_transaction');

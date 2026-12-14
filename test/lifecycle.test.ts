@@ -611,6 +611,88 @@ test('a bulk top-up records quantity and unit, consumes stock only when committe
   db.close();
 });
 
+test('a draft fluid top-up is refused and an approved one consumes stock', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const vehicleId = (db.prepare('SELECT id FROM vehicles').get() as { id: string }).id;
+  const oil = createPart(db, admin, {
+    catalogNumber: 'OIL-DRAFT',
+    description: 'Engine oil',
+    unitOfMeasure: 'quart',
+    category: '',
+    reorderThreshold: null,
+    minimumQuantity: null,
+    desiredQuantity: null,
+    supplierName: '',
+    purchasingNotes: '',
+    kitKind: 'none',
+  });
+  linkPartCategory(db, admin, oil.id, { categoryId: 'engine-oil' });
+  approveCatalogItem(db, admin, oil.id, 'Test fixture approval. Not a real source.');
+  recordStockMovement(db, admin, {
+    partId: oil.id,
+    movementType: 'receive',
+    quantityDelta: 4,
+    notes: '',
+    authorizedNegativeException: false,
+    exceptionReason: '',
+  });
+  db.run(`UPDATE parts SET catalog_status = 'draft' WHERE id = ?`, [oil.id]);
+  const rule = createRule(db, admin, ruleInput(oil.id, 'engine-oil', { name: 'Draft oil', lapInterval: null }));
+  const payload = {
+    partId: oil.id,
+    position: 'engine',
+    quantity: 0.5,
+    unit: 'quart',
+    performedAt: new Date().toISOString(),
+    measurements: {},
+    signoffs: ['work_completed'],
+    technicianUserId: admin.id,
+    notes: '',
+  };
+  const refused = createDraftTransaction(db, admin, {
+    idempotencyKey: 'oil-draft-top',
+    vehicleId,
+    ruleId: rule.id,
+    kind: 'top_up',
+    payload,
+  });
+  assert.throws(
+    () => commitTransaction(db, admin, refused.id),
+    (error: unknown) => {
+      assert.ok(error instanceof AppError);
+      assert.equal(error.status, 409);
+      assert.equal(error.code, 'catalog_not_approved');
+      return true;
+    },
+  );
+  assert.equal(onHand(db, oil.id), 4);
+  assert.equal((db.prepare('SELECT COUNT(*) AS c FROM top_ups').get() as { c: number }).c, 0);
+  assert.equal((db.prepare(`SELECT COUNT(*) AS c FROM stock_movements WHERE movement_type = 'consume'`).get() as { c: number }).c, 0);
+  assert.equal((db.prepare('SELECT COUNT(*) AS c FROM service_baselines').get() as { c: number }).c, 0);
+  assert.equal(getTransaction(db, refused.id).status, 'draft');
+  const audit = db.prepare(
+    `SELECT after_json FROM audit_records WHERE entity_id = ? AND action = 'transaction_validation_recorded'`,
+  ).get(refused.id) as { after_json: string };
+  assert.match(audit.after_json, /approved catalog item/i);
+  approveCatalogItem(db, admin, oil.id, 'Test fixture approval. Not a real source.');
+  const committed = commitTransaction(
+    db,
+    admin,
+    createDraftTransaction(db, admin, {
+      idempotencyKey: 'oil-approved-top',
+      vehicleId,
+      ruleId: rule.id,
+      kind: 'top_up',
+      payload,
+    }).id,
+  );
+  assert.equal(committed.transaction.status, 'committed');
+  assert.equal(onHand(db, oil.id), 3.5);
+  assert.equal((db.prepare('SELECT COUNT(*) AS c FROM top_ups').get() as { c: number }).c, 1);
+  db.close();
+});
+
 test('tracking class cannot change once stock or movements exist', () => {
   const db = tempDb();
   const admin = actor(db, 'admin');

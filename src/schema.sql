@@ -420,7 +420,7 @@ CREATE TABLE defects (
   resolution_notes TEXT NOT NULL DEFAULT '',
   checklist_run_id TEXT,
   checklist_run_item_id TEXT,
-  checklist_run_event_id TEXT,
+  checklist_run_event_id TEXT REFERENCES checklist_run_events(id),
   idempotency_key TEXT,
   CHECK (reported_by_user_id IS NOT NULL OR system_generated = 1),
   CHECK (system_generated = 0 OR reported_by_user_id IS NULL)

@@ -554,6 +554,8 @@ export function commitTransaction(db: Store, actor: User, id: string, options: C
       if (fresh.kind === 'inspection_only') {
         insertInspection(db, actor, inspectionFromPayload(payload, fresh.vehicle_id, String(fresh.rule_id), id));
       } else if (fresh.kind === 'top_up') {
+        const topUpBody = asRecord(payload);
+        assertCatalogApprovedForConsume(db, topUpBody && typeof topUpBody.partId === 'string' ? topUpBody.partId : '');
         applyTopUp(db, actor, id, payload, fresh.vehicle_id);
       } else if (ruleUsesSealedStudSet(db, rule)) {
         applyStudWork(db, actor, id, fresh.kind, payload as StudWorkPayload, rule, fresh.vehicle_id);
@@ -600,7 +602,7 @@ export function commitTransaction(db: Store, actor: User, id: string, options: C
     if (countsAfter.baselines !== countsBefore.baselines || countsAfter.consumes !== countsBefore.consumes) {
       throw new Error('Rolled-back transaction changed stock or baselines.');
     }
-    if (error instanceof AppError && error.status === 422) {
+    if (error instanceof AppError && (error.status === 422 || error.code === 'catalog_not_approved')) {
       const message = validationMessage ?? error.message;
       db.run('UPDATE maintenance_transactions SET validation_error = ? WHERE id = ? AND status = ?', [message, id, 'draft']);
       audit(db, {
@@ -608,7 +610,7 @@ export function commitTransaction(db: Store, actor: User, id: string, options: C
         action: 'transaction_validation_recorded',
         entityType: 'maintenance_transaction',
         entityId: id,
-        after: { validationError: message },
+        after: { validationError: message, code: error.code },
       });
       if (isRejectedSigner(message)) {
         audit(db, {
