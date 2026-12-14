@@ -30,11 +30,11 @@ Telemetry numbers are a short demo loop. Each card says SAMPLE, and the header s
 
 ## The car
 
-The body is procedural Three.js geometry: an extruded side profile, wheels, glass, and lamps. It is meant to read as a 350Z (long hood, short rear deck, fastback roof, wide rear haunches). It is not a scanned Nissan model. There are no Nissan or Z logos, badges, or text.
+The body is a lofted side profile, about 4.3 m long, 1.8 m wide and 1.3 m tall, with a long hood, a fastback roof and wide rear haunches. It is not a scanned Nissan model. There are no Nissan or Z logos, badges, or text.
 
 ## Licenses and marks
 
-- Three.js 0.182.0, MIT. See `vendor/LICENSE`. The files are `vendor/three.module.js`, `vendor/three.core.js` (imported by the module build), and `vendor/addons/controls/OrbitControls.js` (MIT, part of the same Three.js release). Pin: `vendor/VERSION`.
+- Three.js 0.182.0, MIT. See `vendor/LICENSE`. The files are `vendor/three.module.js`, `vendor/three.core.js` (imported by the module build), `vendor/addons/controls/OrbitControls.js`, and `vendor/addons/environments/RoomEnvironment.js` (MIT, same release). Pin: `vendor/VERSION`.
 - Header mark: `img/dm-racing-black.svg`, copied unmodified. Supplied by Colton via Sarg, 2026-12-14. The wordmark includes its own red slash. Do not edit that file.
 - Favicon and apple-touch icon reuse `ui-drafts/img/dm-icon-on-black.svg`, `dm-icon-64.png`, and `dm-icon-512.png`.
 - Type is Josefin Sans (SIL OFL), from `ui-drafts/fonts/JosefinSans-latin.woff2`.

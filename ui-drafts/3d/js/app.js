@@ -1,18 +1,34 @@
 import * as THREE from 'three';
 import { OrbitControls } from '../vendor/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from '../vendor/addons/environments/RoomEnvironment.js';
 import { createCar } from './car.js';
 import { TELEMETRY_SAMPLE } from './example-status.js';
 import { DOT, LEGEND, PANEL_FOOTER, PARTS, openItemsLine, partById } from './view.js';
 
 const GLIDE_MS = 460;
+
+function orbitPose(dist, azimuthDeg, elevationDeg, target) {
+  const az = (azimuthDeg * Math.PI) / 180;
+  const el = (elevationDeg * Math.PI) / 180;
+  const horiz = dist * Math.cos(el);
+  return {
+    position: [
+      target[0] + horiz * Math.cos(az),
+      target[1] + dist * Math.sin(el),
+      target[2] + horiz * Math.sin(az),
+    ],
+    target,
+  };
+}
+
+function isoView(phone) {
+  return orbitPose(phone ? 9.7 : 9.1, 36, 30, [-0.05, phone ? 0.02 : 0.32, 0]);
+}
+
 const VIEWS = {
-  iso: { position: [7.5, 2.45, 3.55], target: [-0.15, 0.55, 0] },
-  front: { position: [9.4, 1.7, 0.01], target: [0.05, 0.55, 0] },
-  top: { position: [0.35, 10.2, 0.55], target: [0, 0, 0] },
-};
-const OPEN = {
-  phone: { dist: 5.8, ndcX: 0.0, ndcY: 0.7, slide: 0.22, yaw: 0.34 },
-  tablet: { dist: 4.85, ndcX: -0.5, ndcY: 0.02, slide: 0.5, yaw: 0.34 },
+  iso: isoView(false),
+  front: orbitPose(9.4, 4, 14, [0.05, 0.48, 0]),
+  top: orbitPose(10, 32, 78, [0, 0, 0]),
 };
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 
@@ -213,7 +229,7 @@ function onCameraClick(event) {
   }
   viewName = btn.dataset.view;
   autoOn = false;
-  const pose = viewPose(VIEWS[viewName]);
+  const pose = viewPose(viewName === 'iso' ? isoView(phoneLayout()) : VIEWS[viewName]);
   pose.viewName = viewName;
   glideTo(pose);
   paintCams();
@@ -238,7 +254,8 @@ function openPart(id) {
   openId = id;
   showPanel(part);
   document.body.classList.add('is-open');
-  glideTo(frameOpen(savedPose, id));
+  sceneBits.model.setFocus(id);
+  glideTo(frameOpen(savedPose));
 }
 
 function closePart() {
@@ -248,6 +265,7 @@ function closePart() {
   openId = null;
   hidePanel();
   document.body.classList.remove('is-open');
+  if (sceneBits) sceneBits.model.setFocus(null);
   if (sceneBits && savedPose) {
     const pose = savedPose;
     viewName = pose.viewName || 'iso';
@@ -356,6 +374,8 @@ function startWebGL() {
   renderer.setClearColor(0xffffff, 1);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.08;
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0xffffff);
@@ -364,19 +384,22 @@ function startWebGL() {
   controls.enableDamping = true;
   controls.dampingFactor = 0.08;
   controls.enablePan = false;
-  controls.minDistance = 3.4;
-  controls.maxDistance = 12;
+  controls.minDistance = 4.2;
+  controls.maxDistance = 16;
   controls.minPolarAngle = 0.04;
   controls.maxPolarAngle = Math.PI / 2 - 0.03;
   controls.touches.ONE = THREE.TOUCH.ROTATE;
   controls.touches.TWO = THREE.TOUCH.DOLLY_PAN;
 
-  scene.add(new THREE.HemisphereLight(0xffffff, 0xf3f3f3, 0.7));
-  const key = new THREE.DirectionalLight(0xffffff, 0.9);
-  key.position.set(5, 8, 4);
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  pmrem.dispose();
+  scene.add(new THREE.HemisphereLight(0xffffff, 0xf2f2f2, 0.28));
+  const key = new THREE.DirectionalLight(0xffffff, 1.15);
+  key.position.set(5, 9, 4);
   scene.add(key);
-  const fill = new THREE.DirectionalLight(0xffffff, 0.25);
-  fill.position.set(-4, 3, -2);
+  const fill = new THREE.DirectionalLight(0xffffff, 0.22);
+  fill.position.set(-5, 3, -3);
   scene.add(fill);
 
   const floor = new THREE.Mesh(
@@ -396,7 +419,7 @@ function startWebGL() {
   for (const part of PARTS) anchorSlots[part.id] = model.anchors[part.id].position.clone();
 
   sceneBits = { camera, controls, rig, yaw, model, renderer };
-  applyPose(viewPose(VIEWS.iso));
+  applyPose(viewPose(isoView(stage.clientWidth < 800)));
   controls.update();
   paintCams();
 
@@ -435,7 +458,8 @@ function startWebGL() {
     const width = Math.max(1, stage.clientWidth);
     const height = Math.max(1, stage.clientHeight);
     camera.aspect = width / height;
-    camera.fov = width < 800 ? 48 : 32;
+    camera.fov = width < 800 ? 34 : 28;
+    if (viewName === 'iso' && !openId && !glide) applyPose(viewPose(isoView(width < 800)));
     camera.updateProjectionMatrix();
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(width, height, false);
@@ -474,13 +498,12 @@ function partFromHit(hit, car) {
     node = node.parent;
   }
   const local = car.worldToLocal(hit.point.clone());
-  if (local.y < 0.34) return 'suspension';
-  if (local.x > 0.45 && Math.abs(local.z) < 0.45) return 'engine';
-  if (local.x > 0.65 && local.z >= 0) return 'lf';
-  if (local.x > 0.65) return 'rf';
-  if (local.x < -0.35 && local.z >= 0) return 'lr';
-  if (local.x < -0.35) return 'rr';
-  if (local.y > 0.75) return 'fluids';
+  if (Math.abs(local.x - 1.32) < 0.5 && local.z >= 0) return 'lf';
+  if (Math.abs(local.x - 1.32) < 0.5) return 'rf';
+  if (Math.abs(local.x + 1.33) < 0.55 && local.z >= 0) return 'lr';
+  if (Math.abs(local.x + 1.33) < 0.55) return 'rr';
+  if (local.x > 0.15) return 'engine';
+  if (local.y > 0.9) return 'fluids';
   return 'suspension';
 }
 
@@ -559,63 +582,84 @@ function stepGlide() {
   return false;
 }
 
-function frameOpen(base, partId) {
-  const spec = phoneLayout() ? OPEN.phone : OPEN.tablet;
-  const local = anchorSlots[partId].clone().applyAxisAngle(Y_AXIS, base.yaw).add(base.rig);
-  const center = base.rig.clone();
-  center.y = 0.55;
-  const look = local.lerp(center, 0.62);
-  const dir = base.cam.clone().sub(base.target).normalize();
-  const cam = look.clone().add(dir.multiplyScalar(spec.dist));
-  const probe = new THREE.PerspectiveCamera(phoneLayout() ? 48 : 32, Math.max(0.2, stage.clientWidth / Math.max(1, stage.clientHeight)), 0.1, 80);
-  probe.position.copy(base.cam);
-  probe.lookAt(base.target);
+function frameOpen(base) {
+  const phone = phoneLayout();
+  const fitted = isoView(phone);
+  const look = new THREE.Vector3(...fitted.target);
+  const cam = new THREE.Vector3(...fitted.position);
+  if (phone) cam.sub(look).multiplyScalar(1.22).add(look);
+  const probe = new THREE.PerspectiveCamera(phone ? 34 : 28, Math.max(0.2, stage.clientWidth / Math.max(1, stage.clientHeight)), 0.1, 80);
+  probe.position.copy(cam);
+  probe.up.set(0, 1, 0);
+  probe.lookAt(look);
   probe.updateMatrixWorld();
   const right = new THREE.Vector3().setFromMatrixColumn(probe.matrixWorld, 0);
   const up = new THREE.Vector3().setFromMatrixColumn(probe.matrixWorld, 1);
+  const dist = cam.distanceTo(look);
   const fov = probe.fov * Math.PI / 180;
-  const height = 2 * Math.tan(fov / 2) * spec.dist;
+  const height = 2 * Math.tan(fov / 2) * dist;
   const width = height * probe.aspect;
+  const ndcX = phone ? -0.04 : -0.4;
+  const ndcY = phone ? 0.32 : 0.02;
   const shift = new THREE.Vector3()
-    .addScaledVector(right, -spec.ndcX * width / 2)
-    .addScaledVector(up, -spec.ndcY * height / 2);
+    .addScaledVector(right, -ndcX * width / 2)
+    .addScaledVector(up, -ndcY * height / 2);
   look.add(shift);
   cam.add(shift);
   const ground = right.clone();
   ground.y = 0;
   if (ground.lengthSq() < 1e-6) ground.set(1, 0, 0);
-  ground.normalize().multiplyScalar(-spec.slide);
-  return { cam, target: look, rig: ground, yaw: base.yaw + spec.yaw, auto: false, viewName: 'custom' };
+  ground.normalize().multiplyScalar(phone ? -0.12 : -0.2);
+  return { cam, target: look, rig: ground, yaw: base.yaw + (phone ? 0.06 : 0.08), auto: false, viewName: 'custom' };
 }
+
+const PHONE_PRE = {
+  fluids: { x: 0.2, y: 0.14 },
+  lf: { x: 0.16, y: 0.3 },
+  lr: { x: 0.15, y: 0.46 },
+  suspension: { x: 0.22, y: 0.6 },
+  rf: { x: 0.84, y: 0.26 },
+  engine: { x: 0.86, y: 0.42 },
+  rr: { x: 0.84, y: 0.56 },
+};
+const PHONE_TEL = {
+  lf: { x: 0.24, y: 0.16 },
+  rf: { x: 0.76, y: 0.16 },
+  lr: { x: 0.24, y: 0.52 },
+  rr: { x: 0.76, y: 0.52 },
+};
+const LEFT_PARTS = new Set(['lf', 'lr', 'suspension', 'fluids']);
 
 function layoutLabels(camera, anchors, world, ndc, forward) {
   const rect = stage.getBoundingClientRect();
   camera.getWorldDirection(forward);
+  const phone = rect.width < 800;
   const shown = mode === 'pre' ? tags : readouts;
   for (const item of tags) item.el.hidden = mode !== 'pre';
   for (const item of readouts) item.el.hidden = mode !== 'tel';
-  const obstacles = obstacleRects(rect);
+  const top = topLimit(rect);
+  const bot = bottomLimit(rect);
   for (const item of shown) {
     item.w = item.el.offsetWidth || item.w;
     item.h = item.el.offsetHeight || item.h;
     anchors[item.partId].getWorldPosition(world);
     const behind = world.clone().sub(camera.position).dot(forward) <= 0.15;
     ndc.copy(world).project(camera);
-    if (behind || ndc.z > 1) {
-      item.show = false;
-      continue;
-    }
-    item.show = true;
+    item.show = !(behind || ndc.z > 1);
     item.ax = (ndc.x * 0.5 + 0.5) * rect.width;
     item.ay = (-ndc.y * 0.5 + 0.5) * rect.height;
-    const vx = item.ax - rect.width / 2;
-    const vy = item.ay - rect.height / 2;
-    const span = Math.hypot(vx, vy) || 1;
-    item.x = item.ax + (vx / span) * 54;
-    item.y = item.ay + (vy / span) * 36 - item.h * 0.35;
+    const fixed = phone ? (mode === 'tel' ? PHONE_TEL : PHONE_PRE)[item.partId] : null;
+    if (fixed) {
+      item.x = clamp(fixed.x * rect.width, 8 + item.w / 2, rect.width - 8 - item.w / 2);
+      item.y = clamp(fixed.y * rect.height, top + item.h / 2, bot - item.h / 2);
+    } else {
+      const left = LEFT_PARTS.has(item.partId);
+      item.x = left ? 12 + item.w / 2 : rect.width - 12 - item.w / 2;
+      item.y = clamp(item.ay, top + item.h / 2, bot - item.h / 2);
+    }
   }
-  const visible = shown.filter((item) => item.show);
-  separate(visible, rect, obstacles);
+  resolveVertical(shown.filter((item) => item.show && item.x < rect.width / 2), top, bot);
+  resolveVertical(shown.filter((item) => item.show && item.x >= rect.width / 2), top, bot);
   for (const item of shown) {
     item.el.style.visibility = item.show ? 'visible' : 'hidden';
     if (!item.show) continue;
@@ -623,6 +667,38 @@ function layoutLabels(camera, anchors, world, ndc, forward) {
     item.el.style.top = `${item.y}px`;
   }
   drawLeaders(shown);
+}
+
+function topLimit(rect) {
+  const box = document.getElementById('crumb').getBoundingClientRect();
+  return Math.max(8, box.bottom - rect.top + 6);
+}
+
+function bottomLimit(rect) {
+  let y = rect.height - 8;
+  for (const id of ['cams', 'open-items', 'hint']) {
+    const el = document.getElementById(id);
+    if (!el || el.offsetParent === null) continue;
+    const box = el.getBoundingClientRect();
+    const top = box.top - rect.top;
+    if (top > 30 && top < rect.height) y = Math.min(y, top - 8);
+  }
+  return y;
+}
+
+function resolveVertical(list, top, bot) {
+  if (list.length === 0) return;
+  list.sort((a, b) => a.y - b.y);
+  let cursor = top;
+  for (const item of list) {
+    item.y = Math.max(item.y, cursor + item.h / 2);
+    cursor = item.y + item.h / 2 + 8;
+  }
+  const last = list[list.length - 1];
+  const overflow = last.y + last.h / 2 - bot;
+  if (overflow > 0) {
+    for (const item of list) item.y -= overflow;
+  }
 }
 
 function clearLeaders() {
