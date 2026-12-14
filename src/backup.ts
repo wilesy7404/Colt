@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { audit } from './audit.ts';
+import { assertVehicleNodeGraph } from './component-tree-migrate.ts';
 import { SCHEMA_VERSION, createTriggers, dropTriggers, many, one, openDatabase, withTransaction } from './db.ts';
 import { AppError } from './errors.ts';
 
@@ -12,6 +13,8 @@ export const BACKUP_TABLES = [
   'users',
   'auth_sessions',
   'component_categories',
+  'vehicle_nodes',
+  'vehicle_node_events',
   'parts',
   'events',
   'maintenance_rules',
@@ -42,6 +45,8 @@ const INSERT_ORDER: (typeof BACKUP_TABLES)[number][] = [
   'vehicles',
   'users',
   'component_categories',
+  'vehicle_nodes',
+  'vehicle_node_events',
   'spec_values',
   'parts',
   'events',
@@ -157,6 +162,7 @@ export function restoreSnapshot(
         counts[name] = rows.length;
         for (const row of rows) insertRow(db, name, row);
       }
+      assertVehicleNodeGraph(db);
       createTriggers(db);
       const actorPresent = actor.actorUserId
         ? one(db, 'SELECT id FROM users WHERE id = ?', [actor.actorUserId])

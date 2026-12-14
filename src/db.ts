@@ -1,12 +1,13 @@
 import fs from 'node:fs';
 import { openChecklistCloseDefects } from './checklist-close.ts';
+import { migrateVehicleTree, type InjectedVehicleNode } from './component-tree-migrate.ts';
 import { insertCategoryRows } from './category-seed.ts';
 import { AppError } from './errors.ts';
 import { openSqlite, type Store } from './data/sqlite-store.ts';
 
 export type { Store } from './data/sqlite-store.ts';
 
-export const SCHEMA_VERSION = '8';
+export const SCHEMA_VERSION = '9';
 
 export const TRIGGER_NAMES = [
   'components_no_delete',
@@ -52,10 +53,20 @@ export const TRIGGER_NAMES = [
   'rule_kind_allowed',
   'rule_kind_allowed_update',
   'parts_tracking_matches_category',
+  'vehicle_nodes_no_delete',
+  'vehicle_nodes_stable_key_immutable',
+  'vehicle_nodes_vehicle_immutable',
+  'vehicle_nodes_retire_once',
+  'vehicle_nodes_parent_guard_insert',
+  'vehicle_nodes_parent_guard_update',
+  'vehicle_node_events_no_delete',
+  'vehicle_node_events_no_update',
+  'vehicle_node_events_event_seq_monotonic',
 ] as const;
 
 const schemaSql = fs.readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
 const triggersSql = fs.readFileSync(new URL('./triggers.sql', import.meta.url), 'utf8');
+const triggersV9Sql = fs.readFileSync(new URL('./triggers-v9.sql', import.meta.url), 'utf8');
 
 export function openDatabase(dbPath: string): Store {
   const db = openSqlite(dbPath);
@@ -74,7 +85,8 @@ export function openUnmigrated(dbPath: string): Store {
 }
 
 export type MigrateOptions = {
-  failAt?: 'after_drop_parts' | 'after_v6_categories' | 'after_v7_drop_triggers' | 'during_v8';
+  failAt?: 'after_drop_parts' | 'after_v6_categories' | 'after_v7_drop_triggers' | 'during_v8' | 'during_v9';
+  injectNode?: InjectedVehicleNode;
 };
 
 export function migrate(db: Store, options: MigrateOptions = {}): void {
@@ -84,6 +96,7 @@ export function migrate(db: Store, options: MigrateOptions = {}): void {
   if (!existing) {
     db.exec(schemaSql);
     db.exec(triggersSql);
+    db.exec(triggersV9Sql);
     db.exec(`PRAGMA user_version = ${Number(SCHEMA_VERSION)}`);
     return;
   }
@@ -101,6 +114,7 @@ export function migrate(db: Store, options: MigrateOptions = {}): void {
         upgradeFrom5(db, options);
         upgradeInventory(db, options);
         upgradeFrom7(db, options);
+        upgradeFrom8(db, options);
         finishMigration(db);
       }),
     );
@@ -111,6 +125,7 @@ export function migrate(db: Store, options: MigrateOptions = {}): void {
       withTransaction(db, () => {
         upgradeInventory(db, options);
         upgradeFrom7(db, options);
+        upgradeFrom8(db, options);
         finishMigration(db);
       }),
     );
@@ -120,6 +135,16 @@ export function migrate(db: Store, options: MigrateOptions = {}): void {
     withForeignKeysOff(db, () =>
       withTransaction(db, () => {
         upgradeFrom7(db, options);
+        upgradeFrom8(db, options);
+        finishMigration(db);
+      }),
+    );
+    return;
+  }
+  if (version?.value === '8') {
+    withForeignKeysOff(db, () =>
+      withTransaction(db, () => {
+        upgradeFrom8(db, options);
         finishMigration(db);
       }),
     );
@@ -232,6 +257,7 @@ function upgradeFrom2(db: Store, options: MigrateOptions = {}): void {
       upgradeFrom5(db, options);
       upgradeInventory(db, options);
       upgradeFrom7(db, options);
+      upgradeFrom8(db, options);
       finishMigration(db);
     });
   });
@@ -1319,6 +1345,11 @@ function ensureRuleKindTriggers(db: Store): void {
   `);
 }
 
+function upgradeFrom8(db: Store, options: MigrateOptions = {}): void {
+  migrateVehicleTree(db, schemaSql, triggersSql, triggersV9Sql, options.injectNode);
+  if (options.failAt === 'during_v9') throw new Error('forced upgrade failure');
+}
+
 function finishMigration(db: Store): void {
   db.run(`UPDATE schema_meta SET value = ? WHERE key = 'schema_version'`, [SCHEMA_VERSION]);
   db.exec(`PRAGMA user_version = ${Number(SCHEMA_VERSION)}`);
@@ -1910,6 +1941,7 @@ export function dropTriggers(db: Store): void {
 
 export function createTriggers(db: Store): void {
   db.exec(triggersSql);
+  db.exec(triggersV9Sql);
 }
 
 export function rethrowSqlite(error: unknown): never {
@@ -1964,6 +1996,9 @@ export function rethrowSqlite(error: unknown): never {
   }
   if (/UNIQUE constraint failed/i.test(message)) {
     throw new AppError(409, 'A record with that identity already exists.', 'conflict');
+  }
+  if (/vehicle node parent would cycle|subtree exceeds depth|parent is retired|parent is a different vehicle|parent does not exist|stable_key is immutable|retired only once|vehicle_id is immutable|event_seq must be the next integer/i.test(message)) {
+    throw new AppError(409, message, 'conflict');
   }
   if (/CHECK constraint failed/i.test(message)) {
     throw new AppError(400, 'The record violates a database constraint.', 'check_constraint');

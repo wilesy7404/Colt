@@ -239,7 +239,7 @@ test('a forced failure during the version 6 upgrade leaves the database at versi
   db.close();
 });
 
-test('a fresh database reaches schema version 8', () => {
+test('a fresh database reaches the current schema version', () => {
   const db = openDatabase(':memory:');
   assert.equal(schemaVersion(db), SCHEMA_VERSION);
   assert.equal(userVersion(db), Number(SCHEMA_VERSION));

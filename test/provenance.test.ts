@@ -296,8 +296,8 @@ test('torque carries its own provenance and an admin edit is a new revision', as
 test('a fresh database stores the 2004 lug citation as history and the approved 2003 revision as current', () => {
   const db = tempDb();
   const admin = actor(db, 'admin');
-  assert.equal(SCHEMA_VERSION, '8');
-  assert.equal((db.one(`SELECT value FROM schema_meta WHERE key = 'schema_version'`) as { value: string }).value, '8');
+  assert.equal(SCHEMA_VERSION, '9');
+  assert.equal((db.one(`SELECT value FROM schema_meta WHERE key = 'schema_version'`) as { value: string }).value, '9');
   const rows = lugRows(db);
   assert.equal(rows.length, 2);
   const v1 = rows.find((row) => row.revision === 'v1');
@@ -597,7 +597,7 @@ test('startup leaves the ac00880 lug-torque row as the only current revision', (
     ) VALUES (?, 'Wheel studs', NULL, 'wheel-stud', 'inspect_and_replace', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, '[]', '[]', ?, ?, ?, ?, 'none required', 'sealed_stud_set', 1, 'active', 0, ?, ?, ?)`,
     [newId(), WHEEL_STUD_PROCEDURE_SOURCE, WHEEL_STUD_PROCEDURE_REVISION, WHEEL_STUD_SOURCE_TYPE, WHEEL_STUD_POLICY_TEXT, admin.id, createdAt, createdAt],
   );
-  assert.equal((db.one(`SELECT value FROM schema_meta WHERE key = 'schema_version'`) as { value: string }).value, '8');
+  assert.equal((db.one(`SELECT value FROM schema_meta WHERE key = 'schema_version'`) as { value: string }).value, '9');
   db.exec(fs.readFileSync(new URL('./fixtures/seed-ac00880.sql', import.meta.url), 'utf8'));
   const loaded = lugRows(db);
   assert.equal(loaded.length, 1);
@@ -617,7 +617,7 @@ test('startup leaves the ac00880 lug-torque row as the only current revision', (
 
   const current = prepareDatabase(dbPath);
   migrate(current.db);
-  assert.equal((current.db.one(`SELECT value FROM schema_meta WHERE key = 'schema_version'`) as { value: string }).value, '8');
+  assert.equal((current.db.one(`SELECT value FROM schema_meta WHERE key = 'schema_version'`) as { value: string }).value, '9');
   const rows = lugRows(current.db);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].revision, 'v1');
@@ -637,11 +637,12 @@ test('startup leaves the ac00880 lug-torque row as the only current revision', (
   assert.equal(shown.id, rows[0].id);
   assert.equal(rows.some((row) => row.revision === 'v2'), false);
   assert.deepEqual(rows, before);
-  assert.deepEqual(auditSnapshot(current.db), beforeAudits);
+  const withoutTree = (rows: ReturnType<typeof auditSnapshot>) => rows.filter((row) => row.action !== 'vehicle_node_created');
+  assert.deepEqual(withoutTree(auditSnapshot(current.db)), withoutTree(beforeAudits));
   seedProvenance(current.db);
   assert.deepEqual(lugRows(current.db), before);
   assert.equal(lugRows(current.db).some((row) => row.revision === 'v2'), false);
-  assert.deepEqual(auditSnapshot(current.db), beforeAudits);
+  assert.deepEqual(withoutTree(auditSnapshot(current.db)), withoutTree(beforeAudits));
   current.db.close();
   fs.rmSync(directory, { recursive: true, force: true });
 });
@@ -689,6 +690,9 @@ test('equal created_at still resolves the current lug revision through the super
 
   const earlierId = newId();
   const laterId = newId();
+  // Two roots are a pre-v9 fork. The indexes forbid it; drop them to exercise the tiebreak fallback.
+  db.exec('DROP INDEX IF EXISTS idx_spec_values_one_root');
+  db.exec('DROP INDEX IF EXISTS idx_spec_values_supersedes');
   db.run(
     `INSERT INTO spec_values (
       id, value_key, revision, value_text, unit, source_type, source, approved_by, approved_on,
@@ -819,6 +823,9 @@ test('a forked spec keeps the newer created_at row as the only current row', () 
   const newerId = newId();
   const olderId = newId();
   const otherId = newId();
+  // Two roots are a pre-v9 fork. The indexes forbid it; drop them to exercise the tiebreak fallback.
+  db.exec('DROP INDEX IF EXISTS idx_spec_values_one_root');
+  db.exec('DROP INDEX IF EXISTS idx_spec_values_supersedes');
   const newerAt = '2026-12-14T00:00:02.000Z';
   const olderAt = '2026-12-14T00:00:01.000Z';
   // Insert the other key first, then the newer fork row, then the older one.
@@ -869,6 +876,9 @@ test('spec value backup restores rowid order and the same current revision', () 
   const firstId = newId();
   const secondId = newId();
   const olderId = newId();
+  // Two roots are a pre-v9 fork. The indexes forbid it; drop them to exercise the tiebreak fallback.
+  db.exec('DROP INDEX IF EXISTS idx_spec_values_one_root');
+  db.exec('DROP INDEX IF EXISTS idx_spec_values_supersedes');
   insertSampleSpec(db, {
     id: firstId,
     valueKey: 'SAMPLE_equal',
@@ -897,6 +907,8 @@ test('spec value backup restores rowid order and the same current revision', () 
   const snapshot = exportSnapshot(db);
   assert.deepEqual(snapshot.tables.spec_values.map((row) => row.id), beforeIds);
   const empty = openDatabase(':memory:');
+  empty.exec('DROP INDEX IF EXISTS idx_spec_values_one_root');
+  empty.exec('DROP INDEX IF EXISTS idx_spec_values_supersedes');
   restoreSnapshot(empty, snapshot, { actorUserId: null, note: 'SAMPLE spec row order' });
   const afterIds = (empty.many(`SELECT id FROM spec_values ORDER BY rowid`) as { id: string }[]).map((row) => row.id);
   assert.deepEqual(afterIds, beforeIds);
