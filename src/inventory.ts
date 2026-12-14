@@ -274,45 +274,14 @@ export function setPartCatalogNumber(db: Store, actor: User, id: string, catalog
   return mapPart(db, getPart(db, id));
 }
 
-export function openKit(db: Store, actor: User, kitId: string) {
+export function openKit(db: Store, _actor: User, kitId: string) {
   const kit = getKit(db, kitId);
   const part = getPart(db, kit.part_id);
-  if (kit.status !== 'sealed') throw new AppError(409, 'Only a sealed set can be opened.', 'conflict');
-  if (part.sealed_set_size !== 5) throw new AppError(409, 'This part is not a sealed set of five.', 'conflict');
-  const openedAt = nowIso();
-  const componentIds: string[] = [];
-  try {
-    withTransaction(db, () => {
-      for (let index = 1; index <= 5; index += 1) {
-        const componentId = newId();
-        componentIds.push(componentId);
-        db.run(
-          `INSERT INTO components (id, part_id, kit_id, status, physical_mark, notes, created_at, updated_at)
-           VALUES (?, ?, ?, 'in_stock', '', ?, ?, ?)`,
-        [componentId, part.id, kit.id, `Stud ${index} of sealed set ${kit.human_label}`, openedAt, openedAt]);
-      }
-      db.run(
-        `UPDATE kits SET status = 'opened', opened_at = ?, opened_by_user_id = ?, updated_at = ? WHERE id = ?`,
-      [openedAt, actor.id, openedAt, kit.id]);
-      db.run(
-        `INSERT INTO stock_movements (
-          id, part_id, kit_id, movement_type, quantity_delta, authorized_negative_exception, exception_reason,
-          maintenance_transaction_id, notes, actor_user_id, created_at
-        ) VALUES (?, ?, ?, 'open_kit', 0, 0, NULL, NULL, ?, ?, ?)`,
-      [newId(), part.id, kit.id, 'Opened sealed set. Stock quantity is unchanged until a committed transaction consumes it.', actor.id, openedAt]);
-      audit(db, {
-        actorUserId: actor.id,
-        action: 'kit_opened',
-        entityType: 'kit',
-        entityId: kit.id,
-        before: { status: 'sealed' },
-        after: { status: 'opened', componentIds },
-      });
-    });
-  } catch (error) {
-    rethrowSqlite(error);
+  if (part.kit_kind === 'sealed_stud_set') {
+    throw new AppError(409, 'A sealed stud bag is not opened into studs. It stays one set until a committed install.', 'no_stud_rows');
   }
-  return mapKit(db, getKit(db, kit.id));
+  if (kit.status !== 'sealed') throw new AppError(409, 'Only a sealed set can be opened.', 'conflict');
+  throw new AppError(409, 'This part is not opened into component rows.', 'conflict');
 }
 
 export function recordStockMovement(

@@ -20,6 +20,7 @@ export const TRIGGER_NAMES = [
   'audit_no_update',
   'transactions_committed_immutable',
   'components_kit_immutable',
+  'components_reject_stud_pieces',
   'components_match_kit',
   'components_require_kit_for_sealed_parts',
   'baselines_require_committed',
@@ -415,6 +416,83 @@ function upgradeInventory(db: Store): void {
   db.exec('CREATE INDEX IF NOT EXISTS idx_stock_unit ON stock_movements(stock_unit_id)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_stock_events_unit ON stock_events(stock_unit_id)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_stock_events_kit ON stock_events(kit_id)');
+  const inspectionColumns = db.many<{ name: string }>('PRAGMA table_info(inspections)');
+  if (!inspectionColumns.some((column) => column.name === 'kit_id')) {
+    db.exec('ALTER TABLE inspections ADD COLUMN kit_id TEXT REFERENCES kits(id)');
+  }
+  db.exec(`
+    CREATE TABLE installations_v6 (
+      id TEXT PRIMARY KEY,
+      component_id TEXT REFERENCES components(id),
+      kit_id TEXT REFERENCES kits(id),
+      vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
+      position TEXT NOT NULL,
+      installed_at TEXT NOT NULL,
+      installed_by_user_id TEXT NOT NULL REFERENCES users(id),
+      lap_reading REAL,
+      engine_hours_reading REAL,
+      measurements_json TEXT NOT NULL DEFAULT '{}',
+      procedure_source TEXT NOT NULL DEFAULT '',
+      procedure_revision TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL CHECK (status IN ('active', 'superseded')),
+      maintenance_transaction_id TEXT NOT NULL REFERENCES maintenance_transactions(id),
+      created_at TEXT NOT NULL,
+      CHECK (component_id IS NOT NULL OR kit_id IS NOT NULL)
+    )
+  `);
+  db.exec(`
+    INSERT INTO installations_v6 (
+      id, component_id, kit_id, vehicle_id, position, installed_at, installed_by_user_id, lap_reading,
+      engine_hours_reading, measurements_json, procedure_source, procedure_revision, notes, status,
+      maintenance_transaction_id, created_at
+    )
+    SELECT
+      id, component_id, NULL, vehicle_id, position, installed_at, installed_by_user_id, lap_reading,
+      engine_hours_reading, measurements_json, procedure_source, procedure_revision, notes, status,
+      maintenance_transaction_id, created_at
+    FROM installations
+  `);
+  db.exec('DROP TABLE installations');
+  db.exec('ALTER TABLE installations_v6 RENAME TO installations');
+  db.exec(`
+    CREATE UNIQUE INDEX idx_installations_one_active_per_position
+    ON installations(vehicle_id, position)
+    WHERE status = 'active'
+  `);
+  db.exec(`
+    CREATE TABLE removals_v6 (
+      id TEXT PRIMARY KEY,
+      installation_id TEXT NOT NULL REFERENCES installations(id),
+      component_id TEXT REFERENCES components(id),
+      kit_id TEXT REFERENCES kits(id),
+      removed_at TEXT NOT NULL,
+      removed_by_user_id TEXT NOT NULL REFERENCES users(id),
+      lap_reading REAL,
+      engine_hours_reading REAL,
+      reason TEXT NOT NULL,
+      disposition TEXT NOT NULL CHECK (
+        disposition IN ('reused', 'failed', 'scrapped', 'inspected', 'retained_as_evidence', 'unknown')
+      ),
+      failure_evidence_notes TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      maintenance_transaction_id TEXT NOT NULL REFERENCES maintenance_transactions(id),
+      created_at TEXT NOT NULL,
+      CHECK (component_id IS NOT NULL OR kit_id IS NOT NULL)
+    )
+  `);
+  db.exec(`
+    INSERT INTO removals_v6 (
+      id, installation_id, component_id, kit_id, removed_at, removed_by_user_id, lap_reading, engine_hours_reading,
+      reason, disposition, failure_evidence_notes, notes, maintenance_transaction_id, created_at
+    )
+    SELECT
+      id, installation_id, component_id, NULL, removed_at, removed_by_user_id, lap_reading, engine_hours_reading,
+      reason, disposition, failure_evidence_notes, notes, maintenance_transaction_id, created_at
+    FROM removals
+  `);
+  db.exec('DROP TABLE removals');
+  db.exec('ALTER TABLE removals_v6 RENAME TO removals');
   dropTriggers(db);
   db.exec(triggersSql);
 }
@@ -468,6 +546,9 @@ export function rethrowSqlite(error: unknown): never {
   }
   if (/sealed set is full/i.test(message)) {
     throw new AppError(409, 'That sealed set is already full. Studs from another set cannot be mixed in.', 'kit_full');
+  }
+  if (/no per-stud rows/i.test(message)) {
+    throw new AppError(409, 'A sealed stud bag has no per-stud rows.', 'no_stud_rows');
   }
   if (/loose untracked components/i.test(message)) {
     throw new AppError(409, 'Sealed-set parts cannot be stored as loose components.', 'kit_required');

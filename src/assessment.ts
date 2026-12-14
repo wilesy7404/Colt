@@ -181,6 +181,7 @@ function latestStudInspection(
      WHERE i.rule_id = ?
        AND i.vehicle_id = ?
        AND i.component_id IS NULL
+       AND i.kit_id IS NULL
        AND i.result = 'fail'
        AND NOT EXISTS (SELECT 1 FROM inspection_resolutions r WHERE r.inspection_id = i.id)
      ORDER BY i.performed_at DESC, i.created_at DESC
@@ -195,29 +196,21 @@ function latestStudInspection(
      FROM inspections
      WHERE inspections.rule_id = ?
        AND inspections.vehicle_id = ?
-       AND inspections.component_id IN (
-         SELECT i.component_id
-         FROM installations i
-         JOIN components c ON c.id = i.component_id
-         WHERE i.vehicle_id = ?
-           AND i.status = 'active'
-           AND i.position LIKE ?
-           AND c.kit_id = ?
-       )
+       AND inspections.kit_id = ?
      ORDER BY inspections.performed_at DESC, inspections.created_at DESC
      LIMIT 1`,
-    [ruleId, vehicleId, vehicleId, `${corner}-%`, kitId],
+    [ruleId, vehicleId, kitId],
   );
 }
 
 function activeKitIds(db: Store, vehicleId: string, corner: string): string[] {
   const rows = many<{ kit_id: string | null }>(
     db,
-    `SELECT DISTINCT c.kit_id AS kit_id
+    `SELECT DISTINCT COALESCE(i.kit_id, c.kit_id) AS kit_id
      FROM installations i
-     JOIN components c ON c.id = i.component_id
-     WHERE i.vehicle_id = ? AND i.status = 'active' AND i.position LIKE ?`,
-    [vehicleId, `${corner}-%`],
+     LEFT JOIN components c ON c.id = i.component_id
+     WHERE i.vehicle_id = ? AND i.status = 'active' AND (i.position = ? OR i.position LIKE ?)`,
+    [vehicleId, corner, `${corner}-%`],
   );
   return rows.map((row) => row.kit_id).filter((id): id is string => Boolean(id));
 }

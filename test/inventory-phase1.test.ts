@@ -4,7 +4,7 @@ import { assessVehicle } from '../src/assessment.ts';
 import { checksumTables, exportSnapshot, restoreSnapshot, type Snapshot } from '../src/backup.ts';
 import { newId, openDatabase } from '../src/db.ts';
 import { AppError } from '../src/errors.ts';
-import { createKit, createPart, listParts, onHand, openKit, recordStockMovement, sealedCount } from '../src/inventory.ts';
+import { createKit, createPart, listParts, onHand, recordStockMovement, sealedCount } from '../src/inventory.ts';
 import {
   consumeCounted,
   consumeSealedKit,
@@ -99,13 +99,18 @@ test('wheel-stud reorder warns at 4 or fewer sealed bags and ignores loose studs
   }
   assert.equal(sealedCount(db, studs.id), 4);
   assert.equal(view(db, studs.id).reorderWarning, true);
-  const fifth = createKit(db, admin, { partId: studs.id, humanLabel: 'BAG-5', location: '', notes: '' });
+  createKit(db, admin, { partId: studs.id, humanLabel: 'BAG-5', location: '', notes: '' });
   assert.equal(view(db, studs.id).reorderWarning, false);
-  openKit(db, admin, fifth.id);
-  assert.equal(sealedCount(db, studs.id), 4);
-  assert.equal((db.one('SELECT COUNT(*) AS c FROM components WHERE kit_id = ?', [fifth.id]) as { c: number }).c, 5);
-  assert.equal(view(db, studs.id).reorderWarning, true);
-  assert.equal(view(db, studs.id).sealedSetCount, 4);
+  assert.equal(sealedCount(db, studs.id), 5);
+  assert.throws(() => {
+    db.run(
+      `INSERT INTO components (id, part_id, kit_id, status, physical_mark, notes, created_at, updated_at)
+       VALUES (?, ?, NULL, 'in_stock', '', '', 't', 't')`,
+      [newId(), studs.id],
+    );
+  }, /no per-stud rows|loose untracked/);
+  assert.equal(view(db, studs.id).sealedSetCount, 5);
+  assert.equal(view(db, studs.id).reorderWarning, false);
 
   const blank = countedPart(db, 'FIXTURE-BLANK');
   assert.equal(blank.reorderWarning, null);

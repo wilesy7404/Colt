@@ -453,47 +453,14 @@ export function assertIntegrity(db: Store): void {
      HAVING COUNT(c.id) > p.sealed_set_size`,
   );
   if (overfull) throw new AppError(400, 'Restore overfills a sealed set.', 'backup_integrity');
-  const loose = one(
+  const studPiece = one(
     db,
     `SELECT c.id AS id
      FROM components c
      JOIN parts p ON p.id = c.part_id
-     WHERE p.sealed_set_size IS NOT NULL AND c.kit_id IS NULL`,
+     WHERE p.kit_kind = 'sealed_stud_set'`,
   );
-  if (loose) throw new AppError(400, 'Restore contains a loose component for a sealed-set part.', 'backup_integrity');
-  const openedCount = one(
-    db,
-    `SELECT k.id AS id
-     FROM kits k
-     JOIN parts p ON p.id = k.part_id
-     LEFT JOIN components c ON c.kit_id = k.id
-     WHERE p.kit_kind = 'sealed_stud_set'
-       AND (
-         k.status = 'opened'
-         OR (
-           k.status IN ('consumed', 'scrapped')
-           AND EXISTS (SELECT 1 FROM stock_movements m WHERE m.kit_id = k.id AND m.movement_type = 'open_kit')
-         )
-       )
-     GROUP BY k.id
-     HAVING COUNT(c.id) != 5`,
-  );
-  if (openedCount) {
-    throw new AppError(400, 'Restore has an opened stud set that does not contain exactly five studs.', 'backup_integrity');
-  }
-  const sealedCount = one(
-    db,
-    `SELECT k.id AS id
-     FROM kits k
-     JOIN parts p ON p.id = k.part_id
-     LEFT JOIN components c ON c.kit_id = k.id
-     WHERE p.kit_kind = 'sealed_stud_set' AND k.status = 'sealed'
-     GROUP BY k.id
-     HAVING COUNT(c.id) != 0`,
-  );
-  if (sealedCount) {
-    throw new AppError(400, 'Restore has a sealed stud set that already contains loose studs.', 'backup_integrity');
-  }
+  if (studPiece) throw new AppError(400, 'Restore contains a per-stud row for a sealed bag.', 'backup_integrity');
   const consumed = one(
     db,
     `SELECT k.id AS id

@@ -75,29 +75,21 @@ test('sealed stud sets are locked to five and cannot be mixed or loosened', () =
   });
   const { admin, part, kit } = studFixture(db, 'schema');
   assert.equal(part.sealedSetSize, 5);
-  assert.equal(kit.components.length, 5);
-  assert.equal(new Set(kit.components.map((component) => component.partId)).size, 1);
+  assert.equal(kit.components.length, 0);
   assert.equal(onHand(db, part.id), 1);
-  const extra = newId();
   assert.throws(() => {
     db.run(
       `INSERT INTO components (id, part_id, kit_id, status, physical_mark, notes, created_at, updated_at)
        VALUES (?, ?, ?, 'in_stock', '', '', 't', 't')`,
-    [extra, part.id, kit.id]);
-  }, /sealed set is full/);
+    [newId(), part.id, kit.id]);
+  }, /no per-stud rows/);
   assert.throws(() => {
     db.run(
       `INSERT INTO components (id, part_id, kit_id, status, physical_mark, notes, created_at, updated_at)
        VALUES (?, ?, NULL, 'in_stock', '', '', 't', 't')`,
     [newId(), part.id]);
-  }, /loose untracked/);
-  const other = createKit(db, admin, { partId: part.id, humanLabel: 'SET-other', location: '', notes: '' });
-  assert.throws(() => {
-    db.run('UPDATE components SET kit_id = ? WHERE id = ?', [other.id, kit.components[0].id]);
-  }, /immutable/);
-  assert.throws(() => {
-    db.run('DELETE FROM components WHERE id = ?', [kit.components[0].id]);
-  }, /cannot be deleted/);
+  }, /no per-stud rows|loose untracked/);
+  createKit(db, admin, { partId: part.id, humanLabel: 'SET-other', location: '', notes: '' });
   assert.equal(onHand(db, part.id), 2);
   db.close();
 });

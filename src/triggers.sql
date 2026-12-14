@@ -84,6 +84,14 @@ BEGIN
   SELECT RAISE(ABORT, 'component kit identity is immutable and studs cannot move between sets');
 END;
 
+CREATE TRIGGER components_reject_stud_pieces
+BEFORE INSERT ON components
+FOR EACH ROW
+WHEN (SELECT kit_kind FROM parts WHERE id = NEW.part_id) = 'sealed_stud_set'
+BEGIN
+  SELECT RAISE(ABORT, 'sealed stud bags have no per-stud rows');
+END;
+
 CREATE TRIGGER components_match_kit
 BEFORE INSERT ON components
 FOR EACH ROW

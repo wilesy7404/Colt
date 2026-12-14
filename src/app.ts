@@ -321,6 +321,7 @@ function buildRoutes(): Route[] {
             sessionId: optionalId(obj, 'sessionId'),
             ruleId: optionalId(obj, 'ruleId'),
             componentId: optionalId(obj, 'componentId'),
+            kitId: optionalId(obj, 'kitId'),
             inspectionKind: reqString(obj, 'inspectionKind'),
             result: reqString(obj, 'result'),
             measurements: measurements && typeof measurements === 'object' && !Array.isArray(measurements) ? measurements as Record<string, unknown> : {},

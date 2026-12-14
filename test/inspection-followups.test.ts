@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { assessVehicle } from '../src/assessment.ts';
-import { createKit, openKit } from '../src/inventory.ts';
+import { createKit } from '../src/inventory.ts';
 import {
   commitTransaction,
   createDraftTransaction,
@@ -19,7 +19,6 @@ test('a replaced set stays unknown under inspect and inspect_and_replace until i
     const db = tempDb();
     const { admin, vehicle, rule, kit, part } = studFixture(db, action);
     db.run(`UPDATE maintenance_rules SET action = ? WHERE id = ?`, [action, rule.id]);
-    const oldIds = kit.components.map((component) => component.id);
     commitTransaction(
       db,
       admin,
@@ -45,7 +44,7 @@ test('a replaced set stays unknown under inspect and inspect_and_replace until i
       eventId: null,
       sessionId: null,
       ruleId: rule.id,
-      componentId: oldIds[0],
+      kitId: kit.id,
       inspectionKind: 'component',
       result: 'pass',
       measurements: {},
@@ -53,11 +52,7 @@ test('a replaced set stays unknown under inspect and inspect_and_replace until i
       performedAt: '2020-03-01T00:00:00.000Z',
       maintenanceTransactionId: null,
     });
-    const secondKit = openKit(
-      db,
-      admin,
-      createKit(db, admin, { partId: part.id, humanLabel: `SET-${action}-b`, location: 'cabinet', notes: '' }).id,
-    );
+    const secondKit = createKit(db, admin, { partId: part.id, humanLabel: `SET-${action}-b`, location: 'cabinet', notes: '' });
     commitTransaction(
       db,
       admin,
@@ -68,11 +63,6 @@ test('a replaced set stays unknown under inspect and inspect_and_replace until i
         kind: 'replacement',
         payload: {
           ...studPayload(secondKit, admin.id, { lapReading: 20, engineHoursReading: 1 }),
-          studs: secondKit.components.map((component, index) => ({
-            index: index + 1,
-            componentId: component.id,
-            oldComponentId: oldIds[index],
-          })),
           removalReason: 'Replaced',
           disposition: 'scrapped',
         },
@@ -89,7 +79,7 @@ test('a replaced set stays unknown under inspect and inspect_and_replace until i
       eventId: null,
       sessionId: null,
       ruleId: rule.id,
-      componentId: secondKit.components[0].id,
+      kitId: secondKit.id,
       inspectionKind: 'component',
       result: 'pass',
       measurements: {},
@@ -122,11 +112,7 @@ test('a car-level failure stays in force after replacement until an administrato
       }).id,
     );
     for (const corner of CORNERS.filter((item) => item !== 'LF')) {
-      const opened = openKit(
-        db,
-        admin,
-        createKit(db, admin, { partId: part.id, humanLabel: `SET-resolve-${corner}`, location: 'cabinet', notes: '' }).id,
-      );
+      const opened = createKit(db, admin, { partId: part.id, humanLabel: `SET-resolve-${corner}`, location: 'cabinet', notes: '' });
       commitTransaction(
         db,
         admin,
@@ -166,12 +152,7 @@ test('a car-level failure stays in force after replacement until an administrato
     assert.equal(blocked.readiness.blocksReady, true);
     assert.equal(blocked.readiness.status, 'failed_inspection');
 
-    const oldIds = kit.components.map((component) => component.id);
-    const replacement = openKit(
-      db,
-      admin,
-      createKit(db, admin, { partId: part.id, humanLabel: 'SET-resolve-new-lf', location: 'cabinet', notes: '' }).id,
-    );
+    const replacement = createKit(db, admin, { partId: part.id, humanLabel: 'SET-resolve-new-lf', location: 'cabinet', notes: '' });
     commitTransaction(
       db,
       admin,
@@ -182,11 +163,6 @@ test('a car-level failure stays in force after replacement until an administrato
         kind: 'replacement',
         payload: {
           ...studPayload(replacement, admin.id, { lapReading: 10, engineHoursReading: 1 }),
-          studs: replacement.components.map((component, index) => ({
-            index: index + 1,
-            componentId: component.id,
-            oldComponentId: oldIds[index],
-          })),
           removalReason: 'Replaced',
           disposition: 'scrapped',
         },
@@ -211,7 +187,7 @@ test('a car-level failure stays in force after replacement until an administrato
       eventId: null,
       sessionId: null,
       ruleId: rule.id,
-      componentId: oldIds[0],
+      kitId: kit.id,
       inspectionKind: 'component',
       result: 'pass',
       measurements: {},
@@ -233,7 +209,7 @@ test('a car-level failure stays in force after replacement until an administrato
         eventId: null,
         sessionId: null,
         ruleId: rule.id,
-        componentId: entry.kit.components[0].id,
+        kitId: entry.kit.id,
         inspectionKind: 'component',
         result: 'pass',
         measurements: {},
@@ -268,7 +244,7 @@ function installCorners(
   vehicleId: string,
   ruleId: string,
   partId: string,
-  opened: { id: string; components: { id: string }[] },
+  opened: { id: string },
   performedAt: string,
 ) {
   const kits = [{ corner: 'LF' as const, kit: opened }];
@@ -284,7 +260,7 @@ function installCorners(
     }).id,
   );
   for (const corner of CORNERS.filter((item) => item !== 'LF')) {
-    const kit = openKit(db, admin, createKit(db, admin, { partId, humanLabel: `SET-${corner}-${performedAt}`, location: 'cabinet', notes: '' }).id);
+    const kit = createKit(db, admin, { partId, humanLabel: `SET-${corner}-${performedAt}`, location: 'cabinet', notes: '' });
     commitTransaction(
       db,
       admin,
@@ -308,12 +284,7 @@ test('sets removed before the failure cannot resolve it, and the rejection is au
   db.run(`UPDATE maintenance_rules SET action = 'inspect' WHERE id = ?`, [rule.id]);
   const installed = installCorners(db, admin, vehicle.id, rule.id, part.id, kit, '2020-01-01T00:00:00.000Z');
   const replacements = installed.map((entry) => {
-    const next = openKit(
-      db,
-      admin,
-      createKit(db, admin, { partId: part.id, humanLabel: `SET-early-${entry.corner}`, location: 'cabinet', notes: '' }).id,
-    );
-    const oldIds = entry.kit.components.map((component) => component.id);
+    const next = createKit(db, admin, { partId: part.id, humanLabel: `SET-early-${entry.corner}`, location: 'cabinet', notes: '' });
     commitTransaction(
       db,
       admin,
@@ -324,11 +295,6 @@ test('sets removed before the failure cannot resolve it, and the rejection is au
         kind: 'replacement',
         payload: {
           ...studPayload(next, admin.id, { wheel: entry.corner, lapReading: 0, engineHoursReading: 0, performedAt: '2020-02-01T00:00:00.000Z' }),
-          studs: next.components.map((component, index) => ({
-            index: index + 1,
-            componentId: component.id,
-            oldComponentId: oldIds[index],
-          })),
           removalReason: 'Early',
           disposition: 'scrapped',
         },
@@ -392,12 +358,7 @@ test('a valid replaced-set resolve leaves the new sets unknown until they pass',
     maintenanceTransactionId: null,
   }) as { id: string };
   const replacements = installed.map((entry) => {
-    const next = openKit(
-      db,
-      admin,
-      createKit(db, admin, { partId: part.id, humanLabel: `SET-after-${entry.corner}`, location: 'cabinet', notes: '' }).id,
-    );
-    const oldIds = entry.kit.components.map((component) => component.id);
+    const next = createKit(db, admin, { partId: part.id, humanLabel: `SET-after-${entry.corner}`, location: 'cabinet', notes: '' });
     commitTransaction(
       db,
       admin,
@@ -408,11 +369,6 @@ test('a valid replaced-set resolve leaves the new sets unknown until they pass',
         kind: 'replacement',
         payload: {
           ...studPayload(next, admin.id, { wheel: entry.corner, lapReading: 10, engineHoursReading: 1, performedAt: '2020-04-01T00:00:00.000Z' }),
-          studs: next.components.map((component, index) => ({
-            index: index + 1,
-            componentId: component.id,
-            oldComponentId: oldIds[index],
-          })),
           removalReason: 'After the failure',
           disposition: 'scrapped',
         },
@@ -434,7 +390,7 @@ test('a valid replaced-set resolve leaves the new sets unknown until they pass',
       eventId: null,
       sessionId: null,
       ruleId: rule.id,
-      componentId: entry.kit.components[0].id,
+      kitId: entry.kit.id,
       inspectionKind: 'component',
       result: 'pass',
       measurements: {},

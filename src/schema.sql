@@ -260,7 +260,8 @@ CREATE TABLE components (
 
 CREATE TABLE installations (
   id TEXT PRIMARY KEY,
-  component_id TEXT NOT NULL REFERENCES components(id),
+  component_id TEXT REFERENCES components(id),
+  kit_id TEXT REFERENCES kits(id),
   vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
   position TEXT NOT NULL,
   installed_at TEXT NOT NULL,
@@ -273,10 +274,11 @@ CREATE TABLE installations (
   notes TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL CHECK (status IN ('active', 'superseded')),
   maintenance_transaction_id TEXT NOT NULL REFERENCES maintenance_transactions(id),
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  CHECK (component_id IS NOT NULL OR kit_id IS NOT NULL)
 );
 
--- One active component per vehicle position. A second stud set at the same corner cannot stay active.
+-- One active set per vehicle position. A second stud bag at the same corner cannot stay active.
 CREATE UNIQUE INDEX idx_installations_one_active_per_position
 ON installations(vehicle_id, position)
 WHERE status = 'active';
@@ -284,7 +286,8 @@ WHERE status = 'active';
 CREATE TABLE removals (
   id TEXT PRIMARY KEY,
   installation_id TEXT NOT NULL REFERENCES installations(id),
-  component_id TEXT NOT NULL REFERENCES components(id),
+  component_id TEXT REFERENCES components(id),
+  kit_id TEXT REFERENCES kits(id),
   removed_at TEXT NOT NULL,
   removed_by_user_id TEXT NOT NULL REFERENCES users(id),
   lap_reading REAL,
@@ -296,7 +299,8 @@ CREATE TABLE removals (
   failure_evidence_notes TEXT NOT NULL DEFAULT '',
   notes TEXT NOT NULL DEFAULT '',
   maintenance_transaction_id TEXT NOT NULL REFERENCES maintenance_transactions(id),
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  CHECK (component_id IS NOT NULL OR kit_id IS NOT NULL)
 );
 
 CREATE TABLE sessions (
@@ -322,6 +326,7 @@ CREATE TABLE inspections (
   session_id TEXT REFERENCES sessions(id),
   rule_id TEXT REFERENCES maintenance_rules(id),
   component_id TEXT REFERENCES components(id),
+  kit_id TEXT REFERENCES kits(id),
   inspection_kind TEXT NOT NULL CHECK (inspection_kind IN ('pre_event', 'pre_session', 'component', 'other')),
   result TEXT NOT NULL CHECK (result IN ('pass', 'fail', 'incomplete', 'unknown')),
   measurements_json TEXT NOT NULL DEFAULT '{}',

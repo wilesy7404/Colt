@@ -180,10 +180,7 @@ export function kitHasInstallEvent(db: Store, kitId: string): boolean {
   if (event) return true;
   const installed = one(
     db,
-    `SELECT i.id AS id
-     FROM installations i
-     JOIN components c ON c.id = i.component_id
-     WHERE c.kit_id = ?`,
+    `SELECT id FROM installations WHERE kit_id = ?`,
     [kitId],
   );
   return Boolean(installed);
