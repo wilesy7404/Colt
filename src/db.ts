@@ -1,10 +1,11 @@
 import fs from 'node:fs';
+import { insertCategoryRows } from './category-seed.ts';
 import { AppError } from './errors.ts';
 import { openSqlite, type Store } from './data/sqlite-store.ts';
 
 export type { Store } from './data/sqlite-store.ts';
 
-export const SCHEMA_VERSION = '5';
+export const SCHEMA_VERSION = '6';
 
 export const TRIGGER_NAMES = [
   'components_no_delete',
@@ -27,6 +28,14 @@ export const TRIGGER_NAMES = [
   'stock_no_silent_negative',
   'spec_values_no_delete',
   'spec_values_no_update',
+  'sessions_no_delete',
+  'sessions_append_only',
+  'defects_no_delete',
+  'checklist_templates_no_delete',
+  'checklist_template_items_no_delete',
+  'checklist_runs_no_delete',
+  'checklist_run_items_no_delete',
+  'parts_tracking_matches_category',
 ] as const;
 
 const schemaSql = fs.readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
@@ -48,7 +57,7 @@ export function openUnmigrated(dbPath: string): Store {
   return openSqlite(dbPath);
 }
 
-export type MigrateOptions = { failAt?: 'after_drop_parts' };
+export type MigrateOptions = { failAt?: 'after_drop_parts' | 'after_v6_categories' };
 
 export function migrate(db: Store, options: MigrateOptions = {}): void {
   const existing = db.one<{ name: string }>(
@@ -71,6 +80,16 @@ export function migrate(db: Store, options: MigrateOptions = {}): void {
       withTransaction(db, () => {
         if (version.value === '3') upgradeFrom3(db);
         ensureRuleKind(db);
+        upgradeFrom5(db, options);
+        finishMigration(db);
+      }),
+    );
+    return;
+  }
+  if (version?.value === '5') {
+    withForeignKeysOff(db, () =>
+      withTransaction(db, () => {
+        upgradeFrom5(db, options);
         finishMigration(db);
       }),
     );
@@ -180,6 +199,7 @@ function upgradeFrom2(db: Store, options: MigrateOptions = {}): void {
       `);
       upgradeFrom3(db);
       ensureRuleKind(db);
+      upgradeFrom5(db, options);
       finishMigration(db);
     });
   });
@@ -191,6 +211,312 @@ function ensureRuleKind(db: Store): void {
     db.exec(`ALTER TABLE maintenance_rules ADD COLUMN rule_kind TEXT NOT NULL DEFAULT 'vehicle'`);
   }
 }
+
+function upgradeFrom5(db: Store, options: MigrateOptions = {}): void {
+  const categories = db.one<{ name: string }>(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'component_categories'",
+  );
+  if (!categories) {
+    db.exec(`
+      CREATE TABLE component_categories (
+        id TEXT PRIMARY KEY,
+        group_key TEXT NOT NULL,
+        name TEXT NOT NULL,
+        spec_category TEXT NOT NULL CHECK (
+          spec_category IN (
+            'brake_pad', 'brake_rotor', 'filter', 'spare', 'brake_fluid', 'engine_oil', 'other_fluid', 'tire', 'other'
+          )
+        ),
+        tracking_class TEXT CHECK (
+          tracking_class IS NULL OR tracking_class IN ('sealed_kit', 'counted', 'bulk', 'serialized')
+        ),
+        description TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        CHECK (
+          (spec_category = 'other' AND tracking_class IS NULL)
+          OR (spec_category = 'brake_pad' AND tracking_class = 'counted')
+          OR (spec_category = 'brake_rotor' AND tracking_class = 'counted')
+          OR (spec_category = 'filter' AND tracking_class = 'counted')
+          OR (spec_category = 'spare' AND tracking_class = 'counted')
+          OR (spec_category = 'brake_fluid' AND tracking_class = 'bulk')
+          OR (spec_category = 'engine_oil' AND tracking_class = 'bulk')
+          OR (spec_category = 'other_fluid' AND tracking_class = 'bulk')
+          OR (spec_category = 'tire' AND tracking_class = 'serialized')
+        )
+      )
+    `);
+  }
+  insertCategoryRows(db, nowIso());
+  if (options.failAt === 'after_v6_categories') {
+    throw new Error('forced upgrade failure');
+  }
+  const partColumns = db.many<{ name: string }>('PRAGMA table_info(parts)');
+  if (!partColumns.some((column) => column.name === 'category_id')) {
+    db.exec('ALTER TABLE parts ADD COLUMN category_id TEXT REFERENCES component_categories(id)');
+  }
+  if (!partColumns.some((column) => column.name === 'tracking_class')) {
+    db.exec(`ALTER TABLE parts ADD COLUMN tracking_class TEXT CHECK (
+      tracking_class IS NULL OR tracking_class IN ('counted', 'bulk', 'serialized')
+    )`);
+  }
+  const stockColumns = db.many<{ name: string }>('PRAGMA table_info(stock_movements)');
+  if (!stockColumns.some((column) => column.name === 'catalog_number_snapshot')) {
+    db.exec('ALTER TABLE stock_movements ADD COLUMN catalog_number_snapshot TEXT');
+  }
+  rebuildRulesForProposed(db);
+  rebuildSessionsForUsageLog(db);
+  rebuildDefectsForCategory(db);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS checklist_templates (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      notes TEXT NOT NULL DEFAULT '',
+      active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+      created_by_user_id TEXT NOT NULL REFERENCES users(id),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    )
+  `);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS checklist_template_items (
+      id TEXT PRIMARY KEY,
+      template_id TEXT NOT NULL REFERENCES checklist_templates(id),
+      sort_order INTEGER NOT NULL,
+      prompt TEXT NOT NULL,
+      safety_critical INTEGER NOT NULL CHECK (safety_critical IN (0, 1)),
+      category_id TEXT REFERENCES component_categories(id),
+      created_at TEXT NOT NULL
+    )
+  `);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS checklist_runs (
+      id TEXT PRIMARY KEY,
+      template_id TEXT NOT NULL REFERENCES checklist_templates(id),
+      event_id TEXT NOT NULL REFERENCES events(id),
+      vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
+      status TEXT NOT NULL CHECK (status IN ('in_progress', 'completed')),
+      client_request_id TEXT NOT NULL UNIQUE,
+      created_by_user_id TEXT NOT NULL REFERENCES users(id),
+      created_at TEXT NOT NULL,
+      completed_at TEXT
+    )
+  `);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS checklist_run_items (
+      id TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL REFERENCES checklist_runs(id),
+      template_item_id TEXT NOT NULL REFERENCES checklist_template_items(id),
+      result TEXT NOT NULL CHECK (result IN ('pending', 'pass', 'fail', 'not_checked')),
+      notes TEXT NOT NULL DEFAULT '',
+      signed_by_user_id TEXT REFERENCES users(id),
+      signed_at TEXT,
+      UNIQUE (run_id, template_item_id)
+    )
+  `);
+  db.exec(V6_TRIGGERS_SQL);
+}
+
+function rebuildRulesForProposed(db: Store): void {
+  const columns = db.many<{ name: string }>('PRAGMA table_info(maintenance_rules)');
+  if (columns.length === 0) return;
+  db.exec('DROP TABLE IF EXISTS maintenance_rules_v6');
+  db.exec(`
+    CREATE TABLE maintenance_rules_v6 (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      part_id TEXT REFERENCES parts(id),
+      category TEXT NOT NULL DEFAULT '',
+      action TEXT NOT NULL CHECK (action IN ('inspect', 'replace', 'inspect_and_replace')),
+      lap_interval REAL CHECK (lap_interval IS NULL OR lap_interval >= 0),
+      engine_hour_interval REAL CHECK (engine_hour_interval IS NULL OR engine_hour_interval >= 0),
+      calendar_interval_days INTEGER CHECK (calendar_interval_days IS NULL OR calendar_interval_days >= 0),
+      warning_threshold_laps REAL CHECK (warning_threshold_laps IS NULL OR warning_threshold_laps >= 0),
+      warning_threshold_hours REAL CHECK (warning_threshold_hours IS NULL OR warning_threshold_hours >= 0),
+      warning_threshold_days INTEGER CHECK (warning_threshold_days IS NULL OR warning_threshold_days >= 0),
+      critical_threshold_laps REAL CHECK (critical_threshold_laps IS NULL OR critical_threshold_laps >= 0),
+      critical_threshold_hours REAL CHECK (critical_threshold_hours IS NULL OR critical_threshold_hours >= 0),
+      critical_threshold_days INTEGER CHECK (critical_threshold_days IS NULL OR critical_threshold_days >= 0),
+      required_measurements_json TEXT NOT NULL DEFAULT '[]',
+      required_signoffs_json TEXT NOT NULL DEFAULT '[]',
+      procedure_source TEXT NOT NULL CHECK (length(trim(procedure_source)) > 0),
+      procedure_revision TEXT NOT NULL CHECK (length(trim(procedure_revision)) > 0),
+      source_type TEXT NOT NULL CHECK (source_type IN (
+        'team policy',
+        'team policy (community research)',
+        'community research',
+        'owner manual',
+        'sanctioning body rule',
+        'failure investigation',
+        'Colton decision 2026-10-25 (relayed by Sarg)',
+        'unspecified'
+      )),
+      policy_text TEXT NOT NULL DEFAULT '',
+      life_requirement TEXT NOT NULL DEFAULT 'not stated' CHECK (life_requirement IN ('not stated', 'none required')),
+      rule_kind TEXT NOT NULL DEFAULT 'vehicle' CHECK (rule_kind IN ('vehicle', 'sealed_stud_set')),
+      safety_critical INTEGER NOT NULL DEFAULT 0 CHECK (safety_critical IN (0, 1)),
+      rule_status TEXT NOT NULL DEFAULT 'draft' CHECK (rule_status IN ('draft', 'proposed', 'active', 'retired')),
+      illustrative_draft INTEGER NOT NULL DEFAULT 0 CHECK (illustrative_draft IN (0, 1)),
+      created_by_user_id TEXT NOT NULL REFERENCES users(id),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      CHECK (illustrative_draft = 0 OR rule_status = 'draft')
+    )
+  `);
+  db.exec(`
+    INSERT INTO maintenance_rules_v6 (
+      id, name, part_id, category, action, lap_interval, engine_hour_interval, calendar_interval_days,
+      warning_threshold_laps, warning_threshold_hours, warning_threshold_days,
+      critical_threshold_laps, critical_threshold_hours, critical_threshold_days,
+      required_measurements_json, required_signoffs_json, procedure_source, procedure_revision,
+      source_type, policy_text, life_requirement, rule_kind, safety_critical, rule_status, illustrative_draft,
+      created_by_user_id, created_at, updated_at
+    )
+    SELECT
+      id, name, part_id, category, action, lap_interval, engine_hour_interval, calendar_interval_days,
+      warning_threshold_laps, warning_threshold_hours, warning_threshold_days,
+      critical_threshold_laps, critical_threshold_hours, critical_threshold_days,
+      required_measurements_json, required_signoffs_json, procedure_source, procedure_revision,
+      source_type, policy_text, life_requirement, rule_kind, safety_critical, rule_status, illustrative_draft,
+      created_by_user_id, created_at, updated_at
+    FROM maintenance_rules
+  `);
+  db.exec('DROP TABLE maintenance_rules');
+  db.exec('ALTER TABLE maintenance_rules_v6 RENAME TO maintenance_rules');
+}
+
+function rebuildSessionsForUsageLog(db: Store): void {
+  const columns = db.many<{ name: string }>('PRAGMA table_info(sessions)');
+  if (columns.some((column) => column.name === 'client_request_id')) return;
+  db.exec(`
+    CREATE TABLE sessions_v6 (
+      id TEXT PRIMARY KEY,
+      vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
+      event_id TEXT REFERENCES events(id),
+      name TEXT NOT NULL,
+      laps_completed REAL NOT NULL,
+      engine_hours_added REAL NOT NULL,
+      laps_total_after REAL,
+      engine_hours_total_after REAL,
+      totals_before_were_unknown INTEGER NOT NULL CHECK (totals_before_were_unknown IN (0, 1)),
+      meter_note TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      client_request_id TEXT NOT NULL UNIQUE,
+      corrects_session_id TEXT,
+      replacement_laps REAL,
+      replacement_engine_hours REAL,
+      recorded_by_user_id TEXT NOT NULL REFERENCES users(id),
+      recorded_at TEXT NOT NULL,
+      CHECK (
+        corrects_session_id IS NOT NULL
+        OR (laps_completed >= 0 AND engine_hours_added >= 0)
+      )
+    )
+  `);
+  db.exec(`
+    INSERT INTO sessions_v6 (
+      id, vehicle_id, event_id, name, laps_completed, engine_hours_added, laps_total_after, engine_hours_total_after,
+      totals_before_were_unknown, meter_note, notes, client_request_id, recorded_by_user_id, recorded_at
+    )
+    SELECT
+      id, vehicle_id, event_id, name, laps_completed, engine_hours_added, laps_total_after, engine_hours_total_after,
+      totals_before_were_unknown, meter_note, notes, id, recorded_by_user_id, recorded_at
+    FROM sessions
+  `);
+  db.exec('DROP TABLE sessions');
+  db.exec('ALTER TABLE sessions_v6 RENAME TO sessions');
+}
+
+function rebuildDefectsForCategory(db: Store): void {
+  const columns = db.many<{ name: string }>('PRAGMA table_info(defects)');
+  if (columns.some((column) => column.name === 'category_id')) return;
+  db.exec(`
+    CREATE TABLE defects_v6 (
+      id TEXT PRIMARY KEY,
+      vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
+      component_id TEXT REFERENCES components(id),
+      category_id TEXT REFERENCES component_categories(id),
+      location_note TEXT NOT NULL,
+      severity TEXT NOT NULL CHECK (severity IN ('needs_review', 'critical', 'safety_critical')),
+      notes TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('open', 'resolved')) DEFAULT 'open',
+      reported_by_user_id TEXT NOT NULL REFERENCES users(id),
+      reported_at TEXT NOT NULL,
+      resolved_at TEXT,
+      resolution_notes TEXT NOT NULL DEFAULT ''
+    )
+  `);
+  db.exec(`
+    INSERT INTO defects_v6 (
+      id, vehicle_id, component_id, location_note, severity, notes, status, reported_by_user_id, reported_at, resolved_at, resolution_notes
+    )
+    SELECT
+      id, vehicle_id, component_id, location_note, severity, notes, status, reported_by_user_id, reported_at, resolved_at, resolution_notes
+    FROM defects
+  `);
+  db.exec('DROP TABLE defects');
+  db.exec('ALTER TABLE defects_v6 RENAME TO defects');
+}
+
+const V6_TRIGGERS_SQL = `
+CREATE TRIGGER IF NOT EXISTS sessions_no_delete
+BEFORE DELETE ON sessions
+BEGIN
+  SELECT RAISE(ABORT, 'usage history cannot be deleted');
+END;
+
+CREATE TRIGGER IF NOT EXISTS sessions_append_only
+BEFORE UPDATE ON sessions
+BEGIN
+  SELECT RAISE(ABORT, 'usage history cannot be changed');
+END;
+
+CREATE TRIGGER IF NOT EXISTS defects_no_delete
+BEFORE DELETE ON defects
+BEGIN
+  SELECT RAISE(ABORT, 'defect history cannot be deleted');
+END;
+
+CREATE TRIGGER IF NOT EXISTS checklist_templates_no_delete
+BEFORE DELETE ON checklist_templates
+BEGIN
+  SELECT RAISE(ABORT, 'checklist templates cannot be deleted');
+END;
+
+CREATE TRIGGER IF NOT EXISTS checklist_template_items_no_delete
+BEFORE DELETE ON checklist_template_items
+BEGIN
+  SELECT RAISE(ABORT, 'checklist template items cannot be deleted');
+END;
+
+CREATE TRIGGER IF NOT EXISTS checklist_runs_no_delete
+BEFORE DELETE ON checklist_runs
+BEGIN
+  SELECT RAISE(ABORT, 'checklist runs cannot be deleted');
+END;
+
+CREATE TRIGGER IF NOT EXISTS checklist_run_items_no_delete
+BEFORE DELETE ON checklist_run_items
+BEGIN
+  SELECT RAISE(ABORT, 'checklist results cannot be deleted');
+END;
+
+CREATE TRIGGER IF NOT EXISTS parts_tracking_matches_category
+BEFORE UPDATE OF category_id, tracking_class ON parts
+FOR EACH ROW
+WHEN NEW.category_id IS NOT NULL
+BEGIN
+  SELECT RAISE(ABORT, 'sealed stud sets keep the existing kit rules')
+  WHERE OLD.kit_kind = 'sealed_stud_set';
+
+  SELECT RAISE(ABORT, 'part tracking class does not match its category')
+  WHERE NEW.tracking_class IS NULL
+    OR NEW.tracking_class NOT IN ('counted', 'bulk', 'serialized')
+    OR (
+      (SELECT tracking_class FROM component_categories WHERE id = NEW.category_id) IS NOT NULL
+      AND NEW.tracking_class != (SELECT tracking_class FROM component_categories WHERE id = NEW.category_id)
+    );
+END;
+`;
 
 function finishMigration(db: Store): void {
   db.run(`UPDATE schema_meta SET value = ? WHERE key = 'schema_version'`, [SCHEMA_VERSION]);
@@ -324,6 +650,12 @@ export function rethrowSqlite(error: unknown): never {
   }
   if (/does not match the sealed set/i.test(message)) {
     throw new AppError(409, 'That component does not belong to this sealed set.', 'kit_part_mismatch');
+  }
+  if (/part tracking class does not match/i.test(message)) {
+    throw new AppError(409, 'That tracking class does not match the category.', 'tracking_class');
+  }
+  if (/sealed stud sets keep the existing kit rules/i.test(message)) {
+    throw new AppError(409, 'Wheel-stud sets keep the existing sealed-set rules.', 'stud_rules_unchanged');
   }
   if (/stock would go negative/i.test(message)) {
     throw new AppError(409, 'That movement would make stock negative.', 'negative_stock');
