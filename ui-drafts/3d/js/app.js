@@ -821,15 +821,12 @@ function placeByAnchorSide(list, rect, topL, topR, bot) {
     placePhoneTelemetry(list, rect, Math.max(topL, topR), bot, car);
     return;
   }
-  if (phone) {
-    placePhonePre(list, rect, Math.max(topL, topR), bot, car);
-    return;
-  }
   const left = [];
   const right = [];
   for (const item of list) (item.ax < car.cx ? left : right).push(item);
-  seatColumn(left, false, topL, bot, car, rect);
-  seatColumn(right, true, topR, bot, car, rect);
+  packPhoneColumn(left, false, rect, topL, bot);
+  packPhoneColumn(right, true, rect, topR, bot);
+  uncrossLabels(left.concat(right), Math.max(topL, topR), bot);
 }
 
 function placePhonePre(list, rect, top, bot, car) {
@@ -842,29 +839,48 @@ function placePhonePre(list, rect, top, bot, car) {
 }
 
 function uncrossLabels(list, top, bot) {
-  const seg = (item) => ({
+  const segmentsOf = () => list.map((item) => ({
     item,
-    p: { x: item.x, y: item.y },
+    p: {
+      x: item.ax >= item.x ? item.x + item.w / 2 : item.x - item.w / 2,
+      y: item.y,
+    },
     q: { x: item.ax, y: item.ay },
-  });
-  let segments = list.map(seg);
-  for (let pass = 0; pass < 10; pass += 1) {
-    let swapped = false;
+  }));
+  const crossings = (segments) => {
+    let count = 0;
     for (let i = 0; i < segments.length; i += 1) {
       for (let j = i + 1; j < segments.length; j += 1) {
-        const a = segments[i];
-        const b = segments[j];
-        if (!segmentsCross(a, b)) continue;
-        const ay = a.item.y;
-        a.item.y = b.item.y;
-        b.item.y = ay;
-        a.item.y = clamp(a.item.y, top + a.item.h / 2, bot - a.item.h / 2);
-        b.item.y = clamp(b.item.y, top + b.item.h / 2, bot - b.item.h / 2);
-        swapped = true;
+        if (segmentsCross(segments[i], segments[j])) count += 1;
       }
     }
-    if (!swapped) break;
-    segments = list.map(seg);
+    return count;
+  };
+  for (let pass = 0; pass < 12; pass += 1) {
+    const segments = segmentsOf();
+    if (crossings(segments) === 0) return;
+    let improved = false;
+    for (let i = 0; i < segments.length && !improved; i += 1) {
+      for (let j = i + 1; j < segments.length; j += 1) {
+        if (!segmentsCross(segments[i], segments[j])) continue;
+        const a = segments[i].item;
+        const b = segments[j].item;
+        const ay = a.y;
+        const by = b.y;
+        a.y = by;
+        b.y = ay;
+        if (crossings(segmentsOf()) < crossings(segments)) {
+          improved = true;
+          break;
+        }
+        a.y = ay;
+        b.y = by;
+      }
+    }
+    if (!improved) return;
+  }
+  for (const item of list) {
+    item.y = clamp(item.y, top + item.h / 2, bot - item.h / 2);
   }
 }
 
@@ -882,7 +898,11 @@ function turn(p, q, r) {
 }
 
 function packPhoneColumn(list, fromRight, rect, top, bot) {
-  list.sort((a, b) => a.ay - b.ay || a.partId.localeCompare(b.partId));
+  const edgeX = fromRight ? rect.width - 8 : 8;
+  list.sort((a, b) => {
+    const angle = (item) => Math.atan2(item.ay - rect.height / 2, fromRight ? edgeX - item.ax : item.ax - edgeX);
+    return angle(a) - angle(b) || a.partId.localeCompare(b.partId);
+  });
   for (const item of list) {
     item.w = item.el.offsetWidth || item.w;
     item.h = item.el.offsetHeight || item.h;
@@ -1072,12 +1092,9 @@ function clampTags(list, rect) {
       item.x = clamp(item.x, 8 + item.w / 2, rect.width - 8 - item.w / 2);
       item.y = clamp(item.y, top + item.h / 2, bot - item.h / 2);
     }
-    if (phone) {
-      const shown = list.filter((item) => item.show);
-      keepColumnGap(shown, top, bot, rect);
-      uncrossLabels(shown, top, bot);
-      keepColumnGap(shown, top, bot, rect);
-    } else separateTags(list.filter((item) => item.show), top, bot, rect);
+    const shown = list.filter((item) => item.show);
+    keepColumnGap(shown, top, bot, rect);
+    uncrossLabels(shown, top, bot);
   }
 }
 
@@ -1222,8 +1239,9 @@ function drawLeaders(items) {
     const right = item.x + item.w / 2;
     const top = item.y - item.h / 2;
     const bottom = item.y + item.h / 2;
-    const x = clamp(item.ax, left, right);
-    const y = clamp(item.ay, top, bottom);
+    const columnLead = mode === 'pre';
+    const x = columnLead ? (item.ax >= item.x ? right : left) : clamp(item.ax, left, right);
+    const y = columnLead ? item.y : clamp(item.ay, top, bottom);
     if (Math.abs(x - item.ax) < 0.5 && Math.abs(y - item.ay) < 0.5) {
       halo.setAttribute('opacity', '0');
       line.setAttribute('opacity', '0');

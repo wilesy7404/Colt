@@ -86,12 +86,30 @@ export const EXAMPLE_STATUS = {
       corner: null,
       entries: [
         unknownEntry({
-          id: 'example-fluids',
+          id: 'example-coolant',
           kind: 'component',
-          name: 'Fluids',
+          name: 'Coolant',
           corner: null,
           position: null,
-          componentId: 'example-fluids',
+          componentId: 'example-coolant',
+          kitId: null,
+        }),
+        unknownEntry({
+          id: 'example-brake-fluid',
+          kind: 'component',
+          name: 'Brake fluid',
+          corner: null,
+          position: null,
+          componentId: 'example-brake-fluid',
+          kitId: null,
+        }),
+        unknownEntry({
+          id: 'example-oil',
+          kind: 'component',
+          name: 'Oil',
+          corner: null,
+          position: null,
+          componentId: 'example-oil',
           kitId: null,
         }),
         unknownEntry({

@@ -82,7 +82,48 @@ function addOutline(THREE, mesh) {
   mesh.add(edges);
 }
 
+// Stock-size visual approximation, not a recorded spec.
+// Front 225/45R18 and rear 245/45R18 set the radius and section only.
+function tireProfile(THREE, overallRadius, sectionWidth) {
+  const half = sectionWidth / 2;
+  const bead = overallRadius - sectionWidth * 0.38;
+  const side = sectionWidth * 0.2;
+  const y0 = -half;
+  const y1 = half;
+  const pts = [
+    [bead, y0],
+    [overallRadius - 0.018, y0 + side * 0.4],
+    [overallRadius - 0.003, y0 + side],
+    [overallRadius, y0 + side + 0.004],
+  ];
+  const tread0 = y0 + side + 0.004;
+  const tread1 = y1 - side - 0.004;
+  for (let i = 1; i <= 3; i += 1) {
+    const y = tread0 + ((tread1 - tread0) * i) / 4;
+    pts.push([overallRadius, y - 0.005], [overallRadius - 0.007, y], [overallRadius, y + 0.005]);
+  }
+  pts.push(
+    [overallRadius, tread1],
+    [overallRadius - 0.003, y1 - side],
+    [overallRadius - 0.018, y1 - side * 0.4],
+    [bead, y1],
+  );
+  const geo = new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y)), 18);
+  geo.rotateX(Math.PI / 2);
+  return geo;
+}
+
+function markPart(mesh, part, solid, hot) {
+  mesh.userData.inner = true;
+  mesh.userData.part = part;
+  mesh.userData.solidMat = solid;
+  mesh.userData.hotMat = hot;
+}
+
 function addWheel(THREE, parent, part, position, materials) {
+  const rear = part === 'lr' || part === 'rr';
+  const overallRadius = rear ? 0.339 : 0.33;
+  const sectionWidth = rear ? 0.245 : 0.225;
   const group = new THREE.Group();
   group.name = `part-${part}`;
   group.position.copy(position);
@@ -90,21 +131,46 @@ function addWheel(THREE, parent, part, position, materials) {
   const spin = new THREE.Group();
   spin.name = `wheel_${part}`;
   group.add(spin);
-  const tire = new THREE.Mesh(new THREE.TorusGeometry(0.34, 0.07, 10, 28), materials.tire);
-  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.02, 8, 24), materials.rim);
-  spin.add(tire, rim);
-  const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.02, 20), materials.brake);
-  disc.rotation.x = Math.PI / 2;
-  const caliper = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.12, 0.05), materials.brake);
-  caliper.position.set(0.12, 0.08, 0.06 * (position.z >= 0 ? 1 : -1));
-  for (const mesh of [tire, rim, disc, caliper]) {
-    mesh.userData.inner = true;
-    mesh.userData.part = part;
-    mesh.userData.solidMat = mesh.material;
-    mesh.userData.hotMat = materials.hot;
-    addOutline(THREE, mesh);
+  const tire = new THREE.Mesh(tireProfile(THREE, overallRadius, sectionWidth), materials.tire);
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, sectionWidth * 0.62, 16), materials.rim);
+  barrel.rotation.x = Math.PI / 2;
+  const face = position.z >= 0 ? 1 : -1;
+  for (let i = 0; i < 10; i += 1) {
+    const holder = new THREE.Group();
+    holder.rotation.z = (i / 10) * Math.PI * 2;
+    const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.014, 0.01), materials.rim);
+    spoke.position.set(0.125, 0, face * 0.03);
+    markPart(spoke, part, materials.rim, materials.hot);
+    holder.add(spoke);
+    spin.add(holder);
   }
-  group.add(disc, caliper);
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.03, 12), materials.rim);
+  hub.rotation.x = Math.PI / 2;
+  hub.position.z = face * 0.03;
+  spin.add(tire, barrel, hub);
+  const rotor = new THREE.Group();
+  for (const z of [-0.01, 0.01]) {
+    const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.142, 0.142, 0.005, 16), materials.brake);
+    disc.rotation.x = Math.PI / 2;
+    disc.position.z = z;
+    rotor.add(disc);
+  }
+  for (let i = 0; i < 8; i += 1) {
+    const vane = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.01, 0.012), materials.brake);
+    const angle = (i / 8) * Math.PI * 2;
+    vane.position.set(Math.cos(angle) * 0.08, Math.sin(angle) * 0.08, 0);
+    vane.rotation.z = angle;
+    rotor.add(vane);
+  }
+  rotor.position.z = face * -0.01;
+  group.add(rotor);
+  const caliper = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.09, 0.035), materials.brake);
+  caliper.position.set(0.015, 0.1, face * 0.02);
+  group.add(caliper);
+  for (const mesh of [tire, barrel, hub, caliper, ...rotor.children]) {
+    markPart(mesh, part, mesh.material, materials.hot);
+    if (mesh === tire || mesh === caliper) addOutline(THREE, mesh);
+  }
   parent.add(group);
   return group;
 }
@@ -255,32 +321,49 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
   const frontX = (lf.x + rf.x) / 2;
   const rearX = (lr.x + rr.x) / 2;
 
-  const enginePos = new THREE.Vector3(frontX + 0.15, 0.52, 0);
-  const engine = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.32, 0.42), materials.engine);
+  const engine = new THREE.Group();
   engine.name = 'part-engine';
-  engine.position.copy(enginePos);
-  engine.userData.inner = true;
-  engine.userData.part = 'engine';
-  engine.userData.solidMat = materials.engine;
-  engine.userData.hotMat = materials.hot;
-  addOutline(THREE, engine);
+  engine.position.set(frontX - 0.32, 0.46, 0);
+  const block = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.2, 0.26), materials.engine);
+  const bankL = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.06, 0.14), materials.engine);
+  bankL.position.set(-0.02, 0.14, -0.12);
+  bankL.rotation.x = 0.5;
+  const bankR = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.06, 0.14), materials.engine);
+  bankR.position.set(-0.02, 0.14, 0.12);
+  bankR.rotation.x = -0.5;
+  const plenum = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.07, 0.16), materials.engine);
+  plenum.position.set(-0.02, 0.24, 0);
+  engine.add(block, bankL, bankR, plenum);
+  for (const [y, z, radius] of [[0.04, 0.1, 0.04], [0.04, -0.1, 0.035], [0.0, 0, 0.05]]) {
+    const pulley = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, 0.018, 10), materials.rim);
+    pulley.rotation.z = Math.PI / 2;
+    pulley.position.set(0.25, y, z);
+    engine.add(pulley);
+  }
+  const belt = new THREE.Mesh(new THREE.TorusGeometry(0.08, 0.005, 6, 14), materials.tire);
+  belt.rotation.y = Math.PI / 2;
+  belt.position.set(0.27, 0.02, 0);
+  engine.add(belt);
+  for (const mesh of engine.children) {
+    markPart(mesh, 'engine', mesh.material, materials.hot);
+  }
+  addOutline(THREE, block);
   inner.add(engine);
 
   const fluidMat = materials.fluid;
-  const fluids = new THREE.Group();
-  fluids.name = 'part-fluids';
-  fluids.position.set(frontX + 0.42, 0.62, 0);
-  for (const [x, z, h] of [[0, 0.16, 0.16], [0.08, -0.14, 0.12]]) {
-    const bottle = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, h, 12), fluidMat);
-    bottle.position.set(x, 0, z);
-    bottle.userData.inner = true;
-    bottle.userData.part = 'fluids';
-    bottle.userData.solidMat = fluidMat;
-    bottle.userData.hotMat = materials.hot;
+  const fluidSpots = [
+    ['coolant', new THREE.Vector3(frontX - 0.08, 0.58, -0.28), 0.14],
+    ['brake-fluid', new THREE.Vector3(frontX - 0.72, 0.66, -0.18), 0.08],
+    ['oil', new THREE.Vector3(frontX - 0.28, 0.74, 0.12), 0.07],
+  ];
+  for (const [part, pos, height] of fluidSpots) {
+    const bottle = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.045, height, 10), fluidMat);
+    bottle.name = `part-${part}`;
+    bottle.position.copy(pos);
+    markPart(bottle, part, fluidMat, materials.hot);
     addOutline(THREE, bottle);
-    fluids.add(bottle);
+    inner.add(bottle);
   }
-  inner.add(fluids);
 
   const strutMat = materials.strut;
   const suspension = new THREE.Group();
@@ -289,10 +372,20 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
   const addToInner = parentAdd;
   parentAdd = (mesh) => suspension.add(mesh);
   for (const hub of [lf, rf, lr, rr]) {
-    const top = new THREE.Vector3(hub.x, hub.y + 0.38, hub.z * 0.45);
-    const mesh = tubeBetween(THREE, top, hub, 0.018, strutMat, 'suspension');
-    mesh.userData.hotMat = materials.hot;
-    addOutline(THREE, mesh);
+    const upper = new THREE.Vector3(hub.x, hub.y + 0.34, hub.z * 0.4);
+    const fore = new THREE.Vector3(hub.x + 0.16, hub.y - 0.02, hub.z * 0.28);
+    const aft = new THREE.Vector3(hub.x - 0.16, hub.y - 0.02, hub.z * 0.28);
+    const upperArm = new THREE.Vector3(hub.x, hub.y + 0.08, hub.z * 0.45);
+    for (const end of [fore, aft]) tubeBetween(THREE, hub, end, 0.012, strutMat, 'suspension');
+    tubeBetween(THREE, upperArm, upper, 0.01, strutMat, 'suspension');
+    tubeBetween(THREE, hub, upper, 0.012, strutMat, 'suspension');
+    for (let i = 0; i < 6; i += 1) {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.026, 0.004, 5, 8), strutMat);
+      ring.rotation.x = Math.PI / 2;
+      ring.position.lerpVectors(hub, upper, 0.28 + i * 0.08);
+      markPart(ring, 'suspension', strutMat, materials.hot);
+      suspension.add(ring);
+    }
   }
   parentAdd = addToInner;
 
@@ -306,12 +399,15 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
   ];
   for (const chain of cagePoints) {
     for (let i = 0; i < chain.length - 1; i += 1) {
-      const mesh = tubeBetween(THREE, chain[i], chain[i + 1], 0.02, cageMat, 'suspension');
-      mesh.userData.part = 'suspension';
-      mesh.userData.hotMat = materials.hot;
+      tubeBetween(THREE, chain[i], chain[i + 1], 0.02, cageMat, '');
     }
   }
-  tubeBetween(THREE, new THREE.Vector3(hoopX, roofY, 0), new THREE.Vector3(frontX - 0.85, roofY - 0.05, 0), 0.016, cageMat, 'suspension');
+  tubeBetween(THREE, new THREE.Vector3(hoopX, roofY, 0), new THREE.Vector3(frontX - 0.85, roofY - 0.05, 0), 0.016, cageMat, '');
+  tubeBetween(THREE, new THREE.Vector3(hoopX, 0.82, -cageZ * 0.7), new THREE.Vector3(hoopX, 0.82, cageZ * 0.7), 0.016, cageMat, '');
+  tubeBetween(THREE, new THREE.Vector3(hoopX, 0.48, -cageZ), new THREE.Vector3(frontX - 0.7, 0.48, -0.4), 0.016, cageMat, '');
+  tubeBetween(THREE, new THREE.Vector3(hoopX, 0.48, cageZ), new THREE.Vector3(frontX - 0.7, 0.48, 0.4), 0.016, cageMat, '');
+  tubeBetween(THREE, new THREE.Vector3(hoopX, roofY, -cageZ * 0.35), new THREE.Vector3(rearX - 0.1, 0.82, -0.26), 0.014, cageMat, '');
+  tubeBetween(THREE, new THREE.Vector3(hoopX, roofY, cageZ * 0.35), new THREE.Vector3(rearX - 0.1, 0.82, 0.26), 0.014, cageMat, '');
 
   const wingMat = solidMaterial(THREE, 0x4a4a48, 0.4, 0.45);
   const wingX = rearX - 0.45;
@@ -439,7 +535,9 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
   anchorOn('lr', 0.45);
   anchorOn('rr', 0.45);
   anchorOn('engine', 0.5);
-  anchorOn('fluids', 0.35);
+  anchorOn('coolant', 0.2);
+  anchorOn('brake-fluid', 0.16);
+  anchorOn('oil', 0.16);
   anchorOn('suspension', 0.45);
   anchorOn('kill', 0.22);
   anchorOn('fire', 0.22);
