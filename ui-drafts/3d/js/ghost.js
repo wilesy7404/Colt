@@ -141,22 +141,32 @@ function addWheel(THREE, parent, part, position, materials, build) {
   const tire = new THREE.Mesh(tireProfile(THREE, overallRadius, sectionWidth), materials.tire);
   const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, sectionWidth * 0.5, 20, 1, true), materials.wheel);
   barrel.rotation.x = Math.PI / 2;
-  const lip = new THREE.Mesh(new THREE.TorusGeometry(0.218, 0.008, 6, 20), materials.rim);
+  const lip = new THREE.Mesh(new THREE.TorusGeometry(0.214, 0.012, 6, 24), materials.gloss);
   lip.rotation.x = Math.PI / 2;
   const face = position.z >= 0 ? 1 : -1;
-  lip.position.z = face * sectionWidth * 0.22;
-  for (let i = 0; i < 12; i += 1) {
+  lip.position.z = face * sectionWidth * 0.2;
+  const spokeGeo = new THREE.BoxGeometry(0.09, 0.03, 0.02);
+  for (let i = 0; i < 10; i += 1) {
     const holder = new THREE.Group();
-    holder.rotation.z = (i / 12) * Math.PI * 2;
-    const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.016, 0.01), materials.rim);
-    spoke.position.set(0.12, 0, face * 0.04);
-    markPart(spoke, part, materials.wheel, materials.hot);
+    holder.rotation.z = (i / 10) * Math.PI * 2;
+    const spoke = new THREE.Mesh(spokeGeo, materials.gloss);
+    spoke.position.set(0.092, 0, face * 0.045);
+    markPart(spoke, part, materials.gloss, materials.hot);
     holder.add(spoke);
     spin.add(holder);
   }
-  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.038, 0.038, 0.02, 12), materials.rim);
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.022, 12), materials.gloss);
   hub.rotation.x = Math.PI / 2;
-  hub.position.z = face * 0.03;
+  hub.position.z = face * 0.05;
+  const lugGeo = new THREE.CylinderGeometry(0.007, 0.007, 0.01, 6);
+  for (let i = 0; i < 5; i += 1) {
+    const lug = new THREE.Mesh(lugGeo, materials.gloss);
+    const angle = (i / 5) * Math.PI * 2;
+    lug.rotation.x = Math.PI / 2;
+    lug.position.set(Math.cos(angle) * 0.018, Math.sin(angle) * 0.018, face * 0.062);
+    markPart(lug, part, materials.gloss, materials.hot);
+    spin.add(lug);
+  }
   spin.add(tire, barrel, lip, hub);
   const aftermarketRotor = partVariant(build, 'brakes') === 'aftermarket';
   const rotorRadius = aftermarketRotor ? 0.15 : 0.14;
@@ -174,13 +184,13 @@ function addWheel(THREE, parent, part, position, materials, build) {
     vane.rotation.z = angle;
     rotor.add(vane);
   }
-  rotor.position.z = face * -0.01;
+  rotor.position.z = face * 0.02;
   group.add(rotor);
   const caliper = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.1, 0.048), materials.caliper);
-  caliper.position.set(0.09, 0.045, face * 0.006);
+  caliper.position.set(0.1, 0.02, face * 0.028);
   const padMat = partVariant(build, 'pads') === 'aftermarket' ? materials.pad : materials.brake;
   const pad = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.055, 0.012), padMat);
-  pad.position.set(0.09, 0.04, face * -0.004);
+  pad.position.set(0.1, 0.015, face * 0.018);
   group.add(caliper, pad);
   for (const mesh of [tire, barrel, lip, hub, caliper, pad, ...rotor.children]) {
     markPart(mesh, part, mesh.material, materials.hot);
@@ -289,8 +299,9 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
   });
   const materials = {
     tire: solidMaterial(THREE, 0x101010, 0.05, 0.92),
-    wheel: solidMaterial(THREE, 0x161616, 0.55, 0.38),
-    rim: solidMaterial(THREE, 0x2a2a2a, 0.7, 0.28),
+    wheel: solidMaterial(THREE, 0x101010, 0.72, 0.22),
+    gloss: solidMaterial(THREE, 0x0c0c0c, 0.86, 0.14),
+    rim: solidMaterial(THREE, 0x141414, 0.8, 0.18),
     brake: solidMaterial(THREE, 0x3c3c3c, 0.35, 0.45),
     caliper: solidMaterial(THREE, 0x6e7270, 0.4, 0.42),
     pad: solidMaterial(THREE, 0x6a4030, 0.05, 0.7),
@@ -370,15 +381,30 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
   const tail = nose.clone();
   tail.position.x = -0.17;
   engine.add(plenum, nose, tail);
-  const runnerGeo = new THREE.CylinderGeometry(0.011, 0.013, 0.11, 6);
+  const link = (a, b, radius, mat) => {
+    const dir = new THREE.Vector3().subVectors(b, a);
+    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius * 0.85, dir.length(), 8), mat);
+    mesh.position.copy(a).add(b).multiplyScalar(0.5);
+    mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+    engine.add(mesh);
+  };
   for (const sign of [-1, 1]) {
     for (const x of [-0.1, 0, 0.1]) {
-      const runner = new THREE.Mesh(runnerGeo, materials.engine);
-      runner.position.set(x, 0.2, sign * 0.05);
-      runner.rotation.x = sign * 0.55;
-      engine.add(runner);
+      link(
+        new THREE.Vector3(x, 0.26, sign * 0.04),
+        new THREE.Vector3(x, 0.16, sign * 0.13),
+        0.012,
+        materials.engine,
+      );
     }
   }
+  const throttle = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.038, 0.07, 12), materials.engine);
+  throttle.rotation.z = Math.PI / 2;
+  throttle.position.set(0.2, 0.3, 0);
+  const flange = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.046, 0.012, 12), materials.alloy);
+  flange.rotation.z = Math.PI / 2;
+  flange.position.set(0.16, 0.3, 0);
+  engine.add(throttle, flange);
   const drive = new THREE.Group();
   drive.position.set(0.28, 0.04, 0);
   for (const [y, z, radius] of [[0.02, 0, 0.07], [0.14, 0.07, 0.042], [0.13, -0.07, 0.036]]) {
@@ -435,23 +461,30 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
     const upperArm = new THREE.Vector3(hub.x, hub.y + 0.08, hub.z * 0.45);
     for (const end of [fore, aft]) tubeBetween(THREE, hub, end, 0.012, strutMat, 'suspension');
     tubeBetween(THREE, upperArm, upper, 0.01, strutMat, 'suspension');
+    const knuckle = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.05, 0.04), strutMat);
+    knuckle.position.copy(hub);
+    markPart(knuckle, 'suspension', strutMat, materials.hot);
+    suspension.add(knuckle);
     if (coilover) {
-      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.22, 10), strutMat);
-      placeOnStrut(body, hub, upper, 0.42, false);
-      for (let i = 0; i < 8; i += 1) {
-        const thread = new THREE.Mesh(new THREE.TorusGeometry(0.02, 0.0028, 5, 10), materials.rim);
-        placeOnStrut(thread, hub, upper, 0.22 + i * 0.03, true);
-      }
-      const perch = new THREE.Mesh(new THREE.TorusGeometry(0.034, 0.008, 6, 12), materials.rim);
-      placeOnStrut(perch, hub, upper, 0.32, true);
+      const spanLen = upper.distanceTo(hub);
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, spanLen * 0.48, 10), strutMat);
+      placeOnStrut(body, hub, upper, 0.5, false);
       for (let i = 0; i < 7; i += 1) {
-        const coil = new THREE.Mesh(new THREE.TorusGeometry(0.04, 0.0055, 5, 10), strutMat);
-        placeOnStrut(coil, hub, upper, 0.34 + i * 0.045, true);
+        const thread = new THREE.Mesh(new THREE.TorusGeometry(0.019, 0.0022, 4, 10), materials.rim);
+        placeOnStrut(thread, hub, upper, 0.34 + i * 0.045, true);
       }
-      const ball = new THREE.Mesh(new THREE.SphereGeometry(0.022, 10, 8), materials.rim);
-      placeOnStrut(ball, hub, upper, 0.92, false);
-      const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.02, 0.016, 8), strutMat);
-      placeOnStrut(cup, hub, upper, 0.97, false);
+      const perch = new THREE.Mesh(new THREE.TorusGeometry(0.03, 0.005, 6, 12), materials.rim);
+      placeOnStrut(perch, hub, upper, 0.36, true);
+      for (let i = 0; i < 6; i += 1) {
+        const coil = new THREE.Mesh(new THREE.TorusGeometry(0.026, 0.0042, 5, 12), strutMat);
+        placeOnStrut(coil, hub, upper, 0.4 + i * 0.045, true);
+      }
+      const hat = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.022, 0.016, 10), materials.rim);
+      placeOnStrut(hat, hub, upper, 0.68, false);
+      const ball = new THREE.Mesh(new THREE.SphereGeometry(0.018, 8, 6), materials.rim);
+      placeOnStrut(ball, hub, upper, 0.9, false);
+      const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.02, 0.014, 8), strutMat);
+      placeOnStrut(cup, hub, upper, 0.96, false);
     } else {
       const body = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.2, 8), strutMat);
       placeOnStrut(body, hub, upper, 0.45, false);

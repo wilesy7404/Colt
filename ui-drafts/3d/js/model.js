@@ -126,6 +126,38 @@ function restCorners(THREE, root) {
   return corners;
 }
 
+const OUTLINE_DIRS = [
+  [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1],
+  [1, 1, 0], [1, -1, 0], [-1, 1, 0], [1, 0, 1], [1, 0, -1], [0, 1, 1], [0, 1, -1],
+];
+
+function shellOutline(THREE, root) {
+  const points = [];
+  root.updateMatrixWorld(true);
+  const v = new THREE.Vector3();
+  const dirs = OUTLINE_DIRS.map((d) => new THREE.Vector3(...d).normalize());
+  root.traverse((obj) => {
+    if (!obj.isMesh || !obj.geometry || !obj.geometry.attributes.position) return;
+    const pos = obj.geometry.attributes.position;
+    const best = dirs.map(() => ({ dot: -Infinity, point: null }));
+    for (let i = 0; i < pos.count; i += 1) {
+      v.fromBufferAttribute(pos, i);
+      obj.localToWorld(v);
+      for (let d = 0; d < dirs.length; d += 1) {
+        const dot = v.dot(dirs[d]);
+        if (dot > best[d].dot) {
+          best[d].dot = dot;
+          best[d].point = v.clone();
+        }
+      }
+    }
+    for (const hit of best) {
+      if (hit.point) points.push(root.worldToLocal(hit.point));
+    }
+  });
+  return points;
+}
+
 export async function loadRaceCar(THREE, anchorDoc, edit) {
   let group = null;
   let placeholder = false;
@@ -191,6 +223,7 @@ export async function loadRaceCar(THREE, anchorDoc, edit) {
     procedural,
     triangles,
     corners: restCorners(THREE, group),
+    outline: shellOutline(THREE, group),
     build: buildDoc,
     setFocus: focus,
   };

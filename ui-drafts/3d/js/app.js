@@ -81,6 +81,11 @@ function projectPoints(cam, points, vw, vh) {
 }
 
 function projectSpan(cam, vw, vh) {
+  const outline = sceneBits && sceneBits.model && sceneBits.model.outline;
+  if (outline && outline.length && sceneBits.model.group) {
+    const world = outline.map((point) => point.clone().applyMatrix4(sceneBits.model.group.matrixWorld));
+    return projectPoints(cam, world, vw, vh);
+  }
   return projectPoints(cam, currentCorners(), vw, vh);
 }
 
@@ -116,8 +121,8 @@ function fitOrbit(azimuth, elevation, phone, open) {
   const fov = phone ? 30 : 26;
   const aspect = frame.vw / frame.vh;
   const narrow = frame.vw < 600;
-  const wide = narrow ? 0.84 : (phone ? 0.9 : 0.7);
-  let tall = narrow && !open && mode !== 'tel' ? 0.84 : (phone && !open ? 0.9 : 0.94);
+  const wide = narrow ? 0.92 : (phone ? 0.9 : 0.7);
+  let tall = narrow && !open && mode !== 'tel' ? 0.56 : (phone && !open ? 0.9 : 0.94);
   if (phone && !open && mode === 'tel') tall = 0.48;
   const maxW = Math.max(40, (frame.right - frame.left) * wide);
   const maxH = Math.max(40, (frame.bottom - frame.top) * tall);
@@ -151,6 +156,8 @@ function fitOrbit(azimuth, elevation, phone, open) {
 }
 
 function isoView(phone, open = false) {
+  const narrow = stage.clientWidth < 600;
+  if (narrow && !open) return fitOrbit(24, 50, phone, open);
   return fitOrbit(36, 30, phone, open);
 }
 
@@ -232,8 +239,38 @@ const pinMarks = PARTS.map((part, index) => {
   chip.append(chipDot, num, document.createTextNode(` ${part.tag}`));
   chip.addEventListener('click', () => openPart(part.id));
   chipHost.append(chip);
-  return { partId: part.id, el: btn };
+  return { partId: part.id, n, el: btn };
 });
+const BAY_IDS = ['coolant', 'brake-fluid', 'oil', 'suspension', 'engine'];
+let bayOpen = false;
+const bayBtn = document.createElement('button');
+bayBtn.type = 'button';
+bayBtn.className = 'pin bay';
+bayBtn.textContent = '5–9';
+const bayMenu = document.createElement('div');
+bayMenu.className = 'bay-menu';
+bayMenu.hidden = true;
+for (const id of BAY_IDS) {
+  const part = partById(id);
+  const mark = pinMarks.find((item) => item.partId === id);
+  const row = document.createElement('button');
+  row.type = 'button';
+  row.className = 'chip';
+  row.textContent = `${mark.n} ${part.tag}`;
+  row.addEventListener('click', (event) => {
+    event.stopPropagation();
+    bayOpen = false;
+    bayMenu.hidden = true;
+    openPart(id);
+  });
+  bayMenu.append(row);
+}
+bayBtn.addEventListener('click', (event) => {
+  event.stopPropagation();
+  bayOpen = !bayOpen;
+  bayMenu.hidden = !bayOpen;
+});
+pinHost.append(bayBtn, bayMenu);
 const readouts = PARTS.filter((part) => part.corner).map((part) => makeReadout(part));
 const leaderLines = new Map();
 const leaderRay = new THREE.Raycaster();
@@ -919,8 +956,10 @@ function pinBlocked(camera, anchorWorld, partId, dist) {
 function layoutPins(camera, anchors, world, ndc, forward, rect) {
   for (const item of tags) item.el.hidden = true;
   for (const item of readouts) item.el.hidden = true;
+  const baySpots = [];
   for (const pin of pinMarks) {
     const anchor = anchors[pin.partId];
+    const bay = BAY_IDS.includes(pin.partId);
     if (!anchor) {
       pin.el.hidden = true;
       continue;
@@ -931,10 +970,25 @@ function layoutPins(camera, anchors, world, ndc, forward, rect) {
     ndc.copy(anchorWorld).project(camera);
     const dist = anchorWorld.distanceTo(camera.position);
     const show = !behind && ndc.z < 1 && ndc.z > -1 && !pinFacesAway(pin.partId, anchorWorld, camera) && !pinBlocked(camera, anchorWorld, pin.partId, dist);
+    if (bay) {
+      pin.el.hidden = true;
+      if (show) baySpots.push({ x: (ndc.x * 0.5 + 0.5) * rect.width, y: (-ndc.y * 0.5 + 0.5) * rect.height });
+      continue;
+    }
     pin.el.hidden = !show;
     if (!show) continue;
     pin.el.style.left = `${(ndc.x * 0.5 + 0.5) * rect.width}px`;
     pin.el.style.top = `${(-ndc.y * 0.5 + 0.5) * rect.height}px`;
+  }
+  bayBtn.hidden = baySpots.length === 0;
+  bayMenu.hidden = bayBtn.hidden || !bayOpen;
+  if (baySpots.length) {
+    const x = baySpots.reduce((sum, spot) => sum + spot.x, 0) / baySpots.length;
+    const y = baySpots.reduce((sum, spot) => sum + spot.y, 0) / baySpots.length;
+    bayBtn.style.left = `${x}px`;
+    bayBtn.style.top = `${y}px`;
+    bayMenu.style.left = `${x}px`;
+    bayMenu.style.top = `${y}px`;
   }
 }
 
@@ -1059,6 +1113,23 @@ function uncrossLabels(list, top, bot) {
   }
 }
 
+function countLeaderCrossings(list) {
+  const segments = list.filter((item) => item.show).map((item) => ({
+    p: {
+      x: item.ax >= item.x ? item.x + item.w / 2 : item.x - item.w / 2,
+      y: item.y,
+    },
+    q: { x: item.ax, y: item.ay },
+  }));
+  let count = 0;
+  for (let i = 0; i < segments.length; i += 1) {
+    for (let j = i + 1; j < segments.length; j += 1) {
+      if (segmentsCross(segments[i], segments[j])) count += 1;
+    }
+  }
+  return count;
+}
+
 function segmentsCross(a, b) {
   const o1 = turn(a.p, a.q, b.p);
   const o2 = turn(a.p, a.q, b.q);
@@ -1077,25 +1148,50 @@ function packPhoneColumn(list, fromRight, rect, top, bot) {
   for (const item of list) {
     item.w = item.el.offsetWidth || item.w;
     item.h = item.el.offsetHeight || item.h;
+    item.x = fromRight ? rect.width - 8 - item.w / 2 : 8 + item.w / 2;
+    item.y = item.ay;
   }
-  const maxW = list.reduce((max, item) => Math.max(max, item.w), 0);
-  const gap = 10;
-  let cursor = top;
+  separateColumn(list, top, bot);
+  const inner = fromRight
+    ? Math.min(...list.map((item) => item.x - item.w / 2))
+    : Math.max(...list.map((item) => item.x + item.w / 2));
   for (const item of list) {
-    item.x = fromRight ? rect.width - 8 - maxW + item.w / 2 : 8 + maxW - item.w / 2;
-    item.y = cursor + item.h / 2;
-    cursor = item.y + item.h / 2 + gap;
+    item.x = fromRight ? inner + item.w / 2 : inner - item.w / 2;
+    if (!fromRight) item.x = Math.max(item.x, 8 + item.w / 2);
+    else item.x = Math.min(item.x, rect.width - 8 - item.w / 2);
   }
-  const last = list[list.length - 1];
-  if (last && last.y + last.h / 2 > bot) {
-    const overflow = last.y + last.h / 2 - bot;
-    const first = list[0];
-    const room = first ? first.y - first.h / 2 - top : 0;
-    const shift = Math.min(overflow, Math.max(0, room));
-    for (const item of list) item.y -= shift;
+  const gutter = fromRight
+    ? Math.min(...list.map((item) => item.x - item.w / 2))
+    : Math.max(...list.map((item) => item.x + item.w / 2));
+  for (const item of list) {
+    item.x = fromRight ? gutter + item.w / 2 : gutter - item.w / 2;
   }
   for (const item of list) {
     item.x = clamp(item.x, 8 + item.w / 2, rect.width - 8 - item.w / 2);
+  }
+}
+
+function separateColumn(list, top, bot) {
+  list.sort((a, b) => a.ay - b.ay || a.y - b.y);
+  for (const item of list) {
+    item.y = clamp(item.ay, top + item.h / 2, bot - item.h / 2);
+  }
+  for (let i = 1; i < list.length; i += 1) {
+    const prev = list[i - 1];
+    const minY = prev.y + (prev.h + list[i].h) / 2 + 8;
+    if (list[i].y < minY) list[i].y = minY;
+  }
+  const last = list[list.length - 1];
+  if (last && last.y + last.h / 2 > bot) {
+    const shift = last.y + last.h / 2 - bot;
+    for (const item of list) item.y -= shift;
+  }
+  const first = list[0];
+  if (first && first.y - first.h / 2 < top) {
+    const shift = top - (first.y - first.h / 2);
+    for (const item of list) item.y += shift;
+  }
+  for (const item of list) {
     item.y = clamp(item.y, top + item.h / 2, bot - item.h / 2);
   }
 }
@@ -1267,21 +1363,20 @@ function clampTags(list, rect) {
     keepColumnGap(shown, top, bot, rect);
     uncrossLabels(shown, top, bot);
   }
+  const shown = list.filter((item) => item.show);
+  uncrossLabels(shown, top, bot);
+  window.__leaderCrossings = countLeaderCrossings(shown);
 }
 
 function keepColumnGap(list, top, bot, rect) {
   const columns = [
-    list.filter((item) => item.x < rect.width / 2),
-    list.filter((item) => item.x >= rect.width / 2),
+    list.filter((item) => item.ax < rect.width / 2),
+    list.filter((item) => item.ax >= rect.width / 2),
   ];
   for (const column of columns) {
-    column.sort((a, b) => a.y - b.y);
-    let cursor = top;
+    separateColumn(column, top, bot);
     for (const item of column) {
-      item.y = Math.max(cursor + item.h / 2, item.y);
-      item.y = clamp(item.y, top + item.h / 2, bot - item.h / 2);
       item.x = clamp(item.x, 8 + item.w / 2, rect.width - 8 - item.w / 2);
-      cursor = item.y + item.h / 2 + 10;
     }
   }
 }
