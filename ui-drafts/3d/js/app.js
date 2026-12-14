@@ -1,0 +1,775 @@
+import * as THREE from 'three';
+import { OrbitControls } from '../vendor/addons/controls/OrbitControls.js';
+import { createCar } from './car.js';
+import { TELEMETRY_SAMPLE } from './example-status.js';
+import { DOT, LEGEND, PANEL_FOOTER, PARTS, openItemsLine, partById } from './view.js';
+
+const GLIDE_MS = 460;
+const VIEWS = {
+  iso: { position: [7.5, 2.45, 3.55], target: [-0.15, 0.55, 0] },
+  front: { position: [9.4, 1.7, 0.01], target: [0.05, 0.55, 0] },
+  top: { position: [0.35, 10.2, 0.55], target: [0, 0, 0] },
+};
+const OPEN = {
+  phone: { dist: 5.8, ndcX: 0.0, ndcY: 0.7, slide: 0.22, yaw: 0.34 },
+  tablet: { dist: 4.85, ndcX: -0.5, ndcY: 0.02, slide: 0.5, yaw: 0.34 },
+};
+const Y_AXIS = new THREE.Vector3(0, 1, 0);
+
+const stage = document.getElementById('stage');
+const canvas = document.getElementById('view');
+const labels = document.getElementById('labels');
+const leaders = document.getElementById('leaders');
+const fallback = document.getElementById('fallback');
+const fallbackList = document.getElementById('fallback-list');
+const crumb = document.getElementById('crumb');
+const modeNote = document.getElementById('mode-note');
+const openLine = document.getElementById('open-line');
+const legend = document.getElementById('legend');
+const panel = document.getElementById('panel');
+const panelTitle = document.getElementById('panel-title');
+const panelDesc = document.getElementById('panel-desc');
+const panelCounts = document.getElementById('panel-counts');
+const panelRows = document.getElementById('panel-rows');
+const panelFoot = document.getElementById('panel-foot');
+const backBtn = document.getElementById('panel-back');
+const tabPre = document.getElementById('tab-pre');
+const tabTel = document.getElementById('tab-tel');
+
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+let mode = 'pre';
+let openId = null;
+let returnFocus = null;
+let viewName = 'iso';
+let autoOn = false;
+let savedPose = null;
+let glide = null;
+let sceneBits = null;
+const anchorSlots = {};
+
+openLine.textContent = openItemsLine();
+for (const item of LEGEND) {
+  const li = document.createElement('li');
+  const dot = document.createElement('i');
+  dot.className = `dot ${item.key}`;
+  li.append(dot, document.createTextNode(` ${item.label}`));
+  legend.append(li);
+}
+for (const line of PANEL_FOOTER) {
+  const p = document.createElement('p');
+  p.textContent = line;
+  panelFoot.append(p);
+}
+
+const tags = PARTS.map((part) => makeTag(part));
+const readouts = PARTS.filter((part) => part.corner).map((part) => makeReadout(part));
+const leaderLines = new Map();
+for (const item of [...tags, ...readouts]) {
+  const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+  line.setAttribute('stroke', '#111111');
+  line.setAttribute('stroke-width', '1');
+  line.setAttribute('vector-effect', 'non-scaling-stroke');
+  line.setAttribute('opacity', '0');
+  leaders.append(line);
+  leaderLines.set(item, line);
+}
+
+tabPre.addEventListener('click', () => setMode('pre'));
+tabTel.addEventListener('click', () => setMode('tel'));
+backBtn.addEventListener('click', () => closePart());
+panel.addEventListener('keydown', onPanelKey);
+document.getElementById('cams').addEventListener('click', onCameraClick);
+document.body.dataset.mode = 'pre';
+
+if (!glAvailable()) {
+  showFallback('WebGL is unavailable, so the car is shown as a list.');
+} else {
+  try {
+    startWebGL();
+  } catch (error) {
+    console.error(error);
+    showFallback('The 3D view did not start, so the car is shown as a list.');
+  }
+}
+
+function glAvailable() {
+  try {
+    const probe = document.createElement('canvas');
+    return !!(window.WebGLRenderingContext && (probe.getContext('webgl2') || probe.getContext('webgl')));
+  } catch {
+    return false;
+  }
+}
+
+function showFallback(message) {
+  document.body.classList.add('no-webgl');
+  fallback.hidden = false;
+  fallback.querySelector('p').textContent = message;
+  fallbackList.replaceChildren();
+  for (const part of PARTS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'fallback-row';
+    const dot = document.createElement('i');
+    dot.className = `dot ${DOT[part.status].key}`;
+    const text = document.createElement('span');
+    const name = document.createElement('b');
+    name.textContent = part.tag;
+    text.append(name);
+    if (part.line) {
+      const small = document.createElement('small');
+      small.textContent = part.line;
+      text.append(small);
+    }
+    btn.append(dot, text);
+    btn.addEventListener('click', () => openPart(part.id));
+    fallbackList.append(btn);
+  }
+  window.__ready = true;
+}
+
+function makeTag(part) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'tag';
+  btn.dataset.part = part.id;
+  const dot = document.createElement('i');
+  dot.className = `dot ${DOT[part.status].key}`;
+  const text = document.createElement('span');
+  const name = document.createElement('b');
+  name.textContent = part.tag;
+  text.append(name);
+  if (part.line) {
+    const small = document.createElement('small');
+    small.textContent = part.line;
+    text.append(small);
+  }
+  btn.append(dot, text);
+  btn.addEventListener('click', () => openPart(part.id));
+  labels.append(btn);
+  return blankItem(btn, part.id, 'pre');
+}
+
+function makeReadout(part) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'readout';
+  btn.dataset.part = part.id;
+  btn.hidden = true;
+  btn.setAttribute('aria-label', `${part.corner} sample tire and brake readings`);
+  const top = document.createElement('span');
+  top.className = 'readout-top';
+  const name = document.createElement('b');
+  name.textContent = part.corner;
+  const chip = document.createElement('span');
+  chip.className = 'sample';
+  chip.textContent = 'SAMPLE';
+  top.append(name, chip);
+  const unit = document.createElement('span');
+  unit.className = 'unit';
+  unit.textContent = 'Tire °F';
+  const temps = document.createElement('span');
+  temps.className = 'temps';
+  const more = document.createElement('span');
+  more.className = 'more';
+  for (const key of ['inner', 'middle', 'outer']) {
+    const span = document.createElement('span');
+    span.dataset.field = key;
+    temps.append(span);
+  }
+  for (const key of ['psi', 'brake']) {
+    const span = document.createElement('span');
+    span.dataset.field = key;
+    more.append(span);
+  }
+  btn.append(top, unit, temps, more);
+  btn.addEventListener('click', () => openPart(part.id));
+  labels.append(btn);
+  return blankItem(btn, part.id, 'tel');
+}
+
+function blankItem(el, partId, kind) {
+  return { el, partId, kind, x: 0, y: 0, w: 44, h: 44, ax: 0, ay: 0, show: false };
+}
+
+function setMode(next) {
+  if (mode === next) return;
+  mode = next;
+  document.body.dataset.mode = next;
+  const telemetry = next === 'tel';
+  tabPre.setAttribute('aria-selected', String(!telemetry));
+  tabTel.setAttribute('aria-selected', String(telemetry));
+  modeNote.textContent = telemetry ? 'SAMPLE DATA - NOT LIVE' : 'EXAMPLE DATA';
+  if (openId) closePart();
+}
+
+function onCameraClick(event) {
+  const btn = event.target.closest('button');
+  if (!btn || openId || !sceneBits) return;
+  if (btn.dataset.view === 'auto') {
+    autoOn = !autoOn;
+    paintCams();
+    return;
+  }
+  viewName = btn.dataset.view;
+  autoOn = false;
+  const pose = viewPose(VIEWS[viewName]);
+  pose.viewName = viewName;
+  glideTo(pose);
+  paintCams();
+}
+
+function paintCams() {
+  for (const btn of document.querySelectorAll('#cams button')) {
+    const on = btn.dataset.view === 'auto' ? autoOn : btn.dataset.view === viewName && !autoOn;
+    btn.setAttribute('aria-pressed', String(on));
+  }
+}
+
+function openPart(id) {
+  const part = partById(id);
+  if (!part) return;
+  if (!sceneBits) {
+    showPanel(part);
+    document.body.classList.add('is-open');
+    return;
+  }
+  if (!openId) savedPose = livePose();
+  openId = id;
+  showPanel(part);
+  document.body.classList.add('is-open');
+  glideTo(frameOpen(savedPose, id));
+}
+
+function closePart() {
+  const wasOpen = openId || panel.getAttribute('aria-hidden') === 'false';
+  if (!wasOpen) return;
+  const backTo = returnFocus;
+  openId = null;
+  hidePanel();
+  document.body.classList.remove('is-open');
+  if (sceneBits && savedPose) {
+    const pose = savedPose;
+    viewName = pose.viewName || 'iso';
+    autoOn = !!pose.auto;
+    savedPose = null;
+    glideTo(pose);
+    paintCams();
+  }
+  if (backTo && typeof backTo.focus === 'function') backTo.focus();
+}
+
+function showPanel(part) {
+  returnFocus = document.activeElement;
+  panelTitle.textContent = part.title;
+  panelDesc.textContent = part.description;
+  panelCounts.textContent = `Checks ${part.counts.checks} · No data ${part.counts.noData} · Defects ${part.counts.defects}`;
+  crumb.textContent = `Car › ${part.crumb}`;
+  panelRows.replaceChildren();
+  for (const group of part.groups) {
+    if (group.label) {
+      const heading = document.createElement('h3');
+      heading.textContent = group.label;
+      panelRows.append(heading);
+    }
+    for (const item of group.rows) panelRows.append(renderRow(item));
+  }
+  panel.classList.add('open');
+  panel.setAttribute('aria-hidden', 'false');
+  stage.inert = true;
+  backBtn.focus();
+}
+
+function hidePanel() {
+  panel.classList.remove('open');
+  panel.setAttribute('aria-hidden', 'true');
+  stage.inert = false;
+  crumb.textContent = 'Car';
+}
+
+function renderRow(item) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'row';
+  const dot = document.createElement('i');
+  dot.className = `dot ${DOT[item.status].key}`;
+  const text = document.createElement('span');
+  const title = document.createElement('b');
+  title.textContent = item.title;
+  const sub = document.createElement('small');
+  sub.textContent = item.sub;
+  text.append(title, sub);
+  if (item.note) {
+    const note = document.createElement('small');
+    note.className = 'note';
+    note.textContent = item.note;
+    text.append(note);
+  }
+  btn.append(dot, text);
+  if (!item.extra) return btn;
+  const chev = document.createElement('span');
+  chev.className = 'chev';
+  chev.setAttribute('aria-hidden', 'true');
+  chev.textContent = '›';
+  const more = document.createElement('span');
+  more.className = 'extra';
+  more.hidden = true;
+  more.textContent = item.extra;
+  btn.append(chev, more);
+  btn.setAttribute('aria-expanded', 'false');
+  btn.addEventListener('click', () => {
+    const open = btn.getAttribute('aria-expanded') === 'true';
+    btn.setAttribute('aria-expanded', String(!open));
+    more.hidden = open;
+  });
+  return btn;
+}
+
+function onPanelKey(event) {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    closePart();
+    return;
+  }
+  if (event.key !== 'Tab' || panel.getAttribute('aria-hidden') === 'true') return;
+  const items = [...panel.querySelectorAll('button')];
+  if (items.length === 0) return;
+  const first = items[0];
+  const last = items[items.length - 1];
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
+function startWebGL() {
+  const renderer = new THREE.WebGLRenderer({
+    canvas,
+    antialias: true,
+    alpha: false,
+    powerPreference: 'high-performance',
+    preserveDrawingBuffer: true,
+  });
+  renderer.setClearColor(0xffffff, 1);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0xffffff);
+  const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 80);
+  const controls = new OrbitControls(camera, canvas);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.08;
+  controls.enablePan = false;
+  controls.minDistance = 3.4;
+  controls.maxDistance = 12;
+  controls.minPolarAngle = 0.04;
+  controls.maxPolarAngle = Math.PI / 2 - 0.03;
+  controls.touches.ONE = THREE.TOUCH.ROTATE;
+  controls.touches.TWO = THREE.TOUCH.DOLLY_PAN;
+
+  scene.add(new THREE.HemisphereLight(0xffffff, 0xf3f3f3, 0.7));
+  const key = new THREE.DirectionalLight(0xffffff, 0.9);
+  key.position.set(5, 8, 4);
+  scene.add(key);
+  const fill = new THREE.DirectionalLight(0xffffff, 0.25);
+  fill.position.set(-4, 3, -2);
+  scene.add(fill);
+
+  const floor = new THREE.Mesh(
+    new THREE.PlaneGeometry(80, 80),
+    new THREE.MeshBasicMaterial({ color: 0xffffff }),
+  );
+  floor.rotation.x = -Math.PI / 2;
+  floor.raycast = () => {};
+  scene.add(floor);
+
+  const rig = new THREE.Group();
+  const yaw = new THREE.Group();
+  const model = createCar(THREE);
+  yaw.add(model.group);
+  rig.add(yaw);
+  scene.add(rig);
+  for (const part of PARTS) anchorSlots[part.id] = model.anchors[part.id].position.clone();
+
+  sceneBits = { camera, controls, rig, yaw, model, renderer };
+  applyPose(viewPose(VIEWS.iso));
+  controls.update();
+  paintCams();
+
+  const raycaster = new THREE.Raycaster();
+  const pointer = new THREE.Vector2();
+  let down = null;
+  canvas.addEventListener('pointerdown', (event) => {
+    down = { x: event.clientX, y: event.clientY };
+  });
+  canvas.addEventListener('pointerup', (event) => {
+    if (!down) return;
+    const dx = event.clientX - down.x;
+    const dy = event.clientY - down.y;
+    down = null;
+    if (dx * dx + dy * dy > 64) return;
+    const rect = canvas.getBoundingClientRect();
+    pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+    pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+    raycaster.setFromCamera(pointer, camera);
+    const hits = raycaster.intersectObjects(model.pick, false);
+    if (hits.length === 0) return;
+    openPart(partFromHit(hits[0], model.group));
+  });
+  controls.addEventListener('start', () => {
+    if (!autoOn) viewName = 'custom';
+    paintCams();
+  });
+
+  const world = new THREE.Vector3();
+  const ndc = new THREE.Vector3();
+  const forward = new THREE.Vector3();
+  let frames = 0;
+  let sampleT = 0;
+
+  function resize() {
+    const width = Math.max(1, stage.clientWidth);
+    const height = Math.max(1, stage.clientHeight);
+    camera.aspect = width / height;
+    camera.fov = width < 800 ? 48 : 32;
+    camera.updateProjectionMatrix();
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(width, height, false);
+  }
+  resize();
+  new ResizeObserver(resize).observe(stage);
+
+  function frame() {
+    requestAnimationFrame(frame);
+    const dt = 0.016;
+    sampleT += dt;
+    if (!reduceMotion) {
+      for (const wheel of model.wheels) wheel.rotation.z += dt * 0.08;
+    }
+    const gliding = stepGlide();
+    controls.autoRotate = autoOn && !openId && !gliding;
+    controls.autoRotateSpeed = 0.45;
+    controls.enabled = !openId && !gliding;
+    if (!gliding) controls.update();
+    renderer.render(scene, camera);
+    if (!openId) layoutLabels(camera, model.anchors, world, ndc, forward);
+    else clearLeaders();
+    if (mode === 'tel') paintSamples(sampleT);
+    frames += 1;
+    if (frames === 3) window.__ready = true;
+  }
+  requestAnimationFrame(frame);
+  window.__open = openPart;
+  window.__close = closePart;
+}
+
+function partFromHit(hit, car) {
+  let node = hit.object;
+  while (node) {
+    if (node.userData && node.userData.part) return node.userData.part;
+    node = node.parent;
+  }
+  const local = car.worldToLocal(hit.point.clone());
+  if (local.y < 0.34) return 'suspension';
+  if (local.x > 0.45 && Math.abs(local.z) < 0.45) return 'engine';
+  if (local.x > 0.65 && local.z >= 0) return 'lf';
+  if (local.x > 0.65) return 'rf';
+  if (local.x < -0.35 && local.z >= 0) return 'lr';
+  if (local.x < -0.35) return 'rr';
+  if (local.y > 0.75) return 'fluids';
+  return 'suspension';
+}
+
+function phoneLayout() {
+  return window.matchMedia('(max-width: 800px)').matches;
+}
+
+function viewPose(view) {
+  return {
+    cam: new THREE.Vector3(...view.position),
+    target: new THREE.Vector3(...view.target),
+    rig: new THREE.Vector3(),
+    yaw: 0,
+    auto: false,
+    viewName,
+  };
+}
+
+function livePose() {
+  const { camera, controls, rig, yaw } = sceneBits;
+  return {
+    cam: camera.position.clone(),
+    target: controls.target.clone(),
+    rig: rig.position.clone(),
+    yaw: yaw.rotation.y,
+    auto: autoOn,
+    viewName,
+  };
+}
+
+function clonePose(pose) {
+  return {
+    cam: pose.cam.clone(),
+    target: pose.target.clone(),
+    rig: pose.rig.clone(),
+    yaw: pose.yaw,
+    auto: pose.auto,
+    viewName: pose.viewName,
+  };
+}
+
+function applyPose(pose) {
+  const { camera, controls, rig, yaw } = sceneBits;
+  camera.position.copy(pose.cam);
+  controls.target.copy(pose.target);
+  rig.position.copy(pose.rig);
+  yaw.rotation.y = pose.yaw;
+  camera.lookAt(controls.target);
+}
+
+function glideTo(pose) {
+  if (!sceneBits) return;
+  const from = glide ? clonePose(glide.to) : livePose();
+  glide = {
+    from,
+    to: clonePose(pose),
+    start: performance.now(),
+    ms: reduceMotion ? 1 : GLIDE_MS,
+  };
+}
+
+function stepGlide() {
+  if (!glide || !sceneBits) return false;
+  const { camera, controls, rig, yaw } = sceneBits;
+  const t = Math.min(1, (performance.now() - glide.start) / glide.ms);
+  const eased = t < 0.5 ? 4 * t * t * t : 1 - ((-2 * t + 2) ** 3) / 2;
+  camera.position.lerpVectors(glide.from.cam, glide.to.cam, eased);
+  controls.target.lerpVectors(glide.from.target, glide.to.target, eased);
+  rig.position.lerpVectors(glide.from.rig, glide.to.rig, eased);
+  yaw.rotation.y = glide.from.yaw + (glide.to.yaw - glide.from.yaw) * eased;
+  camera.lookAt(controls.target);
+  if (t < 1) return true;
+  applyPose(glide.to);
+  glide = null;
+  controls.update();
+  return false;
+}
+
+function frameOpen(base, partId) {
+  const spec = phoneLayout() ? OPEN.phone : OPEN.tablet;
+  const local = anchorSlots[partId].clone().applyAxisAngle(Y_AXIS, base.yaw).add(base.rig);
+  const center = base.rig.clone();
+  center.y = 0.55;
+  const look = local.lerp(center, 0.62);
+  const dir = base.cam.clone().sub(base.target).normalize();
+  const cam = look.clone().add(dir.multiplyScalar(spec.dist));
+  const probe = new THREE.PerspectiveCamera(phoneLayout() ? 48 : 32, Math.max(0.2, stage.clientWidth / Math.max(1, stage.clientHeight)), 0.1, 80);
+  probe.position.copy(base.cam);
+  probe.lookAt(base.target);
+  probe.updateMatrixWorld();
+  const right = new THREE.Vector3().setFromMatrixColumn(probe.matrixWorld, 0);
+  const up = new THREE.Vector3().setFromMatrixColumn(probe.matrixWorld, 1);
+  const fov = probe.fov * Math.PI / 180;
+  const height = 2 * Math.tan(fov / 2) * spec.dist;
+  const width = height * probe.aspect;
+  const shift = new THREE.Vector3()
+    .addScaledVector(right, -spec.ndcX * width / 2)
+    .addScaledVector(up, -spec.ndcY * height / 2);
+  look.add(shift);
+  cam.add(shift);
+  const ground = right.clone();
+  ground.y = 0;
+  if (ground.lengthSq() < 1e-6) ground.set(1, 0, 0);
+  ground.normalize().multiplyScalar(-spec.slide);
+  return { cam, target: look, rig: ground, yaw: base.yaw + spec.yaw, auto: false, viewName: 'custom' };
+}
+
+function layoutLabels(camera, anchors, world, ndc, forward) {
+  const rect = stage.getBoundingClientRect();
+  camera.getWorldDirection(forward);
+  const shown = mode === 'pre' ? tags : readouts;
+  for (const item of tags) item.el.hidden = mode !== 'pre';
+  for (const item of readouts) item.el.hidden = mode !== 'tel';
+  const obstacles = obstacleRects(rect);
+  for (const item of shown) {
+    item.w = item.el.offsetWidth || item.w;
+    item.h = item.el.offsetHeight || item.h;
+    anchors[item.partId].getWorldPosition(world);
+    const behind = world.clone().sub(camera.position).dot(forward) <= 0.15;
+    ndc.copy(world).project(camera);
+    if (behind || ndc.z > 1) {
+      item.show = false;
+      continue;
+    }
+    item.show = true;
+    item.ax = (ndc.x * 0.5 + 0.5) * rect.width;
+    item.ay = (-ndc.y * 0.5 + 0.5) * rect.height;
+    const vx = item.ax - rect.width / 2;
+    const vy = item.ay - rect.height / 2;
+    const span = Math.hypot(vx, vy) || 1;
+    item.x = item.ax + (vx / span) * 54;
+    item.y = item.ay + (vy / span) * 36 - item.h * 0.35;
+  }
+  const visible = shown.filter((item) => item.show);
+  separate(visible, rect, obstacles);
+  for (const item of shown) {
+    item.el.style.visibility = item.show ? 'visible' : 'hidden';
+    if (!item.show) continue;
+    item.el.style.left = `${item.x}px`;
+    item.el.style.top = `${item.y}px`;
+  }
+  drawLeaders(shown);
+}
+
+function clearLeaders() {
+  for (const line of leaderLines.values()) line.setAttribute('opacity', '0');
+}
+
+function obstacleRects(stageRect) {
+  const rects = [];
+  for (const id of ['crumb', 'cams', 'open-items', 'hint']) {
+    const el = document.getElementById(id);
+    if (!el || el.offsetParent === null) continue;
+    const box = el.getBoundingClientRect();
+    if (box.width < 2 || box.height < 2) continue;
+    rects.push({
+      x: box.left - stageRect.left - 4,
+      y: box.top - stageRect.top - 4,
+      w: box.width + 8,
+      h: box.height + 8,
+    });
+  }
+  return rects;
+}
+
+function separate(items, stageRect, obstacles) {
+  const margin = 8;
+  for (let pass = 0; pass < 18; pass += 1) {
+    for (const item of items) {
+      item.x = clamp(item.x, margin + item.w / 2, stageRect.width - margin - item.w / 2);
+      item.y = clamp(item.y, margin + item.h / 2, stageRect.height - margin - item.h / 2);
+      for (const rect of obstacles) pushOutOfRect(item, rect);
+    }
+    for (let i = 0; i < items.length; i += 1) {
+      for (let j = i + 1; j < items.length; j += 1) {
+        const a = items[i];
+        const b = items[j];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const overlapX = (a.w + b.w) / 2 + 8 - Math.abs(dx);
+        const overlapY = (a.h + b.h) / 2 + 6 - Math.abs(dy);
+        if (overlapX <= 0 || overlapY <= 0) continue;
+        if (overlapX < overlapY) {
+          const sign = dx === 0 ? 1 : Math.sign(dx);
+          a.x -= (sign * overlapX) / 2;
+          b.x += (sign * overlapX) / 2;
+        } else {
+          const sign = dy === 0 ? -1 : Math.sign(dy);
+          a.y -= (sign * overlapY) / 2;
+          b.y += (sign * overlapY) / 2;
+        }
+      }
+    }
+  }
+  for (let i = 0; i < items.length; i += 1) {
+    for (let j = i + 1; j < items.length; j += 1) {
+      const a = items[i];
+      const b = items[j];
+      if (!a.show || !b.show) continue;
+      const overlapX = (a.w + b.w) / 2 + 2 - Math.abs(b.x - a.x);
+      const overlapY = (a.h + b.h) / 2 + 2 - Math.abs(b.y - a.y);
+      if (overlapX > 0 && overlapY > 0) b.show = false;
+    }
+  }
+}
+
+function pushOutOfRect(item, rect) {
+  const left = item.x - item.w / 2;
+  const top = item.y - item.h / 2;
+  const overlapX = Math.min(left + item.w, rect.x + rect.w) - Math.max(left, rect.x);
+  const overlapY = Math.min(top + item.h, rect.y + rect.h) - Math.max(top, rect.y);
+  if (overlapX <= 0 || overlapY <= 0) return;
+  if (overlapX < overlapY) item.x += item.x < rect.x + rect.w / 2 ? -overlapX : overlapX;
+  else item.y += item.y < rect.y + rect.h / 2 ? -overlapY : overlapY;
+}
+
+function drawLeaders(items) {
+  const segments = [];
+  for (const item of items) {
+    const line = leaderLines.get(item);
+    if (!item.show) {
+      line.setAttribute('opacity', '0');
+      continue;
+    }
+    const left = item.x - item.w / 2;
+    const right = item.x + item.w / 2;
+    const top = item.y - item.h / 2;
+    const bottom = item.y + item.h / 2;
+    const x = clamp(item.ax, left, right);
+    const y = clamp(item.ay, top, bottom);
+    if (Math.abs(x - item.ax) < 0.5 && Math.abs(y - item.ay) < 0.5) {
+      line.setAttribute('opacity', '0');
+      continue;
+    }
+    segments.push({ line, p: { x, y }, q: { x: item.ax, y: item.ay } });
+  }
+  const hide = new Set();
+  for (let i = 0; i < segments.length; i += 1) {
+    for (let j = i + 1; j < segments.length; j += 1) {
+      if (!properCross(segments[i], segments[j])) continue;
+      const longer = length2(segments[i]) >= length2(segments[j]) ? segments[i] : segments[j];
+      hide.add(longer);
+    }
+  }
+  for (const seg of segments) {
+    seg.line.setAttribute('x1', String(seg.p.x));
+    seg.line.setAttribute('y1', String(seg.p.y));
+    seg.line.setAttribute('x2', String(seg.q.x));
+    seg.line.setAttribute('y2', String(seg.q.y));
+    seg.line.setAttribute('opacity', hide.has(seg) ? '0' : '0.4');
+  }
+}
+
+function properCross(a, b) {
+  const o1 = orient(a.p, a.q, b.p);
+  const o2 = orient(a.p, a.q, b.q);
+  const o3 = orient(b.p, b.q, a.p);
+  const o4 = orient(b.p, b.q, a.q);
+  if (o1 === 0 || o2 === 0 || o3 === 0 || o4 === 0) return false;
+  return o1 !== o2 && o3 !== o4;
+}
+
+function orient(p, q, r) {
+  return Math.sign((q.y - p.y) * (r.x - q.x) - (q.x - p.x) * (r.y - q.y));
+}
+
+function length2(seg) {
+  const dx = seg.q.x - seg.p.x;
+  const dy = seg.q.y - seg.p.y;
+  return dx * dx + dy * dy;
+}
+
+function clamp(value, min, max) {
+  return Math.max(min, Math.min(max, value));
+}
+
+function paintSamples(t) {
+  for (const item of readouts) {
+    const base = TELEMETRY_SAMPLE[item.partId];
+    const wave = Math.sin(t * 0.7 + base.psi);
+    setField(item.el, 'inner', `In ${Math.round(base.inner + wave * 1.2)}`);
+    setField(item.el, 'middle', `Mid ${Math.round(base.middle + Math.sin(t * 0.55 + 1.2) * 1.1)}`);
+    setField(item.el, 'outer', `Out ${Math.round(base.outer + Math.sin(t * 0.62 + 2.1) * 1.2)}`);
+    setField(item.el, 'psi', `${(base.psi + Math.sin(t * 0.4 + 0.4) * 0.12).toFixed(1)} psi`);
+    setField(item.el, 'brake', `Brake ${Math.round(base.brake + Math.sin(t * 0.5 + 0.8) * 3)} °F`);
+  }
+}
+
+function setField(root, key, text) {
+  const node = root.querySelector(`[data-field="${key}"]`);
+  if (node && node.textContent !== text) node.textContent = text;
+}

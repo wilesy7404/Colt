@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DM Racing — 3D draft</title>
+  <link rel="icon" type="image/svg+xml" href="../img/dm-icon-on-black.svg">
+  <link rel="icon" type="image/png" sizes="64x64" href="../img/dm-icon-64.png">
+  <link rel="apple-touch-icon" href="../img/dm-icon-512.png">
+  <link rel="stylesheet" href="css/screen.css">
+</head>
+<body>
+  <header class="bar">
+    <img class="logo" src="img/dm-racing-black.svg" alt="DM Racing">
+    <p class="mode-note" id="mode-note">EXAMPLE DATA</p>
+    <div class="tabs" role="tablist" aria-label="Screens">
+      <button type="button" id="tab-pre" role="tab" aria-selected="true" aria-controls="stage">Pre-race</button>
+      <button type="button" id="tab-tel" role="tab" aria-selected="false" aria-controls="stage">Telemetry</button>
+    </div>
+  </header>
+  <div class="shell">
+    <div class="stage" id="stage">
+      <canvas id="view"></canvas>
+      <svg id="leaders" aria-hidden="true"></svg>
+      <div id="labels"></div>
+      <p class="crumb" id="crumb">Car</p>
+      <div class="cams" id="cams" role="group" aria-label="Camera">
+        <button type="button" data-view="front" aria-pressed="false">Front</button>
+        <button type="button" data-view="iso" aria-pressed="true">Iso</button>
+        <button type="button" data-view="top" aria-pressed="false">Top</button>
+        <button type="button" data-view="auto" aria-pressed="false">Auto-rotate</button>
+      </div>
+      <p class="hint" id="hint">drag to rotate · pinch to zoom</p>
+      <div class="open-items" id="open-items">
+        <p id="open-line"></p>
+        <ul class="legend" id="legend" aria-label="Status dots"></ul>
+      </div>
+      <div class="fallback" id="fallback" hidden>
+        <p></p>
+        <div id="fallback-list"></div>
+      </div>
+    </div>
+    <aside class="panel" id="panel" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="panel-title">
+      <div class="sheet-grab" aria-hidden="true"></div>
+      <div class="panel-scroll">
+        <button type="button" class="back" id="panel-back">‹ Car</button>
+        <h2 id="panel-title"></h2>
+        <p class="desc" id="panel-desc"></p>
+        <p class="counts" id="panel-counts"></p>
+        <div id="panel-rows"></div>
+        <div class="foot" id="panel-foot"></div>
+      </div>
+    </aside>
+  </div>
+  <noscript><p class="noscript">This draft needs JavaScript. The 3D car did not start.</p></noscript>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three.module.js"
+      }
+    }
+  </script>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
