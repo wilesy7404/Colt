@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from '../vendor/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from '../vendor/addons/environments/RoomEnvironment.js';
-import { createCar } from './car.js';
+import { createContactShadow } from './car.js';
+import { loadRaceCar, pickZone } from './model.js';
 import { TELEMETRY_SAMPLE } from './example-status.js';
 import { DOT, LEGEND, PANEL_FOOTER, PARTS, openItemsLine, partById } from './view.js';
 
@@ -57,12 +58,16 @@ for (const x of [-2.15, 2.16]) {
   }
 }
 
-function projectSpan(cam, vw, vh) {
+function currentCorners() {
+  return sceneBits && sceneBits.corners ? sceneBits.corners : CAR_CORNERS;
+}
+
+function projectPoints(cam, points, vw, vh) {
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
-  for (const corner of CAR_CORNERS) {
+  for (const corner of points) {
     const p = corner.clone().project(cam);
     const sx = (p.x * 0.5 + 0.5) * vw;
     const sy = (-p.y * 0.5 + 0.5) * vh;
@@ -71,52 +76,69 @@ function projectSpan(cam, vw, vh) {
     minY = Math.min(minY, sy);
     maxY = Math.max(maxY, sy);
   }
-  return { w: maxX - minX, h: maxY - minY, cx: (minX + maxX) / 2, cy: (minY + maxY) / 2 };
+  return { minX, maxX, minY, maxY, w: maxX - minX, h: maxY - minY, cx: (minX + maxX) / 2, cy: (minY + maxY) / 2 };
 }
 
-function isoView(phone, open = false) {
+function projectSpan(cam, vw, vh) {
+  return projectPoints(cam, currentCorners(), vw, vh);
+}
+
+function safeFrame(phone, open) {
   const vw = Math.max(1, stage.clientWidth);
   const vh = Math.max(1, stage.clientHeight);
-  const aspect = vw / vh;
-  const fov = phone ? 32 : 28;
-  const targetW = vw * (open && phone ? 0.85 : (phone ? 0.87 : 0.57));
-  let aimX = vw * 0.5;
-  let aimY = vh * 0.46;
-  if (open && phone) aimY = vh * 0.2;
-  else if (phone) aimY = (52 + (vh - 148)) / 2;
-  else if (open) aimX = vw * 0.3;
-  let dist = 9;
-  let look = new THREE.Vector3(0, 0.48, 0);
-  const cam = new THREE.PerspectiveCamera(fov, aspect, 0.1, 100);
-  for (let i = 0; i < 6; i += 1) {
-    const pose = orbitPose(dist, 36, 30, [look.x, look.y, look.z]);
+  const top = phone ? 64 : 48;
+  let bottom = phone ? vh - 148 : vh - 20;
+  let left = phone ? 8 : 16;
+  let right = vw - (phone ? 8 : 16);
+  if (open && phone) bottom = vh * 0.44;
+  if (open && !phone) right = vw * 0.56;
+  return { vw, vh, top, bottom, left, right };
+}
+
+function fitOrbit(azimuth, elevation, phone, open) {
+  const frame = safeFrame(phone, open);
+  const fov = phone ? 30 : 26;
+  const aspect = frame.vw / frame.vh;
+  const maxW = Math.max(40, (frame.right - frame.left) * (phone ? 0.92 : 0.96));
+  const maxH = Math.max(40, (frame.bottom - frame.top) * 0.92);
+  const aimX = (frame.left + frame.right) / 2;
+  const aimY = (frame.top + frame.bottom) / 2;
+  let dist = 8;
+  let look = new THREE.Vector3(0, 0.5, 0);
+  const cam = new THREE.PerspectiveCamera(fov, aspect, 0.02, 200);
+  for (let i = 0; i < 8; i += 1) {
+    const pose = orbitPose(dist, azimuth, elevation, [look.x, look.y, look.z]);
     cam.fov = fov;
     cam.aspect = aspect;
+    cam.near = 0.02;
     cam.position.set(...pose.position);
     cam.up.set(0, 1, 0);
     cam.lookAt(look);
     cam.updateProjectionMatrix();
     cam.updateMatrixWorld();
-    const box = projectSpan(cam, vw, vh);
-    if (box.w > 8) dist *= box.w / targetW;
-    const errX = (aimX - box.cx) / vw;
-    const errY = (box.cy - aimY) / vh;
+    const box = projectSpan(cam, frame.vw, frame.vh);
+    if (box.w > 4 && box.h > 4) dist *= Math.max(box.w / maxW, box.h / maxH);
     const shifted = shiftPose(
       { position: [cam.position.x, cam.position.y, cam.position.z], target: [look.x, look.y, look.z] },
-      errX,
-      errY,
+      (aimX - box.cx) / frame.vw,
+      (box.cy - aimY) / frame.vh,
       fov,
       aspect,
     );
     look.set(shifted.target[0], shifted.target[1], shifted.target[2]);
   }
-  return orbitPose(dist, 36, 30, [look.x, look.y, look.z]);
+  return orbitPose(dist, azimuth, elevation, [look.x, look.y, look.z]);
 }
 
-const VIEWS = {
-  front: orbitPose(9.4, 4, 14, [0.05, 0.48, 0]),
-  top: orbitPose(10, 32, 78, [0, 0, 0]),
-};
+function isoView(phone, open = false) {
+  return fitOrbit(36, 30, phone, open);
+}
+
+function namedView(name, phone, open = false) {
+  if (name === 'front') return fitOrbit(2, 12, phone, open);
+  if (name === 'top') return fitOrbit(24, 78, phone, open);
+  return isoView(phone, open);
+}
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 
 const stage = document.getElementById('stage');
@@ -191,12 +213,10 @@ document.body.dataset.mode = 'pre';
 if (!glAvailable()) {
   showFallback('WebGL is unavailable, so the car is shown as a list.');
 } else {
-  try {
-    startWebGL();
-  } catch (error) {
+  startWebGL().catch((error) => {
     console.error(error);
     showFallback('The 3D view did not start, so the car is shown as a list.');
-  }
+  });
 }
 
 function glAvailable() {
@@ -320,7 +340,7 @@ function onCameraClick(event) {
   }
   viewName = btn.dataset.view;
   autoOn = false;
-  const pose = viewPose(viewName === 'iso' ? isoView(phoneLayout()) : VIEWS[viewName]);
+  const pose = viewPose(namedView(viewName, phoneLayout()));
   pose.viewName = viewName;
   glideTo(pose);
   paintCams();
@@ -454,7 +474,7 @@ function onPanelKey(event) {
   }
 }
 
-function startWebGL() {
+async function startWebGL() {
   const renderer = new THREE.WebGLRenderer({
     canvas,
     antialias: true,
@@ -466,15 +486,16 @@ function startWebGL() {
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.NoToneMapping;
+  renderer.shadowMap.enabled = false;
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0xffffff);
-  const camera = new THREE.PerspectiveCamera(32, 1, 0.1, 80);
+  const camera = new THREE.PerspectiveCamera(30, 1, 0.02, 200);
   const controls = new OrbitControls(camera, canvas);
   controls.enableDamping = true;
   controls.dampingFactor = 0.08;
   controls.enablePan = false;
-  controls.minDistance = 4.2;
+  controls.minDistance = 0.8;
   controls.maxDistance = 40;
   controls.minPolarAngle = 0.04;
   controls.maxPolarAngle = Math.PI / 2 - 0.03;
@@ -483,13 +504,14 @@ function startWebGL() {
 
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environmentIntensity = 0.2;
   pmrem.dispose();
-  scene.add(new THREE.HemisphereLight(0xffffff, 0xb5b5b0, 0.95));
-  const key = new THREE.DirectionalLight(0xfff6ee, 2.1);
-  key.position.set(3.5, 9, 5);
+  scene.add(new THREE.HemisphereLight(0xfff8f2, 0x6e6e68, 0.85));
+  const key = new THREE.DirectionalLight(0xfff1e4, 2.05);
+  key.position.set(5.5, 9, 3.5);
   scene.add(key);
-  const fill = new THREE.DirectionalLight(0xffffff, 0.35);
-  fill.position.set(-6, 4, -2);
+  const fill = new THREE.DirectionalLight(0xd5dbe6, 0.22);
+  fill.position.set(-6, 3, -3);
   scene.add(fill);
 
   const floor = new THREE.Mesh(
@@ -502,13 +524,23 @@ function startWebGL() {
 
   const rig = new THREE.Group();
   const yaw = new THREE.Group();
-  const model = createCar(THREE);
+  const anchorDoc = await (await fetch('anchors.json')).json();
+  const editAnchors = new URLSearchParams(location.search).get('anchors') === 'edit';
+  const model = await loadRaceCar(THREE, anchorDoc, editAnchors);
+  const modelNote = document.getElementById('model-note');
+  if (model.procedural) {
+    modelNote.hidden = false;
+    modelNote.textContent = 'Model file did not load. Showing the built-in car.';
+  } else if (model.placeholder) {
+    modelNote.hidden = false;
+    modelNote.textContent = 'PLACEHOLDER MODEL';
+  }
   yaw.add(model.group);
+  yaw.add(createContactShadow(THREE));
   rig.add(yaw);
   scene.add(rig);
-  for (const part of PARTS) anchorSlots[part.id] = model.anchors[part.id].position.clone();
 
-  sceneBits = { camera, controls, rig, yaw, model, renderer };
+  sceneBits = { camera, controls, rig, yaw, model, renderer, corners: model.corners, editAnchors };
   applyPose(viewPose(isoView(stage.clientWidth < 800)));
   controls.update();
   paintCams();
@@ -529,9 +561,17 @@ function startWebGL() {
     pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
     pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
     raycaster.setFromCamera(pointer, camera);
-    const hits = raycaster.intersectObjects(model.pick, false);
+    const hits = raycaster.intersectObject(model.group, true);
     if (hits.length === 0) return;
-    openPart(partFromHit(hits[0], model.group));
+    const picked = pickZone(model.group, model.zones, hits[0].point);
+    if (sceneBits.editAnchors) {
+      const point = picked.local.toArray().map((value) => Math.round(value * 1000) / 1000);
+      console.log('anchor point', point);
+      modelNote.hidden = false;
+      modelNote.textContent = point.join(', ');
+      return;
+    }
+    if (picked.zone) openPart(picked.zone.part);
   });
   controls.addEventListener('start', () => {
     if (!autoOn) viewName = 'custom';
@@ -548,7 +588,7 @@ function startWebGL() {
     const width = Math.max(1, stage.clientWidth);
     const height = Math.max(1, stage.clientHeight);
     camera.aspect = width / height;
-    camera.fov = width < 800 ? 32 : 28;
+    camera.fov = width < 800 ? 30 : 26;
     if (viewName === 'iso' && !openId && !glide) applyPose(viewPose(isoView(width < 800, false)));
     camera.updateProjectionMatrix();
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -581,21 +621,6 @@ function startWebGL() {
   window.__close = closePart;
 }
 
-function partFromHit(hit, car) {
-  let node = hit.object;
-  while (node) {
-    if (node.userData && node.userData.part) return node.userData.part;
-    node = node.parent;
-  }
-  const local = car.worldToLocal(hit.point.clone());
-  if (Math.abs(local.x - 1.32) < 0.5 && local.z >= 0) return 'lf';
-  if (Math.abs(local.x - 1.32) < 0.5) return 'rf';
-  if (Math.abs(local.x + 1.33) < 0.55 && local.z >= 0) return 'lr';
-  if (Math.abs(local.x + 1.33) < 0.55) return 'rr';
-  if (local.x > 0.15) return 'engine';
-  if (local.y > 0.9) return 'fluids';
-  return 'suspension';
-}
 
 function phoneLayout() {
   return window.matchMedia('(max-width: 800px)').matches;
@@ -674,8 +699,7 @@ function stepGlide() {
 
 function frameOpen(base) {
   const phone = phoneLayout();
-  const aspect = Math.max(0.2, stage.clientWidth / Math.max(1, stage.clientHeight));
-  const fitted = phone ? isoView(true, true) : shiftPose(isoView(false, false), -0.38, 0.02, 28, aspect);
+  const fitted = isoView(phone, true);
   return {
     cam: new THREE.Vector3(...fitted.position),
     target: new THREE.Vector3(...fitted.target),
@@ -734,39 +758,65 @@ function layoutLabels(camera, anchors, world, ndc, forward) {
 }
 
 function placeByAnchorSide(list, rect, topL, topR, bot) {
-  let carX = 0;
-  for (const item of list) carX += item.ax;
-  carX = list.length ? carX / list.length : rect.width / 2;
+  const cam = sceneBits.camera;
+  const car = projectPoints(cam, currentCorners(), rect.width, rect.height);
   const left = [];
   const right = [];
-  for (const item of list) (item.ax < carX ? left : right).push(item);
-  seatColumn(left, false, topL, bot);
-  seatColumn(right, true, topR, bot);
+  for (const item of list) (item.ax < car.cx ? left : right).push(item);
+  seatColumn(left, false, topL, bot, car, rect);
+  seatColumn(right, true, topR, bot, car, rect);
 }
 
-function seatColumn(list, fromRight, top, bot) {
+function overlapsCar(item, car) {
+  const left = item.x - item.w / 2;
+  const right = item.x + item.w / 2;
+  const top = item.y - item.h / 2;
+  const bottom = item.y + item.h / 2;
+  return right > car.minX && left < car.maxX && bottom > car.minY && top < car.maxY;
+}
+
+function seatColumn(list, fromRight, top, bot, car, rect) {
   list.sort((a, b) => a.ay - b.ay);
-  const gap = 18;
+  const edge = fromRight ? rect.width - 8 : 8;
   for (const item of list) {
     item.y = item.ay;
-    item.x = fromRight ? item.ax + gap + item.w / 2 : item.ax - gap - item.w / 2;
+    const beside = fromRight ? car.maxX + 10 + item.w / 2 : car.minX - 10 - item.w / 2;
+    const pinned = fromRight ? edge - item.w / 2 : edge + item.w / 2;
+    item.x = fromRight ? Math.min(beside, pinned) : Math.max(beside, pinned);
+    item.x = clamp(item.x, 8 + item.w / 2, rect.width - 8 - item.w / 2);
   }
-  for (let pass = 0; pass < 12; pass += 1) {
-    for (let i = 0; i < list.length - 1; i += 1) {
-      const a = list[i];
-      const b = list[i + 1];
-      const overlap = (a.h + b.h) / 2 + 6 - (b.y - a.y);
-      if (overlap > 0) {
-        a.y -= overlap / 2;
-        b.y += overlap / 2;
-      }
+  separateY(list, top, bot);
+  for (const item of list) {
+    if (!overlapsCar(item, car)) continue;
+    const above = car.minY - 8 - item.h / 2;
+    const below = car.maxY + 8 + item.h / 2;
+    item.y = Math.abs(item.ay - above) <= Math.abs(item.ay - below) ? above : below;
+    item.x = fromRight ? rect.width - 8 - item.w / 2 : 8 + item.w / 2;
+  }
+  separateY(list, top, bot);
+}
+
+function separateY(list, top, bot) {
+  list.sort((a, b) => a.y - b.y || a.ay - b.ay);
+  let cursor = top;
+  for (const item of list) {
+    item.y = Math.max(item.y, cursor + item.h / 2);
+    cursor = item.y + item.h / 2 + 6;
+  }
+  const last = list[list.length - 1];
+  if (last) {
+    const overflow = last.y + last.h / 2 - bot;
+    if (overflow > 0) {
+      for (const item of list) item.y -= overflow;
     }
   }
-  for (const item of list) {
-    item.y = clamp(item.y, top + item.h / 2, bot - item.h / 2);
-    const minX = 6 + item.w / 2;
-    const maxX = (typeof window !== 'undefined' ? stage.clientWidth : 400) - 6 - item.w / 2;
-    item.x = clamp(item.x, minX, maxX);
+  const first = list[0];
+  if (first && first.y < top + first.h / 2) {
+    let y = top;
+    for (const item of list) {
+      item.y = y + item.h / 2;
+      y = item.y + item.h / 2 + 6;
+    }
   }
 }
 

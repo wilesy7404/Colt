@@ -22,7 +22,11 @@ Every part status is `unknown`. The screen shows that as a grey **No data** dot.
 
 The on-screen parts are LF, RF, LR, and RR (brakes, tire, wheel, and studs), plus Fluids, Suspension, and Engine. With nothing selected, the note reads “No open defects · 7 parts with no data.”
 
-Pre-race measurements are an em dash (`—`). The lug nut torque line reads `80 ft-lb`. Source: Owner's manual p. 6-6 (third-party copy), Colton decision 2026-10-25 (relayed by Sarg). Wheel studs are one bag of 5 per corner. Anything else rule-like is marked `Proposed - not approved`. No intervals, wear limits, or history are invented.
+Pre-race measurements are an em dash (`—`). The lug nut torque value is `80 ft-lb`. Its source line is the seeded spec `LUG_NUT_TORQUE_SOURCE` from `src/provenance.ts`, copied byte for byte:
+
+`2004 Nissan 350Z owner's manual p. 6-6 (third-party copy on carmanualsonline.info, not Nissan-hosted), 80 ft-lb (108 N·m); value approved by Colton Wiles on 2026-10-25`
+
+Wheel studs are one bag of 5 per corner. Anything else rule-like is marked `Proposed - not approved`. No intervals, wear limits, or history are invented.
 
 `js/example-status.js` is hand-written EXAMPLE data in the shape of `GET /api/cars/:id/component-status` from PR #11 (`cursor/checklist-topup-tracking-9ead`). The schema version is unsettled. The page does not call that API. `certifiesSafety` is false. The readiness disclaimer is the one from that code: this is a check of recorded data, not a certification that the vehicle is safe to race.
 
@@ -30,11 +34,31 @@ Telemetry numbers are a short demo loop. Each card says SAMPLE, and the header s
 
 ## The car
 
-The body is a lofted side profile, about 4.3 m long, 1.8 m wide and 1.3 m tall, with a long hood, a fastback roof and wide rear haunches. It is not a scanned Nissan model. There are no Nissan or Z logos, badges, or text.
+The page loads a GLB. `model-config.js` points at `models/local/car.glb` first. That folder is gitignored so a real scan is never committed. If the file is missing, the page loads `models/placeholder-350z.glb` and shows PLACEHOLDER MODEL. If that file also fails, it builds the same coupe in code and shows a note.
+
+On load the model is normalized: the configured forward axis is turned to +X, up is turned to +Y, the length is scaled to 4.3 m, the car is centered on x and z, and the lowest point is placed on y = 0. Defaults are `forwardAxis: '-z'` and `upAxis: 'y'`, which match glTF and a Polycam scan that was exported Y-up. If a scan faces another way, change `forwardAxis` in `model-config.js` to `+x`, `-x`, `+z`, or `-z`.
+
+The placeholder is a solid lofted coupe: long hood, fastback roof, wide haunches, about 4.3 m long, 1.81 m wide and 1.28 m tall. Wheelbase is 2.65 m. Front track is 1.535 m and rear track is 1.545 m. Tire radius is 0.318 m, so the tires sit on the ground. It is not a scanned Nissan. There are no logos or edge lines.
+
+Regenerate the placeholder from the repo root:
+
+```
+node ui-drafts/3d/scripts/export-placeholder.mjs
+```
+
+The script uses the vendored GLTFExporter. Keep the result under 150,000 triangles. A loaded model over that budget logs a console warning. `devicePixelRatio` stays capped at 2, and the only shadow is the soft contact blob.
+
+## Anchors
+
+Part tags and taps use `anchors.json`. Positions are meters in normalized model space (after the fit above). Each entry has a name, a part id, a position, and an optional tap radius. A node inside the GLB named `anchor_*` overrides the JSON entry with the same name.
+
+To place anchors on a new mesh, open `http://127.0.0.1:8765/3d/?anchors=edit`. Red spheres mark the current anchors. Click the surface and the normalized x, y, z is logged and shown on the placeholder label. Paste those numbers into `anchors.json`, or add empty nodes with the anchor names in the GLB.
+
+Anchor names: `anchor_LF_wheel`, `anchor_RF_wheel`, `anchor_LR_wheel`, `anchor_RR_wheel`, `anchor_LF_brake`, `anchor_RF_brake`, `anchor_LR_brake`, `anchor_RR_brake`, `anchor_engine`, `anchor_fluids`, `anchor_suspension`. The wheel, engine, fluids, and suspension entries carry the tags. Brake anchors are extra tap zones for the same corner.
 
 ## Licenses and marks
 
-- Three.js 0.182.0, MIT. See `vendor/LICENSE`. The files are `vendor/three.module.js`, `vendor/three.core.js` (imported by the module build), `vendor/addons/controls/OrbitControls.js`, and `vendor/addons/environments/RoomEnvironment.js` (MIT, same release). Pin: `vendor/VERSION`.
+- Three.js 0.182.0, MIT. See `vendor/LICENSE`. The files are `vendor/three.module.js`, `vendor/three.core.js` (imported by the module build), `vendor/addons/controls/OrbitControls.js`, `vendor/addons/environments/RoomEnvironment.js`, `vendor/addons/loaders/GLTFLoader.js`, `vendor/addons/exporters/GLTFExporter.js`, and `vendor/addons/utils/BufferGeometryUtils.js` (MIT, same release). Pin: `vendor/VERSION`.
 - Header mark: `img/dm-racing-black.svg`, copied unmodified. Supplied by Colton via Sarg, 2026-12-14. The wordmark includes its own red slash. Do not edit that file.
 - Favicon and apple-touch icon reuse `ui-drafts/img/dm-icon-on-black.svg`, `dm-icon-64.png`, and `dm-icon-512.png`.
 - Type is Josefin Sans (SIL OFL), from `ui-drafts/fonts/JosefinSans-latin.woff2`.

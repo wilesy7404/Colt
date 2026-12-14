@@ -5,7 +5,7 @@ import { EXAMPLE_STATUS } from './example-status.js';
 // Fluids, Suspension, and Engine. Lug nut torque is not a component-status
 // field. It is the one approved line from the first brief.
 
-const TORQUE_SOURCE = "Source: Owner's manual p. 6-6 (third-party copy), Colton decision 2026-10-25 (relayed by Sarg).";
+export const TORQUE_SOURCE = "2004 Nissan 350Z owner's manual p. 6-6 (third-party copy on carmanualsonline.info, not Nissan-hosted), 80 ft-lb (108 N·m); value approved by Colton Wiles on 2026-10-25";
 
 export const DOT = {
   unknown: { key: 'nodata', label: 'No data' },
