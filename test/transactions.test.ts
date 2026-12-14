@@ -469,6 +469,11 @@ test('a crew user cannot sign off as another user, and a self sign-off records s
     assert.equal(onHand(db, part.id), stock);
     assert.equal(getTransaction(db, draft.id).status, 'draft');
     assert.deepEqual(getTransaction(db, draft.id).recordedSignoffs, []);
+    const rejectedAudit = db
+      .prepare(`SELECT actor_user_id, after_json FROM audit_records WHERE entity_id = ? AND action = 'signoff_rejected'`)
+      .get(draft.id) as { actor_user_id: string; after_json: string };
+    assert.equal(rejectedAudit.actor_user_id, crew.id);
+    assert.match(rejectedAudit.after_json, /not accepted/);
   }
   const accepted = createDraftTransaction(db, crew, {
     idempotencyKey: 'crew-self',
@@ -538,6 +543,10 @@ test('an administrator can record only an explicitly verified active signer', ()
   assert.equal(recorded[0].userId, crew.id);
   assert.notEqual(recorded[0].signedAt, '1999-01-01T00:00:00.000Z');
   assert.ok(Math.abs(Date.parse(recorded[0].signedAt) - Date.now()) < 60_000);
+  const commitAudit = db
+    .prepare(`SELECT after_json FROM audit_records WHERE entity_id = ? AND action = 'transaction_committed'`)
+    .get(verified.id) as { after_json: string };
+  assert.deepEqual(JSON.parse(commitAudit.after_json).adminAttributedSignoffs, [{ userId: crew.id, label: 'work_completed' }]);
   db.close();
 });
 

@@ -407,12 +407,24 @@ export function commitTransaction(db: DatabaseSync, actor: User, id: string) {
       } else {
         applyStudWork(db, actor, id, fresh.kind, payload as StudWorkPayload, rule, fresh.vehicle_id);
       }
+      const adminAttributedSignoffs = signoffs.filter((entry) => entry.userId !== actor.id);
       audit(db, {
         actorUserId: actor.id,
         action: 'transaction_committed',
         entityType: 'maintenance_transaction',
         entityId: id,
-        after: { kind: fresh.kind, status: 'committed' },
+        after: {
+          kind: fresh.kind,
+          status: 'committed',
+          ...(adminAttributedSignoffs.length > 0
+            ? {
+                adminAttributedSignoffs: adminAttributedSignoffs.map((entry) => ({
+                  userId: entry.userId,
+                  label: entry.label,
+                })),
+              }
+            : {}),
+        },
       });
     });
   } catch (error) {
@@ -421,11 +433,17 @@ export function commitTransaction(db: DatabaseSync, actor: User, id: string) {
       throw new Error('Rolled-back transaction changed stock or baselines.');
     }
     if (error instanceof AppError && error.status === 422) {
-      db.prepare('UPDATE maintenance_transactions SET validation_error = ? WHERE id = ? AND status = ?').run(
-        validationMessage ?? error.message,
-        id,
-        'draft',
-      );
+      const message = validationMessage ?? error.message;
+      db.prepare('UPDATE maintenance_transactions SET validation_error = ? WHERE id = ? AND status = ?').run(message, id, 'draft');
+      if (isRejectedSigner(message)) {
+        audit(db, {
+          actorUserId: actor.id,
+          action: 'signoff_rejected',
+          entityType: 'maintenance_transaction',
+          entityId: id,
+          after: { reason: message },
+        });
+      }
     }
     rethrowSqlite(error);
   } finally {
@@ -442,6 +460,14 @@ export function effectCounts(db: DatabaseSync): { baselines: number; consumes: n
   )?.c ?? 0;
   const installations = one<{ c: number }>(db, 'SELECT COUNT(*) AS c FROM installations')?.c ?? 0;
   return { baselines, consumes, installations };
+}
+
+function isRejectedSigner(message: string): boolean {
+  return (
+    message.includes('client-supplied signer') ||
+    message.includes('client-supplied technician') ||
+    message.includes('inactive user cannot sign off')
+  );
 }
 
 function validateCommit(
