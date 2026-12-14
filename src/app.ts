@@ -90,6 +90,7 @@ type Handler = (ctx: {
 
 type Route = {
   method: string;
+  pathname: string;
   pattern: RegExp;
   keys: string[];
   handler: Handler;
@@ -141,7 +142,7 @@ export function createApp(db: Store): http.Server {
   });
 }
 
-function buildRoutes(): Route[] {
+export function buildRoutes(): Route[] {
   return [
     route('GET', '/api/health', ({ res }) => {
       send(res, 200, {
@@ -402,10 +403,36 @@ function buildRoutes(): Route[] {
     }),
     route('POST', '/api/maintenance-rules', ({ db, res, user, body }) => {
       const actor = requireUser(user);
+      if (actor.role !== 'administrator') {
+        const kind = body && typeof body === 'object' && !Array.isArray(body)
+          ? (body as Record<string, unknown>).ruleKind
+          : undefined;
+        audit(db, {
+          actorUserId: actor.id,
+          action: 'rule_create_rejected',
+          entityType: 'maintenance_rule',
+          entityId: 'rules',
+          after: {
+            status: 403,
+            ...(kind === 'vehicle' || kind === 'sealed_stud_set' ? { ruleKind: kind } : {}),
+          },
+        });
+        throw new AppError(403, 'Race-day users cannot create or change maintenance rules.', 'forbidden');
+      }
       send(res, 201, { rule: createRule(db, actor, ruleWrite(asObject(body))) });
     }, { action: 'rule_create_rejected', entityType: 'maintenance_rule', entity: 'rules', message: 'Race-day users cannot create or change maintenance rules.' }),
     route('PATCH', '/api/maintenance-rules/:id', ({ db, res, user, body, params }) => {
       const actor = requireUser(user);
+      if (actor.role !== 'administrator') {
+        audit(db, {
+          actorUserId: actor.id,
+          action: 'rule_update_rejected',
+          entityType: 'maintenance_rule',
+          entityId: params.id,
+          after: { status: 403 },
+        });
+        throw new AppError(403, 'Race-day users cannot create or change maintenance rules.', 'forbidden');
+      }
       const existing = mapRule(getRule(db, params.id));
       send(res, 200, { rule: updateRule(db, actor, params.id, ruleWrite(asObject(body), existing)) });
     }, { action: 'rule_update_rejected', entityType: 'maintenance_rule', entity: 'id', message: 'Race-day users cannot create or change maintenance rules.' }),
@@ -673,7 +700,16 @@ function buildRoutes(): Route[] {
     }),
     route('POST', '/api/admin/restore', ({ db, res, user, body }) => {
       const actor = requireUser(user);
-      if (actor.role !== 'administrator') throw new AppError(403, 'Only an administrator can restore a backup.', 'forbidden');
+      if (actor.role !== 'administrator') {
+        audit(db, {
+          actorUserId: actor.id,
+          action: 'restore_rejected',
+          entityType: 'backup',
+          entityId: 'restore',
+          after: { status: 403 },
+        });
+        throw new AppError(403, 'Only an administrator can restore a backup.', 'forbidden');
+      }
       const result = restoreSnapshot(db, body as Snapshot, { actorUserId: actor.id, note: 'HTTP restore' });
       send(res, 200, { ok: true, ...result });
     }, { action: 'restore_rejected', entityType: 'backup', entity: 'restore', message: 'Only an administrator can restore a backup.' }),
@@ -814,7 +850,7 @@ function route(
       return '([^/]+)';
     })}$`,
   );
-  return { method, pattern, keys, handler, admin };
+  return { method, pathname, pattern, keys, handler, admin };
 }
 
 function auditCrewForbidden(db: Store, user: User, route: Route, params: Record<string, string>): never {
