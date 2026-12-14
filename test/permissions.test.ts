@@ -276,6 +276,7 @@ const ROUTE_ACCESS: {
   { method: 'DELETE', pathname: '/api/session', access: 'crew' },
   { method: 'POST', pathname: '/api/me/password', access: 'crew' },
   { method: 'POST', pathname: '/api/vehicles', access: 'admin', action: 'vehicle_create_rejected', entityType: 'vehicle', entity: 'vehicles' },
+  { method: 'PATCH', pathname: '/api/vehicles/:id', access: 'admin', action: 'vehicle_year_correction_rejected', entityType: 'vehicle', entity: 'id' },
   { method: 'POST', pathname: '/api/users', access: 'admin', action: 'user_create_rejected', entityType: 'user', entity: 'users' },
   { method: 'POST', pathname: '/api/component-categories', access: 'admin', action: 'category_create_rejected', entityType: 'component_category', entity: 'categories' },
   { method: 'POST', pathname: '/api/parts/:id/tracking', access: 'admin', action: 'part_tracking_rejected', entityType: 'part', entity: 'id' },
@@ -349,6 +350,182 @@ test('classified routes match buildRoutes and each admin route audits its own en
         `${candidate.method} ${candidate.pathname} expected ${row.action} ${row.entityType} ${entityId}`,
       );
     }
+  });
+});
+
+function sampleVehicle() {
+  return {
+    name: 'Sample Courier',
+    year: 1998,
+    make: 'Sample',
+    model: 'Courier',
+    notes: 'Fictional sample vehicle',
+  };
+}
+
+test('an administrator corrects a vehicle year and the audit stores before and after', async () => {
+  await withServer(async ({ base }) => {
+    const adminToken = await login(base, 'admin');
+    const admin = await api(base, adminToken, 'GET', '/api/me');
+    const created = await api(base, adminToken, 'POST', '/api/vehicles', sampleVehicle());
+    assert.equal(created.status, 201);
+    const vehicleId = created.body.vehicle.id as string;
+    assert.equal(created.body.vehicle.year, 1998);
+
+    const corrected = await api(base, adminToken, 'PATCH', `/api/vehicles/${vehicleId}`, { year: 2001 });
+    assert.equal(corrected.status, 200);
+    assert.equal(corrected.body.vehicle.year, 2001);
+    assert.equal(corrected.body.vehicle.name, 'Sample Courier');
+    assert.equal(corrected.body.vehicle.make, 'Sample');
+    assert.equal(corrected.body.vehicle.model, 'Courier');
+    assert.equal(corrected.body.vehicle.notes, 'Fictional sample vehicle');
+
+    const listed = await api(base, adminToken, 'GET', '/api/vehicles');
+    const saved = listed.body.vehicles.find((vehicle: { id: string }) => vehicle.id === vehicleId);
+    assert.equal(saved.year, 2001);
+
+    const audit = await api(base, adminToken, 'GET', '/api/audit-records');
+    const records = audit.body.auditRecords.filter(
+      (record: { action: string; entityId: string }) => record.action === 'vehicle_year_corrected' && record.entityId === vehicleId,
+    );
+    assert.equal(records.length, 1);
+    assert.equal(records[0].entityType, 'vehicle');
+    assert.equal(records[0].actorUserId, admin.body.user.id);
+    assert.deepEqual(JSON.parse(records[0].beforeJson), { year: 1998 });
+    assert.deepEqual(JSON.parse(records[0].afterJson), { year: 2001 });
+  });
+});
+
+test('a crew vehicle year correction is an audited 403', async () => {
+  await withServer(async ({ base }) => {
+    const adminToken = await login(base, 'admin');
+    const crewToken = await login(base, 'crew');
+    const crew = await api(base, crewToken, 'GET', '/api/me');
+    const created = await api(base, adminToken, 'POST', '/api/vehicles', sampleVehicle());
+    assert.equal(created.status, 201);
+    const vehicleId = created.body.vehicle.id as string;
+
+    const denied = await api(base, crewToken, 'PATCH', `/api/vehicles/${vehicleId}`, { year: 2001 });
+    assert.equal(denied.status, 403);
+    assert.equal(denied.body.error, 'forbidden');
+    const empty = await api(base, crewToken, 'PATCH', `/api/vehicles/${vehicleId}`, {});
+    assert.equal(empty.status, 403);
+    assert.equal(empty.body.error, 'forbidden');
+
+    const listed = await api(base, adminToken, 'GET', '/api/vehicles');
+    const saved = listed.body.vehicles.find((vehicle: { id: string }) => vehicle.id === vehicleId);
+    assert.equal(saved.year, 1998);
+
+    const audit = await api(base, adminToken, 'GET', '/api/audit-records');
+    const rejected = audit.body.auditRecords.filter(
+      (record: { action: string; entityId: string; entityType: string; actorUserId: string; afterJson: string }) =>
+        record.action === 'vehicle_year_correction_rejected' && record.entityId === vehicleId,
+    );
+    assert.equal(rejected.length, 2);
+    for (const record of rejected) {
+      assert.equal(record.entityType, 'vehicle');
+      assert.equal(record.actorUserId, crew.body.user.id);
+      assert.equal(JSON.parse(record.afterJson).status, 403);
+    }
+  });
+});
+
+test('a crew vehicle year correction with malformed JSON is an audited 403', async () => {
+  await withServer(async ({ base }) => {
+    const adminToken = await login(base, 'admin');
+    const crewToken = await login(base, 'crew');
+    const created = await api(base, adminToken, 'POST', '/api/vehicles', sampleVehicle());
+    assert.equal(created.status, 201);
+    const vehicleId = created.body.vehicle.id as string;
+    const response = await fetch(`${base}/api/vehicles/${vehicleId}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${crewToken}` },
+      body: '{',
+    });
+    const body = await response.json() as { error: string };
+    assert.equal(response.status, 403);
+    assert.equal(body.error, 'forbidden');
+
+    const listed = await api(base, adminToken, 'GET', '/api/vehicles');
+    const saved = listed.body.vehicles.find((vehicle: { id: string }) => vehicle.id === vehicleId);
+    assert.equal(saved.year, 1998);
+    const audit = await api(base, adminToken, 'GET', '/api/audit-records');
+    const record = audit.body.auditRecords.find(
+      (row: { action: string; entityId: string; entityType: string; afterJson: string }) =>
+        row.action === 'vehicle_year_correction_rejected' && row.entityId === vehicleId,
+    );
+    assert.ok(record);
+    assert.equal(record.entityType, 'vehicle');
+    assert.equal(JSON.parse(record.afterJson).status, 403);
+  });
+});
+
+test('a vehicle year correction rejects every field except year', async () => {
+  await withServer(async ({ base }) => {
+    const adminToken = await login(base, 'admin');
+    const created = await api(base, adminToken, 'POST', '/api/vehicles', sampleVehicle());
+    assert.equal(created.status, 201);
+    const vehicleId = created.body.vehicle.id as string;
+    const extra = await api(base, adminToken, 'PATCH', `/api/vehicles/${vehicleId}`, { year: 2001, make: 'Other' });
+    assert.equal(extra.status, 400);
+    assert.equal(extra.body.error, 'validation');
+
+    const listed = await api(base, adminToken, 'GET', '/api/vehicles');
+    const saved = listed.body.vehicles.find((vehicle: { id: string; year: number; make: string }) => vehicle.id === vehicleId);
+    assert.equal(saved.year, 1998);
+    assert.equal(saved.make, 'Sample');
+    const audit = await api(base, adminToken, 'GET', '/api/audit-records');
+    assert.equal(
+      audit.body.auditRecords.some((record: { action: string }) => record.action === 'vehicle_year_corrected'),
+      false,
+    );
+  });
+});
+
+test('a vehicle year must be an integer from 1900 through next year', async () => {
+  await withServer(async ({ base }) => {
+    const adminToken = await login(base, 'admin');
+    const created = await api(base, adminToken, 'POST', '/api/vehicles', sampleVehicle());
+    assert.equal(created.status, 201);
+    const vehicleId = created.body.vehicle.id as string;
+    const max = new Date().getFullYear() + 1;
+    for (const year of [1899, 1998.5, max + 1, null, '2001']) {
+      const denied = await api(base, adminToken, 'PATCH', `/api/vehicles/${vehicleId}`, { year });
+      assert.equal(denied.status, 400, String(year));
+      assert.equal(denied.body.error, 'validation', String(year));
+    }
+    const missing = await api(base, adminToken, 'PATCH', `/api/vehicles/${vehicleId}`, {});
+    assert.equal(missing.status, 400);
+    assert.equal(missing.body.error, 'validation');
+
+    const low = await api(base, adminToken, 'PATCH', `/api/vehicles/${vehicleId}`, { year: 1900 });
+    assert.equal(low.status, 200);
+    assert.equal(low.body.vehicle.year, 1900);
+    const high = await api(base, adminToken, 'PATCH', `/api/vehicles/${vehicleId}`, { year: max });
+    assert.equal(high.status, 200);
+    assert.equal(high.body.vehicle.year, max);
+    const listed = await api(base, adminToken, 'GET', '/api/vehicles');
+    const saved = listed.body.vehicles.find((vehicle: { id: string }) => vehicle.id === vehicleId);
+    assert.equal(saved.year, max);
+    assert.equal(saved.make, 'Sample');
+    assert.equal(saved.model, 'Courier');
+  });
+});
+
+test('an unknown vehicle year correction is 404', async () => {
+  await withServer(async ({ base }) => {
+    const adminToken = await login(base, 'admin');
+    const missingId = '00000000-0000-4000-8000-000000000000';
+    const missing = await api(base, adminToken, 'PATCH', `/api/vehicles/${missingId}`, { year: 2001 });
+    assert.equal(missing.status, 404);
+    assert.equal(missing.body.error, 'not_found');
+    const audit = await api(base, adminToken, 'GET', '/api/audit-records');
+    assert.equal(
+      audit.body.auditRecords.some(
+        (record: { action: string; entityId: string }) => record.action === 'vehicle_year_corrected' && record.entityId === missingId,
+      ),
+      false,
+    );
   });
 });
 
