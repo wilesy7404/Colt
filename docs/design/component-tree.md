@@ -379,6 +379,12 @@ The database holds this car. `*.sqlite*` is already gitignored. Also never commi
 - The loader rejects a payload whose path is not under `data/local/`. It does not log the VIN or the file body.
 - Actor is null and the audit JSON says `systemGenerated: true`, the same shape as the version 8 migration abandon. It is not attributed to a user.
 
+## 12. Minimum part page
+
+The tree and the part page work with no OEM data. A node is complete with a display name, a position when it has one, an optional tag id, the rollup status, and its history, defects, and checklist results. Create, tag, inspect, and replace do not read brand, part number, or OEM number. Those three are optional enrichment. Empty enrichment is a blank field. It is not an error, a warning, `needs_action`, `watch`, or `no_data`.
+
+Which systems appear first, and which extra fields the page shows, wait on the owner (open questions).
+
 ## Open questions / decisions needed
 
 1. **Container step.** Is "v9" a schema version, service code on today's `stock_units`, or a skip? Nothing in the repo names it.
@@ -400,6 +406,8 @@ The database holds this car. `*.sqlite*` is already gitignored. Also never commi
 17. **Check digit.** This design prints `DM-` plus six digits and no check digit. Confirm before labels are ordered.
 18. **Race-day tag assign.** Lookup is allowed. Assign, move, and retire are admin. Confirm if a pre-printed tag may be stuck on during a race-day job.
 19. **`data/local/` gitignore.** The line is proposed. This branch does not add it.
+20. **Which systems come first.** The owner has not said which systems the tree and the part pages should show before the others.
+21. **Which fields the part page shows.** The minimum is display name, position, optional tag, rollup status, history, defects, and checklist results. Anything beyond that is pending owner input. OEM, brand, and part number stay optional either way.
 
 ## Limitations
 
@@ -420,3 +428,4 @@ The database holds this car. `*.sqlite*` is already gitignored. Also never commi
 - Untagged parts do not change status. Tag counts are a separate pair of numbers.
 - The local build file is not implemented. Until `data/local/` is ignored, a real sheet placed there could be committed by mistake. Do not add that file.
 - VIN, trim, and build month are unknown. The OEM map in section 7 is a shape, not a catalog for a confirmed car.
+- The part page's extra fields, and which systems come first, are not chosen. Section 12 is the minimum that already works.
