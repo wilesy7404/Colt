@@ -3,6 +3,7 @@ import { OrbitControls } from '../vendor/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from '../vendor/addons/environments/RoomEnvironment.js';
 import { createContactShadow } from './car.js';
 import { cameraPresets, presetById } from './camera-presets.js';
+import { applyLook } from './ghost.js';
 import { loadRaceCar, pickZone } from './model.js';
 import { TELEMETRY_SAMPLE } from './example-status.js';
 import { DOT, LEGEND, PANEL_FOOTER, PARTS, openItemsLine, partById } from './view.js';
@@ -271,6 +272,78 @@ bayBtn.addEventListener('click', (event) => {
   bayMenu.hidden = !bayOpen;
 });
 pinHost.append(bayBtn, bayMenu);
+
+const CATEGORIES = [
+  { id: 'engine', label: 'Engine', column: 'left', parts: [
+    { part: 'engine', anchor: 'engine', name: 'Engine' },
+    { part: 'oil', anchor: 'oil', name: 'Oil' },
+    { part: 'coolant', anchor: 'coolant', name: 'Coolant' },
+  ] },
+  { id: 'front-suspension', label: 'Front Suspension', column: 'left', parts: [
+    { part: 'suspension', anchor: 'lf', name: 'LF' },
+    { part: 'suspension', anchor: 'rf', name: 'RF' },
+  ] },
+  { id: 'front-brakes', label: 'Front Brakes', column: 'left', parts: [
+    { part: 'lf', anchor: 'lf', name: 'LF brake' },
+    { part: 'rf', anchor: 'rf', name: 'RF brake' },
+  ] },
+  { id: 'fuel', label: 'Fuel', column: 'left', parts: [
+    { part: 'fuel', anchor: 'fuel', name: 'Fuel' },
+  ] },
+  { id: 'drivetrain', label: 'Drivetrain', column: 'right', parts: [
+    { part: 'drivetrain', anchor: 'drivetrain', name: 'Drivetrain' },
+  ] },
+  { id: 'rear-suspension', label: 'Rear Suspension', column: 'right', parts: [
+    { part: 'suspension', anchor: 'lr', name: 'LR' },
+    { part: 'suspension', anchor: 'rr', name: 'RR' },
+  ] },
+  { id: 'rear-brakes', label: 'Rear Brakes', column: 'right', parts: [
+    { part: 'lr', anchor: 'lr', name: 'LR brake' },
+    { part: 'rr', anchor: 'rr', name: 'RR brake' },
+  ] },
+  { id: 'exhaust', label: 'Exhaust', column: 'right', parts: [
+    { part: 'exhaust', anchor: 'exhaust', name: 'Catback exhaust' },
+  ] },
+];
+let openSystem = null;
+let lookMode = 'clear';
+const calloutMarks = CATEGORIES.map((cat) => {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = `callout ${cat.column}`;
+  btn.textContent = cat.label;
+  btn.addEventListener('click', () => enterSystem(cat.id));
+  labels.append(btn);
+  const halo = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+  halo.setAttribute('stroke', '#ffffff');
+  halo.setAttribute('stroke-width', '4');
+  halo.setAttribute('stroke-linecap', 'round');
+  const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+  line.setAttribute('stroke', '#E10600');
+  line.setAttribute('stroke-width', '1.5');
+  line.setAttribute('stroke-linecap', 'round');
+  leaders.append(halo, line);
+  return { ...cat, el: btn, halo, line, ax: null, ay: null, opacity: 1, vis: 1, hold: 0 };
+});
+const systemPinMarks = [];
+for (const cat of CATEGORIES) {
+  cat.parts.forEach((entry, index) => {
+    const pin = document.createElement('button');
+    pin.type = 'button';
+    pin.className = 'pin system';
+    pin.hidden = true;
+    pin.textContent = String(index + 1);
+    pin.addEventListener('click', () => openPart(entry.part));
+    pinHost.append(pin);
+    systemPinMarks.push({ ...entry, cat: cat.id, el: pin, ax: null, ay: null });
+  });
+}
+document.getElementById('system-back').addEventListener('click', () => leaveSystem());
+document.getElementById('look').addEventListener('click', (event) => {
+  const btn = event.target.closest('button[data-look]');
+  if (!btn) return;
+  setLook(btn.dataset.look);
+});
 const readouts = PARTS.filter((part) => part.corner).map((part) => makeReadout(part));
 const leaderLines = new Map();
 const leaderRay = new THREE.Raycaster();
@@ -439,7 +512,7 @@ function setMode(next) {
   const telemetry = next === 'tel';
   tabPre.setAttribute('aria-selected', String(!telemetry));
   tabTel.setAttribute('aria-selected', String(telemetry));
-  modeNote.textContent = telemetry ? 'SAMPLE DATA - NOT LIVE' : 'EXAMPLE DATA';
+  modeNote.textContent = telemetry ? 'SAMPLE DATA - NOT LIVE' : 'EXAMPLE DATA · SAMPLE BUILD';
   if (openId) closePart();
   if (sceneBits && viewName === 'iso' && !openId) glideTo(viewPose(isoView(phoneLayout(), false)));
 }
@@ -694,6 +767,8 @@ async function startWebGL() {
 
   sceneBits = { camera, controls, rig, yaw, model, renderer, corners: model.corners, editAnchors, floor, shadow };
   window.__triangles = model.triangles;
+  window.__renderer = renderer;
+  window.__setLook = setLook;
   applyPose(viewPose(isoView(stage.clientWidth < 800)));
   controls.update();
   paintCams();
@@ -993,17 +1068,200 @@ function layoutPins(camera, anchors, world, ndc, forward, rect) {
   }
 }
 
+function anchorNode(id) {
+  const model = sceneBits && sceneBits.model;
+  if (!model) return null;
+  return (model.anchors && model.anchors[id]) || (model.callouts && model.callouts[id]) || null;
+}
+
+function enterSystem(id) {
+  openSystem = id;
+  const cat = CATEGORIES.find((item) => item.id === id);
+  crumb.textContent = cat ? cat.label : 'Car';
+  document.getElementById('system-back').hidden = false;
+  bayOpen = false;
+  kick();
+}
+
+function leaveSystem() {
+  openSystem = null;
+  crumb.textContent = 'Car';
+  document.getElementById('system-back').hidden = true;
+  kick();
+}
+
+function setLook(modeName) {
+  lookMode = modeName === 'highlight' ? 'highlight' : 'clear';
+  for (const node of document.querySelectorAll('#look button')) {
+    node.setAttribute('aria-pressed', String(node.dataset.look === lookMode));
+  }
+  if (sceneBits) applyLook(THREE, sceneBits.model.group, lookMode);
+  kick();
+}
+
+function layoutCallouts(camera, world, ndc, forward, rect) {
+  for (const pin of systemPinMarks) pin.el.hidden = true;
+  const top = Math.max(topLimit(rect, 'left'), topLimit(rect, 'right'));
+  const bot = bottomLimit(rect);
+  const columns = { left: calloutMarks.filter((item) => item.column === 'left'), right: calloutMarks.filter((item) => item.column === 'right') };
+  for (const side of ['left', 'right']) {
+    const rows = columns[side];
+    const gap = (bot - top) / (rows.length + 1);
+    rows.forEach((item, index) => {
+      item.slotY = top + gap * (index + 1);
+      item.slotX = side === 'left' ? 10 : rect.width - 10;
+    });
+  }
+  const car = new THREE.Vector3();
+  sceneBits.model.group.getWorldPosition(car);
+  const centerDist = car.distanceTo(camera.position);
+  const boxes = [];
+  for (const item of calloutMarks) {
+    const node = anchorNode(item.id);
+    item.el.hidden = false;
+    item.el.style.left = `${item.slotX}px`;
+    item.el.style.top = `${item.slotY}px`;
+    const width = item.el.offsetWidth || 120;
+    const height = item.el.offsetHeight || 40;
+    item.w = width;
+    item.h = height;
+    boxes.push(item);
+    if (!node) {
+      item.vis = 0;
+      continue;
+    }
+    node.getWorldPosition(world);
+    const behindCam = world.clone().sub(camera.position).dot(forward) <= 0.05;
+    ndc.copy(world).project(camera);
+    const offscreen = ndc.z > 1 || ndc.z < -1 || ndc.x < -1.2 || ndc.x > 1.2;
+    const farSide = world.distanceTo(camera.position) > centerDist + 1.2;
+    const tx = (ndc.x * 0.5 + 0.5) * rect.width;
+    const ty = (-ndc.y * 0.5 + 0.5) * rect.height;
+    if (item.ax == null) {
+      item.ax = tx;
+      item.ay = ty;
+    } else {
+      item.ax += (tx - item.ax) * 0.16;
+      item.ay += (ty - item.ay) * 0.16;
+    }
+    const want = behindCam || offscreen || farSide ? 0 : 1;
+    if (want !== item.vis) {
+      item.hold += 1;
+      if (item.hold >= 6) {
+        item.vis = want;
+        item.hold = 0;
+      }
+    } else item.hold = 0;
+    item.opacity += (item.vis - item.opacity) * 0.12;
+  }
+  for (const item of calloutMarks) {
+    item.el.style.opacity = String(item.opacity);
+    item.el.style.pointerEvents = item.opacity > 0.45 ? 'auto' : 'none';
+    const innerX = item.column === 'left' ? item.slotX + item.w : item.slotX - item.w;
+    const from = { x: innerX, y: item.slotY };
+    let to = { x: item.ax ?? from.x, y: item.ay ?? from.y };
+    for (const other of boxes) {
+      if (other === item) continue;
+      const left = other.column === 'left' ? other.slotX : other.slotX - other.w;
+      const box = { left, right: left + other.w, top: other.slotY - other.h / 2, bottom: other.slotY + other.h / 2 };
+      const hit = segmentHitsBox(from, to, box);
+      if (hit) to = hit;
+    }
+    for (const node of [item.halo, item.line]) {
+      node.setAttribute('x1', String(from.x));
+      node.setAttribute('y1', String(from.y));
+      node.setAttribute('x2', String(to.x));
+      node.setAttribute('y2', String(to.y));
+      node.setAttribute('opacity', String(item.opacity));
+    }
+  }
+  window.__calloutState = calloutMarks.map((item) => ({
+    id: item.id,
+    x: Math.round(item.slotX),
+    y: Math.round(item.slotY),
+    opacity: Number(item.opacity.toFixed(3)),
+  }));
+}
+
+function segmentHitsBox(a, b, box) {
+  const steps = 14;
+  for (let i = 1; i < steps; i += 1) {
+    const t = i / steps;
+    const x = a.x + (b.x - a.x) * t;
+    const y = a.y + (b.y - a.y) * t;
+    if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) {
+      const prev = (i - 1) / steps;
+      return { x: a.x + (b.x - a.x) * prev, y: a.y + (b.y - a.y) * prev };
+    }
+  }
+  return null;
+}
+
+function layoutSystemPins(camera, world, ndc, forward, rect) {
+  for (const item of calloutMarks) {
+    item.el.hidden = true;
+    item.halo.setAttribute('opacity', '0');
+    item.line.setAttribute('opacity', '0');
+  }
+  const active = new Set((CATEGORIES.find((item) => item.id === openSystem) || { parts: [] }).parts.map((item) => item.part));
+  for (const chip of chipHost.children) chip.hidden = !active.has(chip.dataset.part);
+  for (const pin of systemPinMarks) {
+    const showCat = pin.cat === openSystem;
+    const node = anchorNode(pin.anchor);
+    if (!showCat || !node) {
+      pin.el.hidden = true;
+      continue;
+    }
+    node.getWorldPosition(world);
+    const behind = world.clone().sub(camera.position).dot(forward) <= 0.05;
+    ndc.copy(world).project(camera);
+    pin.el.hidden = behind || ndc.z > 1;
+    if (pin.el.hidden) continue;
+    const tx = (ndc.x * 0.5 + 0.5) * rect.width;
+    const ty = (-ndc.y * 0.5 + 0.5) * rect.height;
+    if (pin.ax == null) {
+      pin.ax = tx;
+      pin.ay = ty;
+    } else {
+      pin.ax += (tx - pin.ax) * 0.2;
+      pin.ay += (ty - pin.ay) * 0.2;
+    }
+    pin.el.style.left = `${pin.ax}px`;
+    pin.el.style.top = `${pin.ay}px`;
+  }
+}
+
 function layoutLabels(camera, anchors, world, ndc, forward) {
   const rect = stage.getBoundingClientRect();
   camera.getWorldDirection(forward);
   const phone = rect.width < 800;
   const narrow = rect.width < 600;
-  document.body.classList.toggle('pin-layout', narrow && mode === 'pre');
-  if (narrow && mode === 'pre') {
-    layoutPins(camera, anchors, world, ndc, forward, rect);
+  if (mode === 'pre' && !openSystem) {
+    document.body.classList.add('callout-layout');
+    document.body.classList.remove('pin-layout', 'system-layout');
+    for (const item of tags) item.el.hidden = true;
+    for (const item of readouts) item.el.hidden = true;
+    for (const pin of pinMarks) pin.el.hidden = true;
+    bayBtn.hidden = true;
+    bayMenu.hidden = true;
+    layoutCallouts(camera, world, ndc, forward, rect);
     clearLeaders();
     return;
   }
+  document.body.classList.remove('callout-layout');
+  if (mode === 'pre' && openSystem) {
+    document.body.classList.add('system-layout');
+    document.body.classList.remove('pin-layout');
+    for (const item of tags) item.el.hidden = true;
+    for (const item of readouts) item.el.hidden = true;
+    for (const pin of pinMarks) pin.el.hidden = true;
+    bayBtn.hidden = true;
+    layoutSystemPins(camera, world, ndc, forward, rect);
+    clearLeaders();
+    return;
+  }
+  document.body.classList.remove('system-layout');
+  document.body.classList.toggle('pin-layout', narrow && mode === 'pre');
   const shown = mode === 'pre' ? tags : readouts;
   for (const item of tags) item.el.hidden = mode !== 'pre';
   for (const item of readouts) item.el.hidden = mode !== 'tel';

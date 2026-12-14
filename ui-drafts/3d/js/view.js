@@ -161,6 +161,36 @@ const PART_META = [
     description: 'Right-rear tow hook. No checklist is defined yet.',
     empty: true,
   },
+  {
+    id: 'fuel',
+    name: 'Fuel',
+    tag: 'Fuel',
+    line: null,
+    title: 'Fuel',
+    crumb: 'Fuel',
+    description: 'Fuel. No checklist is defined yet.',
+    empty: true,
+  },
+  {
+    id: 'exhaust',
+    name: 'Catback exhaust',
+    tag: 'Catback exhaust',
+    line: null,
+    title: 'Catback exhaust',
+    crumb: 'Catback exhaust',
+    description: 'Catback exhaust. No checklist is defined yet.',
+    empty: true,
+  },
+  {
+    id: 'drivetrain',
+    name: 'Drivetrain',
+    tag: 'Drivetrain',
+    line: null,
+    title: 'Drivetrain',
+    crumb: 'Drivetrain',
+    description: 'Drivetrain. No checklist is defined yet.',
+    empty: true,
+  },
 ];
 
 function allEntries() {

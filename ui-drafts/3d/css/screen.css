@@ -123,6 +123,52 @@ canvas {
   pointer-events: auto;
 }
 body.pin-layout .bay-menu:not([hidden]) { display: flex; }
+.look { display: flex; gap: 6px; margin: 0 0 8px; }
+.look button {
+  flex: 1;
+  min-height: 40px;
+  border: 1px solid #E10600;
+  border-radius: 999px;
+  background: #fff;
+  color: #E10600;
+  font-size: 13px;
+  font-weight: 650;
+}
+.look button[aria-pressed="true"] { background: #E10600; color: #fff; }
+.system-back {
+  display: block;
+  min-height: 40px;
+  margin: 0 0 6px;
+  color: #E10600;
+  font-size: 13px;
+  font-weight: 650;
+  text-align: left;
+}
+.callout {
+  position: absolute;
+  z-index: 4;
+  min-height: 40px;
+  padding: 8px 12px;
+  border: 1px solid #E10600;
+  border-radius: 999px;
+  background: #fff;
+  color: #E10600;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.15;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(225, 6, 0, 0.12);
+  pointer-events: auto;
+}
+.callout.left { transform: translate(0, -50%); }
+.callout.right { transform: translate(-100%, -50%); }
+body.callout-layout .tag,
+body.callout-layout .pin,
+body.callout-layout .chips { display: none !important; }
+body.system-layout .callout { display: none !important; }
+body.system-layout .pin.system { display: grid; color: #E10600; }
+body.system-layout .pin.system[hidden] { display: none !important; }
+body.system-layout .chips { display: flex !important; gap: 6px; overflow-x: auto; margin: 0 0 6px; }
 .chips { display: none; }
 body.pin-layout .pin { display: grid; }
 body.pin-layout .pin[hidden] { display: none; }

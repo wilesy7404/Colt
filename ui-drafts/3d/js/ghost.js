@@ -87,17 +87,31 @@ function addOutline(THREE, mesh) {
 function tireProfile(THREE, overallRadius, sectionWidth) {
   const half = sectionWidth / 2;
   const rimR = 0.2286;
+  const tread = overallRadius;
+  const fillet = 0.011;
+  const sideY = half - fillet;
   const pts = [];
-  const steps = 10;
-  for (let i = 0; i <= steps; i += 1) {
-    const t = i / steps;
-    const y = -half + half * 2 * t;
-    const bulge = Math.sin(t * Math.PI);
-    const r = rimR + 0.006 + (overallRadius - rimR - 0.004) * Math.pow(bulge, 0.55);
-    pts.push([r, y]);
+  pts.push([rimR + 0.005, -half]);
+  pts.push([rimR + 0.014, -half + 0.01]);
+  pts.push([tread - fillet, -sideY]);
+  const arc = 4;
+  for (let i = 1; i <= arc; i += 1) {
+    const a = (i / arc) * (Math.PI / 2);
+    pts.push([
+      tread - fillet + Math.sin(a) * fillet,
+      -sideY + (1 - Math.cos(a)) * fillet,
+    ]);
   }
-  const mid = Math.floor(steps / 2);
-  pts[mid][0] -= 0.005;
+  pts.push([tread, sideY - fillet]);
+  for (let i = arc - 1; i >= 0; i -= 1) {
+    const a = (i / arc) * (Math.PI / 2);
+    pts.push([
+      tread - fillet + Math.sin(a) * fillet,
+      sideY - (1 - Math.cos(a)) * fillet,
+    ]);
+  }
+  pts.push([rimR + 0.014, half - 0.01]);
+  pts.push([rimR + 0.005, half]);
   const geo = new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y)), 64);
   geo.rotateX(Math.PI / 2);
   return geo;
@@ -118,7 +132,7 @@ function partVariant(build, id) {
 function castSpoke(THREE) {
   const shape = new THREE.Shape();
   const inner = 0.05;
-  const outer = 0.198;
+  const outer = 0.212;
   shape.moveTo(inner, -0.004);
   shape.lineTo(inner + 0.012, -0.01);
   shape.lineTo(outer - 0.014, -0.016);
@@ -216,6 +230,11 @@ function addWheel(THREE, parent, part, position, materials, build) {
   const padMat = partVariant(build, 'pads') === 'aftermarket' ? materials.pad : materials.brake;
   const pad = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.028, 0.012), padMat);
   pad.position.set(rotorRadius * 0.72, 0, face * 0.006);
+  caliper.userData.brake = true;
+  pad.userData.brake = true;
+  rotor.traverse((obj) => {
+    if (obj.isMesh) obj.userData.brake = true;
+  });
   group.add(caliper, pad);
   for (const mesh of [tire, barrel, lip, hub, caliper, pad, ...rotor.children]) {
     markPart(mesh, part, mesh.material, materials.hot);
@@ -399,8 +418,170 @@ function makeLexanMaterial(THREE) {
   });
 }
 
+function addCatback(THREE, parent, materials, rearX) {
+  const metal = materials.alloy.clone();
+  const group = new THREE.Group();
+  group.name = 'part-exhaust';
+  group.position.set(rearX - 0.35, 0.27, 0);
+  const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.72, 16), metal);
+  pipe.rotation.z = Math.PI / 2;
+  pipe.position.x = 0.42;
+  const mufflerGeo = new THREE.LatheGeometry([
+    new THREE.Vector2(0.018, -0.2),
+    new THREE.Vector2(0.058, -0.15),
+    new THREE.Vector2(0.064, 0),
+    new THREE.Vector2(0.058, 0.15),
+    new THREE.Vector2(0.02, 0.2),
+  ], 20);
+  mufflerGeo.rotateZ(Math.PI / 2);
+  for (const sign of [-1, 1]) {
+    const muffler = new THREE.Mesh(mufflerGeo, metal);
+    muffler.position.set(0.02, 0, sign * 0.2);
+    const tip = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.036, 0.16, 20), metal);
+    tip.rotation.order = 'YXZ';
+    tip.rotation.z = Math.PI / 2;
+    tip.rotation.y = sign * 0.42;
+    tip.position.set(-0.28, -0.01, sign * 0.26);
+    const lip = new THREE.Mesh(new THREE.TorusGeometry(0.033, 0.004, 6, 18), metal);
+    lip.position.copy(tip.position);
+    lip.quaternion.copy(tip.quaternion);
+    lip.translateZ(0.08);
+    group.add(muffler, tip, lip);
+  }
+  group.add(pipe);
+  group.traverse((obj) => {
+    if (!obj.isMesh) return;
+    obj.userData.system = 'exhaust';
+    obj.userData.outline = true;
+    obj.userData.inner = true;
+    obj.userData.part = 'exhaust';
+    obj.userData.solidMat = metal;
+  });
+  parent.add(group);
+  return group;
+}
+
+function addFuelTank(THREE, parent, materials, rearX) {
+  const metal = materials.alloy.clone();
+  const tank = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.16, 0.72), metal);
+  tank.name = 'part-fuel';
+  tank.position.set(rearX + 0.25, 0.4, 0);
+  tank.userData.system = 'fuel';
+  tank.userData.outline = true;
+  tank.userData.inner = true;
+  tank.userData.part = 'fuel';
+  tank.userData.solidMat = metal;
+  parent.add(tank);
+  return tank;
+}
+
+function addDrivetrain(THREE, parent, materials, frontX, rearX) {
+  const metal = materials.alloy.clone();
+  const group = new THREE.Group();
+  group.name = 'part-drivetrain';
+  const span = Math.max(0.4, frontX - rearX - 0.8);
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, span, 12), metal);
+  shaft.rotation.z = Math.PI / 2;
+  shaft.position.set((frontX + rearX) / 2 - 0.15, 0.3, 0);
+  const diff = new THREE.Mesh(new THREE.SphereGeometry(0.07, 16, 12), metal);
+  diff.scale.set(1.3, 0.8, 1);
+  diff.position.set(rearX + 0.05, 0.3, 0);
+  group.add(shaft, diff);
+  group.traverse((obj) => {
+    if (!obj.isMesh) return;
+    obj.userData.system = 'drivetrain';
+    obj.userData.outline = true;
+    obj.userData.inner = true;
+    obj.userData.part = 'drivetrain';
+    obj.userData.solidMat = metal;
+  });
+  parent.add(group);
+  return group;
+}
+
+const LOOK_TINT = {
+  engine: 0xc4b8b4,
+  suspension: 0xb7c0c6,
+  brakes: 0xd08984,
+  fuel: 0xc5c9cc,
+  exhaust: 0xb9c2c8,
+  drivetrain: 0xc8c8cc,
+};
+
+export function applyLook(THREE, root, mode) {
+  const highlight = mode === 'highlight';
+  const shell = root.userData.shellMat;
+  if (shell) {
+    shell.uniforms.uOpacity.value = highlight ? 0.58 : (root.userData.shellClearOpacity ?? 0.3);
+    shell.uniforms.uColor.value.set(highlight ? 0xe7ebef : (root.userData.shellClearColor ?? 0x8e949b));
+    shell.uniforms.uRim.value.set(highlight ? 0xc5ced6 : 0x111111);
+  }
+  const seen = new Set();
+  root.traverse((obj) => {
+    if (!obj.isMesh || !obj.userData.system || !obj.material || !obj.material.emissive) return;
+    const mat = obj.material;
+    if (seen.has(mat.uuid)) return;
+    seen.add(mat.uuid);
+    if (mat.userData.baseEmissive == null) {
+      mat.userData.baseEmissive = mat.emissive.getHex();
+      mat.userData.baseIntensity = mat.emissiveIntensity || 0;
+    }
+    if (highlight) {
+      mat.emissive.set(LOOK_TINT[obj.userData.system] || 0xd0d0d0);
+      mat.emissiveIntensity = 0.55;
+    } else {
+      mat.emissive.setHex(mat.userData.baseEmissive);
+      mat.emissiveIntensity = mat.userData.baseIntensity;
+    }
+  });
+  if (highlight && !root.userData.outlines) buildLookOutlines(THREE, root);
+  const outlines = root.userData.outlines || {};
+  for (const lines of Object.values(outlines)) lines.visible = highlight;
+}
+
+function buildLookOutlines(THREE, root) {
+  root.updateWorldMatrix(true, true);
+  const buckets = new Map();
+  root.traverse((mesh) => {
+    if (!mesh.isMesh || !mesh.userData.outline || !mesh.userData.system) return;
+    const geo = mesh.geometry;
+    const tris = geo.index ? geo.index.count / 3 : (geo.attributes.position?.count || 0) / 3;
+    if (tris > 2800) return;
+    const edges = new THREE.EdgesGeometry(geo, 28);
+    const parentInv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+    edges.applyMatrix4(parentInv.multiply(mesh.matrixWorld));
+    if (!buckets.has(mesh.userData.system)) buckets.set(mesh.userData.system, []);
+    buckets.get(mesh.userData.system).push(edges);
+  });
+  const outlines = {};
+  for (const [system, geos] of buckets) {
+    let offset = 0;
+    const positions = [];
+    for (const geo of geos) {
+      const attr = geo.getAttribute('position');
+      for (let i = 0; i < attr.count; i += 1) positions.push(attr.getX(i), attr.getY(i), attr.getZ(i));
+      offset += attr.count;
+    }
+    const merged = new THREE.BufferGeometry();
+    merged.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    const lines = new THREE.LineSegments(merged, new THREE.LineBasicMaterial({
+      color: LOOK_TINT[system] || 0xd0d0d0,
+      transparent: true,
+      opacity: 0.85,
+    }));
+    lines.raycast = () => {};
+    lines.frustumCulled = false;
+    root.add(lines);
+    outlines[system] = lines;
+  }
+  root.userData.outlines = outlines;
+}
+
 export function dressGhost(THREE, root, anchorDoc, options = {}) {
   const shell = makeShellMaterial(THREE, options.shell === 'black' ? 'black' : 'silver');
+  root.userData.shellMat = shell;
+  root.userData.shellClearOpacity = shell.uniforms.uOpacity.value;
+  root.userData.shellClearColor = shell.uniforms.uColor.value.getHex();
   const lexan = makeLexanMaterial(THREE);
   const ghostInner = new THREE.MeshStandardMaterial({
     color: 0x222222,
@@ -768,11 +949,6 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
   lip.raycast = () => {};
   inner.add(lip);
   for (const z of [0.28, -0.28]) {
-    const exhaust = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.16, 12), wingMat);
-    exhaust.rotation.z = Math.PI / 2;
-    exhaust.position.set(rearX - 0.72, 0.28, z);
-    exhaust.raycast = () => {};
-    inner.add(exhaust);
     const lamp = new THREE.Mesh(
       new THREE.BoxGeometry(0.04, 0.08, 0.28),
       new THREE.MeshStandardMaterial({ color: 0x2a0505, roughness: 0.2, transparent: true, opacity: 0.72 }),
@@ -785,6 +961,9 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
   hoodVent.position.set(frontX + 0.35, 0.86, 0);
   hoodVent.raycast = () => {};
   inner.add(hoodVent);
+  addCatback(THREE, inner, materials, rearX);
+  addFuelTank(THREE, inner, materials, rearX);
+  addDrivetrain(THREE, inner, materials, frontX, rearX);
   for (const z of [0.78, -0.78]) {
     const vent = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.05, 0.02), wingMat);
     vent.position.set(frontX - 0.15, 0.62, z);
@@ -882,6 +1061,36 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
   anchorOn('tow-front', 0.28);
   anchorOn('tow-rear', 0.28);
 
+  root.traverse((obj) => {
+    if (!obj.isMesh) return;
+    const part = obj.userData.part;
+    if (part === 'engine') obj.userData.system = 'engine';
+    else if (part === 'suspension') obj.userData.system = 'suspension';
+    else if (obj.userData.brake) obj.userData.system = 'brakes';
+    if (!obj.userData.system) return;
+    const geo = obj.geometry;
+    const tris = geo && (geo.index ? geo.index.count / 3 : (geo.attributes.position?.count || 0) / 3);
+    obj.userData.outline = tris > 0 && tris < 2800;
+  });
+
+  const midNode = (a, b, lift) => {
+    const node = new THREE.Object3D();
+    if (a && b) node.position.copy(a.position).lerp(b.position, 0.5);
+    node.position.y += lift || 0;
+    root.add(node);
+    return node;
+  };
+  const callouts = {
+    engine: tags.engine,
+    'front-suspension': midNode(tags.lf, tags.rf, 0.12),
+    'rear-suspension': midNode(tags.lr, tags.rr, 0.08),
+    'front-brakes': midNode(tags.lf, tags.rf, 0),
+    'rear-brakes': midNode(tags.lr, tags.rr, 0),
+    fuel: root.getObjectByName('part-fuel'),
+    exhaust: root.getObjectByName('part-exhaust'),
+    drivetrain: root.getObjectByName('part-drivetrain'),
+  };
+
   if (anchorDoc && Array.isArray(anchorDoc.anchors)) {
     for (const def of anchorDoc.anchors) {
       if (!def.override) continue;
@@ -895,6 +1104,7 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
   return {
     tags,
     zones,
+    callouts,
     ghostInner,
     setFocus(partId) {
       root.traverse((obj) => {
@@ -909,8 +1119,20 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
   };
 }
 
+export function allowLocalAssets() {
+  if (typeof location === 'undefined') return false;
+  if (location.protocol === 'file:') return true;
+  const host = location.hostname;
+  if (host === 'localhost' || host === '127.0.0.1') return true;
+  try {
+    return new URLSearchParams(location.search).get('local') === '1';
+  } catch {
+    return false;
+  }
+}
+
 export async function loadBuild(force) {
-  const order = force === 'sample'
+  const order = force === 'sample' || !allowLocalAssets()
     ? ['build.sample.json']
     : ['models/local/build.json', 'build.sample.json'];
   for (const url of order) {
@@ -926,11 +1148,9 @@ export async function loadBuild(force) {
 }
 
 export async function loadLiveryPack(force) {
-  const order = force === 'sample'
+  const order = force === 'sample' || !allowLocalAssets()
     ? ['livery/sample/']
-    : force === 'local'
-      ? ['models/local/livery/', 'livery/sample/']
-      : ['models/local/livery/', 'livery/sample/'];
+    : ['models/local/livery/', 'livery/sample/'];
   for (const base of order) {
     try {
       const response = await fetch(`${base}livery.json`);

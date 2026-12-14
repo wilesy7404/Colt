@@ -1,7 +1,7 @@
 import { GLTFLoader } from '../vendor/addons/loaders/GLTFLoader.js';
 import { modelConfig, profileFor } from '../model-config.js';
 import { createCar } from './car.js';
-import { dressGhost, loadBuild, loadLiveryPack } from './ghost.js';
+import { allowLocalAssets, dressGhost, loadBuild, loadLiveryPack } from './ghost.js';
 import { normalizeRoot } from './normalize.js';
 
 const BUDGET = modelConfig.triangleBudget || 150000;
@@ -163,7 +163,7 @@ export async function loadRaceCar(THREE, anchorDoc, edit) {
   let placeholder = false;
   let procedural = false;
   let fileName = '';
-  const file = await fetchGltf(modelConfig.modelPath);
+  const file = allowLocalAssets() ? await fetchGltf(modelConfig.modelPath) : null;
   if (file) {
     group = file.scene;
     fileName = 'car.glb';
@@ -217,6 +217,7 @@ export async function loadRaceCar(THREE, anchorDoc, edit) {
   return {
     group,
     anchors: bound.tags,
+    callouts: bound.callouts || {},
     zones: bound.zones,
     wheels,
     placeholder,
