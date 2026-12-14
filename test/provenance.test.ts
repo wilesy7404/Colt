@@ -15,6 +15,7 @@ import { createDraftTransaction, createRule, listRules, recordInspection, commit
 import {
   currentSpec,
   derivedDisplay,
+  listCurrentSpecs,
   seedProvenance,
   WHEEL_STUD_POLICY_TEXT,
   WHEEL_STUD_PROCEDURE_REVISION,
@@ -647,6 +648,8 @@ test('equal created_at still resolves the current lug revision through the super
   const db = openDatabase(':memory:');
   seedUsersAndVehicle(db);
   const admin = actor(db, 'admin');
+  const table = db.one(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'spec_values'`) as { sql: string };
+  assert.equal(/without\s+rowid/i.test(table.sql), false);
   const createdAt = '2026-12-14T00:00:00.000Z';
   const v1Id = newId();
   const v2Id = newId();
@@ -664,6 +667,14 @@ test('equal created_at still resolves the current lug revision through the super
     ) VALUES (?, 'lug_nut_torque', 'v2', '80', 'ft-lb', 'owner manual', ?, 'Colton Wiles', '2026-12-14', 'Colton decision 2026-12-14', ?, ?, ?)`,
     [v2Id, V2_SOURCE, v1Id, admin.id, createdAt],
   );
+  const rowids = db.many(`SELECT id, revision, rowid FROM spec_values WHERE value_key = 'lug_nut_torque' ORDER BY rowid`) as {
+    id: string;
+    revision: string;
+    rowid: number;
+  }[];
+  assert.equal(rowids[0].revision, 'v1');
+  assert.equal(rowids[1].revision, 'v2');
+  assert.equal(rowids[1].rowid > rowids[0].rowid, true);
   const rows = lugRows(db);
   assert.equal(rows.length, 2);
   assert.equal(rows.find((row) => row.revision === 'v1')?.created_at, createdAt);
@@ -673,7 +684,82 @@ test('equal created_at still resolves the current lug revision through the super
   assert.equal(current.id, v2Id);
   assert.equal(current.createdAt, createdAt);
   assert.equal(current.supersedesId, v1Id);
+
+  const earlierId = newId();
+  const laterId = newId();
+  db.run(
+    `INSERT INTO spec_values (
+      id, value_key, revision, value_text, unit, source_type, source, approved_by, approved_on,
+      decision_label, supersedes_id, created_by_user_id, created_at
+    ) VALUES (?, 'SAMPLE_tiebreak', 'a', '1', 'ft-lb', 'owner manual', 'SAMPLE earlier rowid. Not a team citation.', 'SAMPLE', '2026-12-14', 'SAMPLE', NULL, ?, ?)`,
+    [earlierId, admin.id, createdAt],
+  );
+  db.run(
+    `INSERT INTO spec_values (
+      id, value_key, revision, value_text, unit, source_type, source, approved_by, approved_on,
+      decision_label, supersedes_id, created_by_user_id, created_at
+    ) VALUES (?, 'SAMPLE_tiebreak', 'b', '1', 'ft-lb', 'owner manual', 'SAMPLE later rowid. Not a team citation.', 'SAMPLE', '2026-12-14', 'SAMPLE', NULL, ?, ?)`,
+    [laterId, admin.id, createdAt],
+  );
+  const tie = db.many(`SELECT id, rowid FROM spec_values WHERE value_key = 'SAMPLE_tiebreak' ORDER BY rowid`) as {
+    id: string;
+    rowid: number;
+  }[];
+  assert.equal(tie[1].rowid > tie[0].rowid, true);
+  assert.equal(currentSpec(db, 'SAMPLE_tiebreak').id, tie[1].id);
   db.close();
+});
+
+test('an older superseding revision stays current for reads and for the next revision', async () => {
+  const db = openDatabase(':memory:');
+  seedUsersAndVehicle(db);
+  const admin = actor(db, 'admin');
+  const v1Id = newId();
+  const v2Id = newId();
+  const v1CreatedAt = '2026-12-14T00:00:02.000Z';
+  const v2CreatedAt = '2026-12-14T00:00:01.000Z';
+  db.run(
+    `INSERT INTO spec_values (
+      id, value_key, revision, value_text, unit, source_type, source, approved_by, approved_on,
+      decision_label, supersedes_id, created_by_user_id, created_at
+    ) VALUES (?, 'lug_nut_torque', 'v1', '80', 'ft-lb', 'owner manual', ?, 'Colton Wiles', '2026-10-25', 'Colton decision 2026-10-25', NULL, ?, ?)`,
+    [v1Id, V1_SOURCE, admin.id, v1CreatedAt],
+  );
+  db.run(
+    `INSERT INTO spec_values (
+      id, value_key, revision, value_text, unit, source_type, source, approved_by, approved_on,
+      decision_label, supersedes_id, created_by_user_id, created_at
+    ) VALUES (?, 'lug_nut_torque', 'v2', '80', 'ft-lb', 'owner manual', ?, 'Colton Wiles', '2026-12-14', 'Colton decision 2026-12-14', ?, ?, ?)`,
+    [v2Id, V2_SOURCE, v1Id, admin.id, v2CreatedAt],
+  );
+  assert.equal(v2CreatedAt < v1CreatedAt, true);
+  const current = currentSpec(db, 'lug_nut_torque');
+  assert.equal(current.revision, 'v2');
+  assert.equal(current.id, v2Id);
+  assert.equal(current.createdAt, v2CreatedAt);
+  const listed = listCurrentSpecs(db).filter((row) => row.valueKey === 'lug_nut_torque');
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].revision, 'v2');
+  assert.equal(listed[0].id, v2Id);
+  await withStoreServer(db, async ({ base }) => {
+    const adminToken = await login(base, 'admin');
+    const posted = await api(base, adminToken, 'POST', '/api/spec-values/lug_nut_torque/revisions', {
+      revision: 'sample-after-older-v2',
+      valueText: '80',
+      unit: 'ft-lb',
+      sourceType: 'owner manual',
+      source: 'SAMPLE revision to read previous. Not a team citation.',
+      approvedBy: 'SAMPLE',
+      approvedOn: '2026-12-14',
+      decisionLabel: 'SAMPLE',
+    });
+    assert.equal(posted.status, 201);
+    assert.equal(posted.body.specValue.supersedesId, v2Id);
+    const stored = db.one(`SELECT supersedes_id FROM spec_values WHERE revision = 'sample-after-older-v2'`) as {
+      supersedes_id: string;
+    };
+    assert.equal(stored.supersedes_id, v2Id);
+  });
 });
 
 test('a new rule must name a source type, and unspecified cannot be saved again', () => {

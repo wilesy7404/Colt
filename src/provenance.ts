@@ -123,11 +123,11 @@ export function listCurrentSpecs(db: Store) {
     .map(mapSpec);
 }
 
-/** The current row is the one nothing supersedes. Time, revision, then id only break ties. */
+/** The current row is the one nothing supersedes. created_at, then rowid, only break ties. */
 const CURRENT_SPEC_SQL = `SELECT * FROM spec_values s
      WHERE s.value_key = ?
        AND NOT EXISTS (SELECT 1 FROM spec_values newer WHERE newer.supersedes_id = s.id)
-     ORDER BY s.created_at DESC, s.revision DESC, s.id DESC
+     ORDER BY s.created_at DESC, s.rowid DESC
      LIMIT 1`;
 
 export function currentSpec(db: Store, valueKey: string) {
