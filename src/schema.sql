@@ -44,7 +44,7 @@ CREATE TABLE auth_sessions (
 -- Catalog identity. A part number is not a physical component and not a kit.
 CREATE TABLE parts (
   id TEXT PRIMARY KEY,
-  catalog_number TEXT NOT NULL UNIQUE,
+  catalog_number TEXT UNIQUE,
   description TEXT NOT NULL,
   unit_of_measure TEXT NOT NULL,
   category TEXT NOT NULL DEFAULT '',
@@ -57,6 +57,10 @@ CREATE TABLE parts (
   sealed_set_size INTEGER,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
+  CHECK (
+    kit_kind = 'sealed_stud_set'
+    OR (catalog_number IS NOT NULL AND length(trim(catalog_number)) > 0)
+  ),
   CHECK (
     (kit_kind = 'none' AND sealed_set_size IS NULL)
     OR (kit_kind = 'sealed_stud_set' AND sealed_set_size = 5)
@@ -97,6 +101,16 @@ CREATE TABLE maintenance_rules (
   required_signoffs_json TEXT NOT NULL DEFAULT '[]',
   procedure_source TEXT NOT NULL CHECK (length(trim(procedure_source)) > 0),
   procedure_revision TEXT NOT NULL CHECK (length(trim(procedure_revision)) > 0),
+  source_type TEXT NOT NULL CHECK (source_type IN (
+    'team policy',
+    'team policy (community research)',
+    'community research',
+    'owner manual',
+    'sanctioning body rule',
+    'failure investigation',
+    'unspecified'
+  )),
+  policy_text TEXT NOT NULL DEFAULT '',
   safety_critical INTEGER NOT NULL DEFAULT 0 CHECK (safety_critical IN (0, 1)),
   rule_status TEXT NOT NULL DEFAULT 'draft' CHECK (rule_status IN ('draft', 'active', 'retired')),
   illustrative_draft INTEGER NOT NULL DEFAULT 0 CHECK (illustrative_draft IN (0, 1)),
@@ -273,6 +287,30 @@ CREATE TABLE defects (
   resolution_notes TEXT NOT NULL DEFAULT ''
 );
 
+-- One revision per row. Editing a value inserts a new revision; old rows stay.
+CREATE TABLE spec_values (
+  id TEXT PRIMARY KEY,
+  value_key TEXT NOT NULL,
+  revision TEXT NOT NULL,
+  value_text TEXT NOT NULL,
+  unit TEXT NOT NULL,
+  source_type TEXT NOT NULL CHECK (source_type IN (
+    'team policy',
+    'team policy (community research)',
+    'community research',
+    'owner manual',
+    'sanctioning body rule',
+    'failure investigation'
+  )),
+  source TEXT NOT NULL CHECK (length(trim(source)) > 0),
+  approved_by TEXT NOT NULL CHECK (length(trim(approved_by)) > 0),
+  approved_on TEXT NOT NULL CHECK (length(trim(approved_on)) > 0),
+  supersedes_id TEXT REFERENCES spec_values(id),
+  created_by_user_id TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  UNIQUE (value_key, revision)
+);
+
 CREATE TABLE audit_records (
   id TEXT PRIMARY KEY,
   actor_user_id TEXT REFERENCES users(id),
@@ -291,4 +329,4 @@ CREATE INDEX idx_baselines_rule_vehicle ON service_baselines(rule_id, vehicle_id
 CREATE INDEX idx_audit_entity ON audit_records(entity_type, entity_id);
 CREATE INDEX idx_inspections_rule ON inspections(rule_id, vehicle_id);
 
-INSERT INTO schema_meta (key, value) VALUES ('schema_version', '2');
+INSERT INTO schema_meta (key, value) VALUES ('schema_version', '3');

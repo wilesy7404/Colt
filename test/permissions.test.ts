@@ -27,6 +27,7 @@ test('race-day users cannot change rules, users, or backups', async () => {
       action: 'inspect',
       procedureSource: 'Team notes pending a verified source',
       procedureRevision: 'draft-0',
+      sourceType: 'team policy',
       ruleStatus: 'draft',
     });
     assert.equal(created.status, 201);
@@ -50,6 +51,7 @@ test('race-day users cannot change rules, users, or backups', async () => {
       action: 'replace',
       procedureSource: 'no',
       procedureRevision: 'no',
+      sourceType: 'team policy',
       lapInterval: 10,
     });
     assert.equal(crewCreate.status, 403);
@@ -86,7 +88,9 @@ test('race-day users cannot change rules, users, or backups', async () => {
     assert.equal(effectCounts(db).consumes, 0);
 
     const reread = await api(base, adminToken, 'GET', '/api/maintenance-rules');
-    assert.equal(reread.body.rules[0].lapInterval, null);
+    const brake = reread.body.rules.find((rule: { name: string }) => rule.name === 'Brake fluid check');
+    assert.equal(brake.lapInterval, null);
+    assert.equal(brake.sourceType, 'team policy');
   });
 });
 
@@ -167,5 +171,49 @@ test('only an administrator can close a critical defect', async () => {
       audit.body.auditRecords.some((row: { action: string; entityId: string }) => row.action === 'defect_resolved' && row.entityId === defect.body.defect.id),
       true,
     );
+  });
+});
+
+test('negative stock is refused and a stud part number can be filled in later', async () => {
+  await withServer(async ({ base }) => {
+    const adminToken = await login(base, 'admin');
+    const crewToken = await login(base, 'crew');
+    const created = await api(base, adminToken, 'POST', '/api/parts', {
+      catalogNumber: 'LOOSE-NEG',
+      description: 'Loose',
+      unitOfMeasure: 'each',
+      kitKind: 'none',
+    });
+    assert.equal(created.status, 201);
+    const flagged = await api(base, adminToken, 'POST', '/api/stock-movements', {
+      partId: created.body.part.id,
+      movementType: 'adjust',
+      quantityDelta: -1,
+      authorizedNegativeException: true,
+      exceptionReason: 'old path',
+    });
+    assert.equal(flagged.status, 400);
+    assert.equal(flagged.body.error, 'negative_stock');
+    const plain = await api(base, adminToken, 'POST', '/api/stock-movements', {
+      partId: created.body.part.id,
+      movementType: 'adjust',
+      quantityDelta: -1,
+    });
+    assert.equal(plain.status, 409);
+    assert.equal(plain.body.error, 'negative_stock');
+
+    const stud = await api(base, adminToken, 'POST', '/api/parts', {
+      catalogNumber: null,
+      description: 'extended studs',
+      unitOfMeasure: 'sealed set of 5',
+      kitKind: 'sealed_stud_set',
+    });
+    assert.equal(stud.status, 201);
+    assert.equal(stud.body.part.catalogNumber, null);
+    const crewFill = await api(base, crewToken, 'PATCH', `/api/parts/${stud.body.part.id}`, { catalogNumber: 'crew-no' });
+    assert.equal(crewFill.status, 403);
+    const filled = await api(base, adminToken, 'PATCH', `/api/parts/${stud.body.part.id}`, { catalogNumber: 'filled-later' });
+    assert.equal(filled.status, 200);
+    assert.equal(filled.body.part.catalogNumber, 'filled-later');
   });
 });

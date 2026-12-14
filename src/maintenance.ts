@@ -1,10 +1,11 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { Store } from './db.ts';
 import { audit } from './audit.ts';
 import type { User } from './auth.ts';
 import { assertAdmin, findUserById } from './auth.ts';
 import { many, newId, nowIso, one, rethrowSqlite, withTransaction } from './db.ts';
 import { AppError } from './errors.ts';
 import { getKit, getPart } from './inventory.ts';
+import { assertWritableSourceType } from './provenance.ts';
 import type { RuleAction } from './status.ts';
 
 const WHEELS = new Set(['LF', 'RF', 'LR', 'RR']);
@@ -37,6 +38,8 @@ export type RuleRow = {
   required_signoffs_json: string;
   procedure_source: string;
   procedure_revision: string;
+  source_type: string;
+  policy_text: string;
   safety_critical: number;
   rule_status: 'draft' | 'active' | 'retired';
   illustrative_draft: number;
@@ -77,12 +80,10 @@ export type StudWorkPayload = {
   failureEvidenceNotes?: string;
 };
 
-const commitTestHooks = new Map<string, (db: DatabaseSync) => void>();
-
-export function setCommitTestHook(transactionId: string, hook: ((db: DatabaseSync) => void) | null): void {
-  if (hook) commitTestHooks.set(transactionId, hook);
-  else commitTestHooks.delete(transactionId);
-}
+export type CommitOptions = {
+  /** Test-only seam. Production routes do not pass this. */
+  beforeEffects?: (db: Store) => void;
+};
 
 type RuleWrite = {
   name: string;
@@ -102,10 +103,26 @@ type RuleWrite = {
   requiredSignoffs: string[];
   procedureSource: string;
   procedureRevision: string;
+  sourceType: string;
+  policyText: string;
   safetyCritical: boolean;
   ruleStatus: 'draft' | 'active' | 'retired';
   illustrativeDraft: boolean;
 };
+
+export function numericLifeConfigured(
+  rule: Pick<RuleRow, 'lap_interval' | 'engine_hour_interval' | 'calendar_interval_days'>,
+): boolean {
+  return rule.lap_interval !== null || rule.engine_hour_interval !== null || rule.calendar_interval_days !== null;
+}
+
+export function ruleLifeLabel(
+  rule: Pick<RuleRow, 'illustrative_draft' | 'lap_interval' | 'engine_hour_interval' | 'calendar_interval_days'>,
+): string | null {
+  if (rule.illustrative_draft === 1) return 'ILLUSTRATIVE DRAFT — not an approved interval';
+  if (!numericLifeConfigured(rule)) return 'No numeric life interval — unknown, not a verified interval';
+  return null;
+}
 
 export function mapRule(rule: RuleRow) {
   return {
@@ -127,43 +144,46 @@ export function mapRule(rule: RuleRow) {
     requiredSignoffs: parseJson<string[]>(rule.required_signoffs_json, []),
     procedureSource: rule.procedure_source,
     procedureRevision: rule.procedure_revision,
+    sourceType: rule.source_type,
+    policyText: rule.policy_text,
+    numericLifeConfigured: numericLifeConfigured(rule),
+    verifiedInterval: false,
     safetyCritical: rule.safety_critical === 1,
     ruleStatus: rule.rule_status,
     illustrativeDraft: rule.illustrative_draft === 1,
-    label: rule.illustrative_draft === 1 ? 'ILLUSTRATIVE DRAFT — not an approved interval' : null,
+    label: ruleLifeLabel(rule),
     createdByUserId: rule.created_by_user_id,
     createdAt: rule.created_at,
     updatedAt: rule.updated_at,
   };
 }
 
-export function listRules(db: DatabaseSync) {
+export function listRules(db: Store) {
   return many<RuleRow>(db, 'SELECT * FROM maintenance_rules ORDER BY created_at').map(mapRule);
 }
 
-export function getRule(db: DatabaseSync, id: string): RuleRow {
+export function getRule(db: Store, id: string): RuleRow {
   const rule = one<RuleRow>(db, 'SELECT * FROM maintenance_rules WHERE id = ?', [id]);
   if (!rule) throw new AppError(404, 'Maintenance rule was not found.', 'not_found');
   return rule;
 }
 
-export function createRule(db: DatabaseSync, actor: User, input: RuleWrite) {
+export function createRule(db: Store, actor: User, input: RuleWrite) {
   assertAdmin(actor, 'Race-day users cannot create or change maintenance rules.');
   validateRuleWrite(db, input);
   const id = newId();
   const createdAt = nowIso();
   try {
     withTransaction(db, () => {
-      db.prepare(
+      db.run(
         `INSERT INTO maintenance_rules (
           id, name, part_id, category, action, lap_interval, engine_hour_interval, calendar_interval_days,
           warning_threshold_laps, warning_threshold_hours, warning_threshold_days,
           critical_threshold_laps, critical_threshold_hours, critical_threshold_days,
           required_measurements_json, required_signoffs_json, procedure_source, procedure_revision,
-          safety_critical, rule_status, illustrative_draft, created_by_user_id, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        id,
+          source_type, policy_text, safety_critical, rule_status, illustrative_draft, created_by_user_id, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id,
         input.name,
         input.partId,
         input.category,
@@ -181,13 +201,14 @@ export function createRule(db: DatabaseSync, actor: User, input: RuleWrite) {
         JSON.stringify(input.requiredSignoffs),
         input.procedureSource,
         input.procedureRevision,
+        input.sourceType,
+        input.policyText,
         input.safetyCritical ? 1 : 0,
         input.ruleStatus,
         input.illustrativeDraft ? 1 : 0,
         actor.id,
         createdAt,
-        createdAt,
-      );
+        createdAt,]);
       audit(db, {
         actorUserId: actor.id,
         action: 'rule_created',
@@ -202,23 +223,22 @@ export function createRule(db: DatabaseSync, actor: User, input: RuleWrite) {
   return mapRule(getRule(db, id));
 }
 
-export function updateRule(db: DatabaseSync, actor: User, id: string, input: RuleWrite) {
+export function updateRule(db: Store, actor: User, id: string, input: RuleWrite) {
   assertAdmin(actor, 'Race-day users cannot create or change maintenance rules.');
   const before = getRule(db, id);
   validateRuleWrite(db, input);
   const updatedAt = nowIso();
   try {
     withTransaction(db, () => {
-      db.prepare(
+      db.run(
         `UPDATE maintenance_rules SET
           name = ?, part_id = ?, category = ?, action = ?, lap_interval = ?, engine_hour_interval = ?,
           calendar_interval_days = ?, warning_threshold_laps = ?, warning_threshold_hours = ?, warning_threshold_days = ?,
           critical_threshold_laps = ?, critical_threshold_hours = ?, critical_threshold_days = ?,
           required_measurements_json = ?, required_signoffs_json = ?, procedure_source = ?, procedure_revision = ?,
-          safety_critical = ?, rule_status = ?, illustrative_draft = ?, updated_at = ?
+          source_type = ?, policy_text = ?, safety_critical = ?, rule_status = ?, illustrative_draft = ?, updated_at = ?
          WHERE id = ?`,
-      ).run(
-        input.name,
+      [input.name,
         input.partId,
         input.category,
         input.action,
@@ -235,12 +255,13 @@ export function updateRule(db: DatabaseSync, actor: User, id: string, input: Rul
         JSON.stringify(input.requiredSignoffs),
         input.procedureSource,
         input.procedureRevision,
+        input.sourceType,
+        input.policyText,
         input.safetyCritical ? 1 : 0,
         input.ruleStatus,
         input.illustrativeDraft ? 1 : 0,
         updatedAt,
-        id,
-      );
+        id,]);
       audit(db, {
         actorUserId: actor.id,
         action: 'rule_updated',
@@ -256,7 +277,7 @@ export function updateRule(db: DatabaseSync, actor: User, id: string, input: Rul
   return mapRule(getRule(db, id));
 }
 
-function validateRuleWrite(db: DatabaseSync, input: RuleWrite): void {
+function validateRuleWrite(db: Store, input: RuleWrite): void {
   if (!['inspect', 'replace', 'inspect_and_replace'].includes(input.action)) {
     throw new AppError(400, 'action must be inspect, replace, or inspect_and_replace.', 'validation');
   }
@@ -269,6 +290,8 @@ function validateRuleWrite(db: DatabaseSync, input: RuleWrite): void {
   if (!input.procedureSource.trim() || !input.procedureRevision.trim()) {
     throw new AppError(400, 'procedureSource and procedureRevision are required. This system does not supply them.', 'validation');
   }
+  assertWritableSourceType(input.sourceType);
+  if (typeof input.policyText !== 'string') throw new AppError(400, 'policyText must be a string.', 'validation');
   for (const [key, value] of [
     ['lapInterval', input.lapInterval],
     ['engineHourInterval', input.engineHourInterval],
@@ -297,7 +320,7 @@ function validateRuleWrite(db: DatabaseSync, input: RuleWrite): void {
 }
 
 export function createDraftTransaction(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   input: { idempotencyKey: string; vehicleId: string; ruleId: string; kind: string; payload: unknown },
 ) {
@@ -320,12 +343,12 @@ export function createDraftTransaction(
   const id = newId();
   const createdAt = nowIso();
   withTransaction(db, () => {
-    db.prepare(
+    db.run(
       `INSERT INTO maintenance_transactions (
         id, idempotency_key, vehicle_id, rule_id, kind, status, payload_json, validation_error,
         created_by_user_id, created_at, committed_at, committed_by_user_id
       ) VALUES (?, ?, ?, ?, ?, 'draft', ?, NULL, ?, ?, NULL, NULL)`,
-    ).run(id, input.idempotencyKey, input.vehicleId, input.ruleId, input.kind, JSON.stringify(input.payload), actor.id, createdAt);
+    [id, input.idempotencyKey, input.vehicleId, input.ruleId, input.kind, JSON.stringify(input.payload), actor.id, createdAt]);
     audit(db, {
       actorUserId: actor.id,
       action: 'transaction_drafted',
@@ -337,7 +360,7 @@ export function createDraftTransaction(
   return getTransaction(db, id);
 }
 
-export function getTransaction(db: DatabaseSync, id: string) {
+export function getTransaction(db: Store, id: string) {
   const row = one<Record<string, unknown>>(db, 'SELECT * FROM maintenance_transactions WHERE id = ?', [id]);
   if (!row) throw new AppError(404, 'Maintenance transaction was not found.', 'not_found');
   return {
@@ -357,18 +380,18 @@ export function getTransaction(db: DatabaseSync, id: string) {
   };
 }
 
-export function abortTransaction(db: DatabaseSync, actor: User, id: string) {
+export function abortTransaction(db: Store, actor: User, id: string) {
   const current = getTransaction(db, id);
   if (current.status === 'aborted') return current;
   if (current.status !== 'draft') throw new AppError(409, 'Only a draft transaction can be aborted.', 'conflict');
   withTransaction(db, () => {
-    db.prepare(`UPDATE maintenance_transactions SET status = 'aborted', validation_error = NULL WHERE id = ?`).run(id);
+    db.run(`UPDATE maintenance_transactions SET status = 'aborted', validation_error = NULL WHERE id = ?`, [id]);
     audit(db, { actorUserId: actor.id, action: 'transaction_aborted', entityType: 'maintenance_transaction', entityId: id });
   });
   return getTransaction(db, id);
 }
 
-export function commitTransaction(db: DatabaseSync, actor: User, id: string) {
+export function commitTransaction(db: Store, actor: User, id: string, options: CommitOptions = {}) {
   const current = getTransaction(db, id);
   if (current.status === 'committed') return { transaction: current, alreadyCommitted: true };
   if (current.status !== 'draft') throw new AppError(409, 'Only a draft transaction can be committed.', 'conflict');
@@ -392,16 +415,16 @@ export function commitTransaction(db: DatabaseSync, actor: User, id: string) {
       };
       const firstError = validateCommit(db, fresh.kind, payload, rule, fresh.vehicle_id);
       if (firstError) reject(firstError);
-      commitTestHooks.get(id)?.(db);
+      options.beforeEffects?.(db);
       const secondError = validateCommit(db, fresh.kind, payload, rule, fresh.vehicle_id);
       if (secondError) reject(secondError);
       const committedAt = nowIso();
       const signoffs = fresh.kind === 'inspection_only' ? [] : recordedSignoffs(db, payload, actor, committedAt);
-      db.prepare(
+      db.run(
         `UPDATE maintenance_transactions
          SET status = 'committed', committed_at = ?, committed_by_user_id = ?, validation_error = NULL, recorded_signoffs_json = ?
          WHERE id = ? AND status = 'draft'`,
-      ).run(committedAt, actor.id, JSON.stringify(signoffs), id);
+      [committedAt, actor.id, JSON.stringify(signoffs), id]);
       if (fresh.kind === 'inspection_only') {
         insertInspection(db, actor, inspectionFromPayload(payload, fresh.vehicle_id, String(fresh.rule_id), id));
       } else {
@@ -421,20 +444,22 @@ export function commitTransaction(db: DatabaseSync, actor: User, id: string) {
       throw new Error('Rolled-back transaction changed stock or baselines.');
     }
     if (error instanceof AppError && error.status === 422) {
-      db.prepare('UPDATE maintenance_transactions SET validation_error = ? WHERE id = ? AND status = ?').run(
-        validationMessage ?? error.message,
-        id,
-        'draft',
-      );
+      const message = validationMessage ?? error.message;
+      db.run('UPDATE maintenance_transactions SET validation_error = ? WHERE id = ? AND status = ?', [message, id, 'draft']);
+      audit(db, {
+        actorUserId: actor.id,
+        action: 'transaction_validation_recorded',
+        entityType: 'maintenance_transaction',
+        entityId: id,
+        after: { validationError: message },
+      });
     }
     rethrowSqlite(error);
-  } finally {
-    commitTestHooks.delete(id);
   }
   return { transaction: getTransaction(db, id), alreadyCommitted: false };
 }
 
-export function effectCounts(db: DatabaseSync): { baselines: number; consumes: number; installations: number } {
+export function effectCounts(db: Store): { baselines: number; consumes: number; installations: number } {
   const baselines = one<{ c: number }>(db, 'SELECT COUNT(*) AS c FROM service_baselines')?.c ?? 0;
   const consumes = one<{ c: number }>(
     db,
@@ -444,7 +469,7 @@ export function effectCounts(db: DatabaseSync): { baselines: number; consumes: n
   return { baselines, consumes, installations };
 }
 
-function validateCommit(db: DatabaseSync, kind: string, payload: unknown, rule: RuleRow, vehicleId: string): string | null {
+function validateCommit(db: Store, kind: string, payload: unknown, rule: RuleRow, vehicleId: string): string | null {
   if (rule.rule_status !== 'active') return 'The maintenance rule is not active. A draft or retired rule cannot establish a baseline or consume stock.';
   if (rule.illustrative_draft === 1) return 'Illustrative draft rules cannot be used for maintenance transactions.';
   if (kind === 'inspection_only') return validateInspectionPayload(payload);
@@ -465,7 +490,7 @@ function validateInspectionPayload(payload: unknown): string | null {
   return null;
 }
 
-function validateStudPayload(db: DatabaseSync, kind: string, payload: unknown, rule: RuleRow, vehicleId: string): string | null {
+function validateStudPayload(db: Store, kind: string, payload: unknown, rule: RuleRow, vehicleId: string): string | null {
   const body = asRecord(payload);
   if (!body) return 'Transaction payload must be an object.';
   if (typeof body.kitId !== 'string' || !body.kitId) return 'kitId is required.';
@@ -566,7 +591,7 @@ function measurementProblems(rule: RuleRow, measurements: Record<string, unknown
 }
 
 function applyStudWork(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   transactionId: string,
   kind: string,
@@ -586,13 +611,12 @@ function applyStudWork(
         [stud.oldComponentId, vehicleId, position],
       );
       if (!installation) throw new AppError(422, `No active installation was found at ${position}.`, 'incomplete_transaction');
-      db.prepare(
+      db.run(
         `INSERT INTO removals (
           id, installation_id, component_id, removed_at, removed_by_user_id, lap_reading, engine_hours_reading,
           reason, disposition, failure_evidence_notes, notes, maintenance_transaction_id, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        newId(),
+      [newId(),
         installation.id,
         stud.oldComponentId,
         payload.performedAt,
@@ -604,22 +628,18 @@ function applyStudWork(
         payload.failureEvidenceNotes ?? '',
         payload.notes ?? '',
         transactionId,
+        createdAt,]);
+      db.run(`UPDATE installations SET status = 'superseded' WHERE id = ?`, [installation.id]);
+      db.run(`UPDATE components SET status = ?, updated_at = ? WHERE id = ?`, [DISPOSITION_STATUS[String(payload.disposition)] ?? 'removed',
         createdAt,
-      );
-      db.prepare(`UPDATE installations SET status = 'superseded' WHERE id = ?`).run(installation.id);
-      db.prepare(`UPDATE components SET status = ?, updated_at = ? WHERE id = ?`).run(
-        DISPOSITION_STATUS[String(payload.disposition)] ?? 'removed',
-        createdAt,
-        stud.oldComponentId,
-      );
+        stud.oldComponentId,]);
     }
-    db.prepare(
+    db.run(
       `INSERT INTO installations (
         id, component_id, vehicle_id, position, installed_at, installed_by_user_id, lap_reading, engine_hours_reading,
         measurements_json, procedure_source, procedure_revision, notes, status, maintenance_transaction_id, created_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
-    ).run(
-      newId(),
+    [newId(),
       stud.componentId,
       vehicleId,
       position,
@@ -632,9 +652,8 @@ function applyStudWork(
       rule.procedure_revision,
       payload.notes ?? '',
       transactionId,
-      createdAt,
-    );
-    db.prepare(`UPDATE components SET status = 'installed', updated_at = ? WHERE id = ?`).run(createdAt, stud.componentId);
+      createdAt,]);
+    db.run(`UPDATE components SET status = 'installed', updated_at = ? WHERE id = ?`, [createdAt, stud.componentId]);
   }
   const remaining = one<{ c: number }>(
     db,
@@ -644,26 +663,25 @@ function applyStudWork(
   if (!remaining || remaining.c !== 0) {
     throw new AppError(422, 'The sealed set still has in-stock studs, so it was not consumed.', 'incomplete_transaction');
   }
-  const consumed = db.prepare(
+  const consumed = db.run(
     `UPDATE kits SET status = 'consumed', consumed_at = ?, consumed_by_transaction_id = ?, updated_at = ? WHERE id = ? AND status = 'opened'`,
-  ).run(payload.performedAt, transactionId, createdAt, payload.kitId);
+  [payload.performedAt, transactionId, createdAt, payload.kitId]);
   if (Number(consumed.changes) !== 1) {
     throw new AppError(422, 'The sealed set could not be consumed because it was no longer opened.', 'incomplete_transaction');
   }
   const kit = getKit(db, payload.kitId);
-  db.prepare(
+  db.run(
     `INSERT INTO stock_movements (
       id, part_id, kit_id, movement_type, quantity_delta, authorized_negative_exception, exception_reason,
       maintenance_transaction_id, notes, actor_user_id, created_at
     ) VALUES (?, ?, ?, 'consume', -1, 0, NULL, ?, ?, ?, ?)`,
-  ).run(newId(), kit.part_id, kit.id, transactionId, 'Consumed sealed set on committed maintenance transaction', actor.id, createdAt);
-  db.prepare(
+  [newId(), kit.part_id, kit.id, transactionId, 'Consumed sealed set on committed maintenance transaction', actor.id, createdAt]);
+  db.run(
     `INSERT INTO service_baselines (
       id, rule_id, vehicle_id, position, baseline_laps, baseline_engine_hours, baseline_date,
       established_by_transaction_id, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    newId(),
+  [newId(),
     rule.id,
     vehicleId,
     payload.wheel,
@@ -671,12 +689,11 @@ function applyStudWork(
     rule.engine_hour_interval === null ? null : payload.engineHoursReading,
     payload.performedAt,
     transactionId,
-    createdAt,
-  );
+    createdAt,]);
 }
 
 export function recordInspection(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   input: {
     vehicleId: string;
@@ -711,7 +728,7 @@ export function recordInspection(
 }
 
 function insertInspection(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   input: {
     vehicleId: string;
@@ -728,13 +745,12 @@ function insertInspection(
   },
 ): string {
   const id = newId();
-  db.prepare(
+  db.run(
     `INSERT INTO inspections (
       id, vehicle_id, event_id, session_id, rule_id, component_id, inspection_kind, result, measurements_json,
       notes, performed_by_user_id, performed_at, maintenance_transaction_id, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    id,
+  [id,
     input.vehicleId,
     input.eventId,
     input.sessionId,
@@ -747,8 +763,7 @@ function insertInspection(
     actor.id,
     input.performedAt,
     input.maintenanceTransactionId,
-    nowIso(),
-  );
+    nowIso(),]);
   audit(db, {
     actorUserId: actor.id,
     action: 'inspection_recorded',
@@ -777,7 +792,7 @@ function inspectionFromPayload(payload: unknown, vehicleId: string, ruleId: stri
 }
 
 export function recordSession(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   input: {
     vehicleId: string;
@@ -805,18 +820,17 @@ export function recordSession(
   const hoursTotal = (vehicle.engine_hours_total ?? 0) + input.engineHoursAdded;
   const id = newId();
   withTransaction(db, () => {
-    db.prepare(
+    db.run(
       `UPDATE vehicles
        SET laps_total = ?, engine_hours_total = ?, usage_tracking_started_at = COALESCE(usage_tracking_started_at, ?), updated_at = ?
        WHERE id = ?`,
-    ).run(lapsTotal, hoursTotal, recordedAt, recordedAt, vehicle.id);
-    db.prepare(
+    [lapsTotal, hoursTotal, recordedAt, recordedAt, vehicle.id]);
+    db.run(
       `INSERT INTO sessions (
         id, vehicle_id, event_id, name, laps_completed, engine_hours_added, laps_total_after, engine_hours_total_after,
         totals_before_were_unknown, meter_note, notes, recorded_by_user_id, recorded_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      id,
+    [id,
       vehicle.id,
       input.eventId,
       input.name,
@@ -828,8 +842,7 @@ export function recordSession(
       input.meterNote,
       input.notes,
       actor.id,
-      recordedAt,
-    );
+      recordedAt,]);
     audit(db, { actorUserId: actor.id, action: 'session_recorded', entityType: 'session', entityId: id });
   });
   const after = effectCounts(db);
@@ -844,7 +857,7 @@ export function recordSession(
 }
 
 export function createEvent(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   input: {
     vehicleId: string;
@@ -864,12 +877,11 @@ export function createEvent(
   const id = newId();
   const createdAt = nowIso();
   withTransaction(db, () => {
-    db.prepare(
+    db.run(
       `INSERT INTO events (
         id, vehicle_id, name, series, location, starts_on, ends_on, expected_laps, expected_engine_hours, notes, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      id,
+    [id,
       input.vehicleId,
       input.name.trim(),
       input.series,
@@ -880,19 +892,18 @@ export function createEvent(
       input.expectedEngineHours,
       input.notes,
       createdAt,
-      createdAt,
-    );
+      createdAt,]);
     audit(db, { actorUserId: actor.id, action: 'event_created', entityType: 'event', entityId: id });
   });
   return one(db, 'SELECT * FROM events WHERE id = ?', [id]);
 }
 
-export function listEvents(db: DatabaseSync) {
+export function listEvents(db: Store) {
   return many(db, 'SELECT * FROM events ORDER BY created_at');
 }
 
 export function reportDefect(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   input: { vehicleId: string; componentId: string | null; locationNote: string; severity: string; notes: string },
 ) {
@@ -904,11 +915,11 @@ export function reportDefect(
   const id = newId();
   const reportedAt = nowIso();
   withTransaction(db, () => {
-    db.prepare(
+    db.run(
       `INSERT INTO defects (
         id, vehicle_id, component_id, location_note, severity, notes, status, reported_by_user_id, reported_at, resolved_at, resolution_notes
       ) VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, NULL, '')`,
-    ).run(id, input.vehicleId, input.componentId, input.locationNote.trim(), input.severity, input.notes.trim(), actor.id, reportedAt);
+    [id, input.vehicleId, input.componentId, input.locationNote.trim(), input.severity, input.notes.trim(), actor.id, reportedAt]);
     audit(db, {
       actorUserId: actor.id,
       action: 'defect_reported',
@@ -920,7 +931,7 @@ export function reportDefect(
   return one(db, 'SELECT * FROM defects WHERE id = ?', [id]);
 }
 
-export function resolveDefect(db: DatabaseSync, actor: User, id: string, resolutionNotes: string) {
+export function resolveDefect(db: Store, actor: User, id: string, resolutionNotes: string) {
   const defect = one<{ id: string; status: string; severity: string }>(
     db,
     'SELECT id, status, severity FROM defects WHERE id = ?',
@@ -933,11 +944,9 @@ export function resolveDefect(db: DatabaseSync, actor: User, id: string, resolut
   }
   const resolvedAt = nowIso();
   withTransaction(db, () => {
-    db.prepare(`UPDATE defects SET status = 'resolved', resolved_at = ?, resolution_notes = ? WHERE id = ?`).run(
-      resolvedAt,
+    db.run(`UPDATE defects SET status = 'resolved', resolved_at = ?, resolution_notes = ? WHERE id = ?`, [resolvedAt,
       resolutionNotes.trim(),
-      id,
-    );
+      id,]);
     audit(db, {
       actorUserId: actor.id,
       action: 'defect_resolved',
@@ -949,11 +958,11 @@ export function resolveDefect(db: DatabaseSync, actor: User, id: string, resolut
   return one(db, 'SELECT * FROM defects WHERE id = ?', [id]);
 }
 
-export function listDefects(db: DatabaseSync) {
+export function listDefects(db: Store) {
   return many(db, 'SELECT * FROM defects ORDER BY reported_at DESC');
 }
 
-export function getVehicle(db: DatabaseSync, id: string) {
+export function getVehicle(db: Store, id: string) {
   const vehicle = one<{
     id: string;
     name: string;
@@ -990,12 +999,12 @@ export function mapVehicle(vehicle: ReturnType<typeof getVehicle>) {
   };
 }
 
-export function listVehicles(db: DatabaseSync) {
+export function listVehicles(db: Store) {
   return many<{ id: string }>(db, 'SELECT id FROM vehicles ORDER BY created_at').map((row) => mapVehicle(getVehicle(db, row.id)));
 }
 
 export function createVehicle(
-  db: DatabaseSync,
+  db: Store,
   actor: User,
   input: { name: string; year: number | null; make: string; model: string; notes: string },
 ) {
@@ -1004,42 +1013,42 @@ export function createVehicle(
   const id = newId();
   const createdAt = nowIso();
   withTransaction(db, () => {
-    db.prepare(
+    db.run(
       `INSERT INTO vehicles (
         id, name, year, make, model, notes, laps_total, engine_hours_total, usage_tracking_started_at, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)`,
-    ).run(id, input.name.trim(), input.year, input.make, input.model, input.notes, createdAt, createdAt);
+    [id, input.name.trim(), input.year, input.make, input.model, input.notes, createdAt, createdAt]);
     audit(db, { actorUserId: actor.id, action: 'vehicle_created', entityType: 'vehicle', entityId: id });
   });
   return mapVehicle(getVehicle(db, id));
 }
 
-export function listInstallations(db: DatabaseSync) {
+export function listInstallations(db: Store) {
   return many(db, 'SELECT * FROM installations ORDER BY created_at');
 }
 
-export function listRemovals(db: DatabaseSync) {
+export function listRemovals(db: Store) {
   return many(db, 'SELECT * FROM removals ORDER BY created_at');
 }
 
-export function listInspections(db: DatabaseSync) {
+export function listInspections(db: Store) {
   return many(db, 'SELECT * FROM inspections ORDER BY performed_at');
 }
 
-export function listSessions(db: DatabaseSync) {
+export function listSessions(db: Store) {
   return many(db, 'SELECT * FROM sessions ORDER BY recorded_at');
 }
 
-export function listBaselines(db: DatabaseSync) {
+export function listBaselines(db: Store) {
   return many(db, 'SELECT * FROM service_baselines ORDER BY created_at');
 }
 
-export function listAudit(db: DatabaseSync, actor: User) {
+export function listAudit(db: Store, actor: User) {
   assertAdmin(actor, 'Only an administrator can read the audit log.');
   return many(db, 'SELECT * FROM audit_records ORDER BY created_at');
 }
 
-function signoffProblems(db: DatabaseSync, signoffs: unknown, rule: RuleRow): string | null {
+function signoffProblems(db: Store, signoffs: unknown, rule: RuleRow): string | null {
   const parsed = parseSignoffs(signoffs);
   if (typeof parsed === 'string') return parsed;
   const requiredSignoffs = parseJson<string[]>(rule.required_signoffs_json, []);
@@ -1054,7 +1063,7 @@ function signoffProblems(db: DatabaseSync, signoffs: unknown, rule: RuleRow): st
 }
 
 function recordedSignoffs(
-  db: DatabaseSync,
+  db: Store,
   payload: unknown,
   actor: User,
   signedAt: string,

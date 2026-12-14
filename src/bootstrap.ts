@@ -1,13 +1,15 @@
+import type { Store } from './db.ts';
 import { seedUsersAndVehicle } from './auth.ts';
 import { openDatabase } from './db.ts';
-import type { DatabaseSync } from 'node:sqlite';
+import { seedProvenance } from './provenance.ts';
 
 export function prepareDatabase(dbPath: string): {
-  db: DatabaseSync;
+  db: Store;
   seededDefaultAdminPassword: boolean;
   seededDefaultCrewPassword: boolean;
 } {
   const db = openDatabase(dbPath);
   const seeded = seedUsersAndVehicle(db);
+  seedProvenance(db);
   return { db, ...seeded };
 }

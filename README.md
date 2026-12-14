@@ -42,11 +42,13 @@ Default local passwords (DEV ONLY - not for real data or networks). The server l
 | Administrator | `admin` | `local-dev-admin` |
 | Race-day | `crew` | `local-dev-crew` |
 
-Set `ADMIN_PASSWORD` and `CREW_PASSWORD` before the first launch to choose different passwords. `NODE_ENV=production` refuses to create the defaults. Changing the environment variables later does not rewrite an existing database. Delete `data/maintenance.sqlite` to start over. This build expects schema version 2 and will not guess a migration from an older file.
+Set `ADMIN_PASSWORD` and `CREW_PASSWORD` before the first launch to choose different passwords. `NODE_ENV=production` refuses to create the defaults. Changing the environment variables later does not rewrite an existing database. Delete `data/maintenance.sqlite` to start over. This build expects schema version 3. A version 2 file is migrated in place. An older or unknown version is refused.
 
-`PORT` defaults to `8080`. `HOST` defaults to `127.0.0.1` (it does not listen on every interface). `DB_PATH` overrides the database file.
+The first launch seeds one wheel-stud rule and one lug-nut torque value. The rule cites `docs/research/wheel-studs.md`, revision `v1`, source type `team policy (community research)`. Its lap, engine-hour, and calendar fields are empty, so that rule shows as unknown. Empty life is not a verified interval. The torque value is stored as `80` with unit `ft-lb`. A display figure of 108 N·m is derived with the factor 1.3558179483314004 and is not stored as a second spec. The source label is the 2004 owner's manual page 6-6 on a third-party copy, approved by Colton Wiles on 2026-10-25. The owner should confirm that value and that attribution. No other intervals are seeded. A sealed stud set may be created with an empty part number; an administrator fills that number in later.
 
-Change a password after launch with `POST /api/me/password` (`currentPassword` and `newPassword`) or locally with `npm run password -- <username> <new-password>`. The command does not print the new password. Failed sign-ins are rate limited in memory (5 failures, then HTTP 429 for 15 minutes). That limit resets when the process restarts.
+`PORT` defaults to `8080`. `HOST` defaults to `127.0.0.1` (it does not listen on every interface). Loopback is `127.0.0.1`, `::1`, or `localhost`. `DB_PATH` overrides the database file.
+
+Change a password after launch with `POST /api/me/password` (`currentPassword` and `newPassword`). That keeps the session that sent the request and revokes the account's other sessions. Locally, run `npm run password -- <username>` and pass the new password on stdin. The command refuses a password argument, does not print the new password, and records the audit actor as empty with `via: cli`. Failed sign-ins are rate limited in memory (5 failures, then HTTP 429 for 15 minutes). That limit resets when the process restarts.
 
 ## Tests
 
@@ -58,15 +60,15 @@ GitHub Actions runs that same command on Node.js 22 (`.github/workflows/test.yml
 
 ## What this milestone includes
 
-- Tables and relationships for vehicles, users, parts, sealed kits, stock movements, components, installations, removals, maintenance rules, inspections, sessions, events, defects, maintenance transactions, service baselines, and audit records. Domain records use stable text IDs.
+- Tables and relationships for vehicles, users, parts, sealed kits, stock movements, components, installations, removals, maintenance rules, inspections, sessions, events, defects, maintenance transactions, service baselines, spec values, and audit records. Domain records use stable text IDs. Database access goes through `Store` (`src/data/sqlite-store.ts`). See `docs/migration-postgres.md` for a later Postgres move. Postgres is not implemented.
 - Part number, component ID, and kit/stock ID are different records. Component history is append-only. A component's kit ID cannot be changed, so studs cannot be moved from one sealed set to another.
 - Wheel studs are a `sealed_stud_set` part. The database requires exactly five studs per set. Opening a set records five component IDs and does not consume stock. A set is consumed only inside a committed maintenance transaction.
-- Maintenance rules store lap, engine-hour, and calendar intervals separately, plus a required source and revision. No intervals are seeded. An illustrative draft cannot be marked active.
+- Maintenance rules store lap, engine-hour, and calendar intervals separately, plus a required source, revision, and source type. The only seeded rule is the wheel-stud policy above, and its numeric life fields are empty. Empty life computes as unknown, never as healthy, and `verifiedInterval` stays false. An illustrative draft cannot be marked active. Stock cannot go negative, and there is no exception path.
 - Missing readings, missing baselines, and missing rules are reported as **unknown**. Unknown is not treated as healthy. A failed inspection or an open critical defect blocks a "no known blockers" result. The API does not certify the car.
 - Administrator and race-day roles are checked on the server. A race-day user can record sessions, inspections, defects, and completed work. That user cannot create or edit rules, manage users, create parts or kits, adjust stock, configure events or vehicles, export or restore a backup, read the audit log, or close a critical defect.
 - Sealed stud-set rules are assessed per corner. A corner with no recorded set is unknown, and unknown blocks the car. One overdue corner makes the car overdue even if another corner was just serviced. Other rules are assessed for the vehicle.
 - A replacement or initial installation of a five-stud set commits in one database transaction: validation, installations, removals, stock consumption, the service baseline, sign-offs, and the audit row succeed or roll back together. Sign-offs store the signer user id and a server timestamp; a client-supplied time is ignored, and an inactive signer is rejected. At most one active component is allowed per position. Installing over an occupied corner requires a replacement that records the removal in that same transaction. A draft, an abort, a missing sign-off, or a missing required reading leaves stock and baselines unchanged. Committing the same transaction again does not consume the set twice. An inspection or a session does not reset an interval.
-- JSON backup export and restore (`GET /api/admin/export`, `POST /api/admin/restore`, or `npm run backup:export -- <file>` / `npm run backup:restore -- <file>`). `npm test` covers a checksum mismatch, a round trip of every table, and restores rejected for an integrity failure, a missing table, a wrong schema version, or malformed JSON. Each rejected restore leaves the existing database unchanged. A successful restore replaces audit history and sessions with the snapshot, then writes one restore audit row in that same transaction. Copying the SQLite file is not what the automated test covers.
+- JSON backup export (`GET /api/admin/export` or `npm run backup:export -- <file>`). `POST /api/admin/restore` restores only into an empty store and refuses when any records already exist. `npm run backup:restore -- <file>` is the disaster-recovery command: it writes a pre-restore snapshot under `data/pre-restore/`, moves the current database file to a timestamped file under `data/archive/` and does not delete that archive, opens a fresh empty store, restores into it, and writes a restore audit row that points at the archive. The backup is validated before any write. A negative balance, a consume movement without a committed job, a scrapped unit still in stock, or broken or altered audit history is rejected. A failure at any disaster-recovery step leaves the original database file in place. This restore policy is a coordinator decision, pending owner review. Copying the SQLite file is not what the automated test covers.
 
 ## API sketch
 
@@ -78,7 +80,7 @@ curl -s -X POST http://localhost:8080/api/session \
   -d '{"username":"admin","password":"local-dev-admin"}'
 ```
 
-Send `Authorization: Bearer <token>` on later requests. Useful routes include `/api/health`, `/api/vehicles`, `/api/vehicles/:id/assessment`, `/api/parts`, `/api/kits`, `/api/kits/:id/open`, `/api/maintenance-rules`, `/api/maintenance-transactions`, `/api/inspections`, `/api/sessions`, `/api/events`, `/api/defects`, and `/api/admin/export`.
+Send `Authorization: Bearer <token>` on later requests. Useful routes include `/api/health`, `/api/vehicles`, `/api/vehicles/:id/assessment`, `/api/parts`, `/api/kits`, `/api/kits/:id/open`, `/api/maintenance-rules`, `/api/spec-values`, `/api/maintenance-transactions`, `/api/inspections`, `/api/sessions`, `/api/events`, `/api/defects`, and `/api/admin/export`.
 
 Backup files contain password hashes. Keep them private. An export is the tested restore path. It is not an offsite backup service.
 
@@ -94,13 +96,13 @@ Backup files contain password hashes. Keep them private. An export is the tested
 
 - Offline reading and writing are not implemented. There is no sync queue, conflict handling, or cross-device sync.
 - There is no native iPhone app. The smoke page is not a phone workflow for race day.
-- Nothing here is a verified service interval, torque spec, procedure, or replacement recommendation. Those fields stay empty until an administrator enters a source and revision.
+- Nothing here is a verified service interval or a certification. The seeded wheel-stud life fields are empty on purpose. The stored lug-nut torque is the owner's-manual figure with the attribution above, and the owner should confirm it.
 - No historical maintenance is loaded. Recorded lap and engine-hour totals count only sessions saved in this database. Life before that is unknown.
 - This is not a production deployment. Authentication is a local username and password, not an identity provider. Session tokens last seven days.
-- The JSON restore path is tested for a full-table round trip and for rejected snapshots. Restore replaces the database, including audit history and sessions, then adds one restore audit row. It does not merge with rows that were added after the export. Copying the SQLite file is possible, but that file copy is not what the automated test covers. There is no offsite or scheduled backup.
+- The API will not restore over a store that already has records. The command-line restore archives the previous file and does not delete it. There is no offsite or scheduled backup. The local archive directories are gitignored. This policy is a coordinator decision, pending owner review.
 - Audit rows are written in the same transaction as the change they record, including user creation, sign-in (success and failure), sign-out, and password changes. Failed sign-in attempts are not stored with the password. The in-memory sign-in limit resets when the process restarts. The log is not a complete workshop management system.
-- The process binds to `127.0.0.1` unless `HOST` is set. A non-local `HOST` is refused on every startup while either default password still matches. Those passwords are DEV ONLY - not for real data or networks.
-- There is no schema migration. Delete `data/maintenance.sqlite` to move off an older file.
+- The process binds to `127.0.0.1` unless `HOST` is set. Loopback means `127.0.0.1`, `::1`, or `localhost`. A non-loopback `HOST` is refused on every startup while either default password still matches. Those passwords are DEV ONLY - not for real data or networks.
+- Schema version 2 migrates to version 3. Delete `data/maintenance.sqlite` to move off a file older than version 2. The migration does not delete history rows.
 - `archive/prototype/` is reference material. The API does not serve it.
 - Concurrent edits are not covered by an automated race test. The commit path re-checks kit and component state inside the write transaction, and the database allows only one active component per position.
 - Purchasing, supplier lead times, and event forecasting are not implemented. Reorder status is only a comparison with an administrator-entered threshold, and an unset threshold stays unknown.

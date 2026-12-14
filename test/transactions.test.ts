@@ -15,7 +15,6 @@ import {
   listRemovals,
   recordInspection,
   recordSession,
-  setCommitTestHook,
 } from '../src/maintenance.ts';
 import { actor, studFixture, studPayload, tempDb } from './helpers.ts';
 
@@ -187,7 +186,7 @@ function expectRollback(
 
 function ledgerSnapshot(db: ReturnType<typeof tempDb>, draftId: string, ruleId: string, partId: string) {
   const plain = (sql: string, params: unknown[] = []) =>
-    db.prepare(sql).all(...params).map((row) => ({ ...(row as object) }));
+    db.many(sql, params).map((row) => ({ ...(row as object) }));
   return {
     stock: onHand(db, partId),
     kits: plain('SELECT id, status FROM kits ORDER BY id'),
@@ -199,7 +198,7 @@ function ledgerSnapshot(db: ReturnType<typeof tempDb>, draftId: string, ruleId: 
       JSON.stringify(a).localeCompare(JSON.stringify(b)),
     ),
     draft: {
-      ...(db.prepare('SELECT status, validation_error FROM maintenance_transactions WHERE id = ?').get(draftId) as object),
+      ...(db.one('SELECT status, validation_error FROM maintenance_transactions WHERE id = ?', [draftId]) as object),
     },
     interval: getRule(db, ruleId).lap_interval,
   };
@@ -216,20 +215,20 @@ test('database triggers reject a baseline or stock consumption without a committ
     payload: studPayload(kit, admin.id),
   });
   assert.throws(() => {
-    db.prepare(
+    db.run(
       `INSERT INTO service_baselines (
         id, rule_id, vehicle_id, position, baseline_laps, baseline_engine_hours, baseline_date,
         established_by_transaction_id, created_at
       ) VALUES (?, ?, ?, 'LF', 0, 0, ?, ?, ?)`,
-    ).run(newId(), rule.id, vehicle.id, new Date().toISOString(), draft.id, new Date().toISOString());
+    [newId(), rule.id, vehicle.id, new Date().toISOString(), draft.id, new Date().toISOString()]);
   }, /committed maintenance transaction/);
   assert.throws(() => {
-    db.prepare(
+    db.run(
       `INSERT INTO stock_movements (
         id, part_id, kit_id, movement_type, quantity_delta, authorized_negative_exception, exception_reason,
         maintenance_transaction_id, notes, actor_user_id, created_at
       ) VALUES (?, ?, ?, 'consume', -1, 0, NULL, ?, 'nope', ?, ?)`,
-    ).run(newId(), kit.partId, kit.id, draft.id, admin.id, new Date().toISOString());
+    [newId(), kit.partId, kit.id, draft.id, admin.id, new Date().toISOString()]);
   }, /committed maintenance transaction/);
   assert.equal(effectCounts(db).baselines, 0);
   assert.equal(effectCounts(db).consumes, 0);
@@ -319,7 +318,7 @@ test('inspections and sessions do not consume stock or reset a baseline', () => 
   });
   assert.deepEqual(effectCounts(db), before);
   assert.equal(onHand(db, part.id), 1);
-  const vehicleRow = db.prepare('SELECT laps_total FROM vehicles WHERE id = ?').get(vehicle.id) as { laps_total: number };
+  const vehicleRow = db.one('SELECT laps_total FROM vehicles WHERE id = ?', [vehicle.id]) as { laps_total: number };
   assert.equal(vehicleRow.laps_total, 12);
   db.close();
 });
@@ -344,7 +343,7 @@ test('a second first-time install on an occupied corner changes nothing', () => 
     installs: effectCounts(db).installations,
     baselines: effectCounts(db).baselines,
     stock: onHand(db, part.id),
-    kitStatus: (db.prepare('SELECT status FROM kits WHERE id = ?').get(secondKit.id) as { status: string }).status,
+    kitStatus: (db.one('SELECT status FROM kits WHERE id = ?', [secondKit.id]) as { status: string }).status,
   };
   const second = createDraftTransaction(db, admin, {
     idempotencyKey: 'occupied-second',
@@ -361,15 +360,15 @@ test('a second first-time install on an occupied corner changes nothing', () => 
   assert.equal(effectCounts(db).installations, before.installs);
   assert.equal(effectCounts(db).baselines, before.baselines);
   assert.equal(onHand(db, part.id), before.stock);
-  assert.equal((db.prepare('SELECT status FROM kits WHERE id = ?').get(secondKit.id) as { status: string }).status, before.kitStatus);
+  assert.equal((db.one('SELECT status FROM kits WHERE id = ?', [secondKit.id]) as { status: string }).status, before.kitStatus);
   assert.equal(getTransaction(db, second.id).status, 'draft');
   assert.throws(() => {
-    db.prepare(
+    db.run(
       `INSERT INTO installations (
         id, component_id, vehicle_id, position, installed_at, installed_by_user_id, measurements_json,
         procedure_source, procedure_revision, notes, status, maintenance_transaction_id, created_at
       ) VALUES (?, ?, ?, 'LF-1', ?, ?, '{}', '', '', '', 'active', ?, ?)`,
-    ).run(newId(), secondKit.components[0].id, vehicle.id, new Date().toISOString(), admin.id, first.id, new Date().toISOString());
+    [newId(), secondKit.components[0].id, vehicle.id, new Date().toISOString(), admin.id, first.id, new Date().toISOString()]);
   }, /UNIQUE/);
   assert.equal(effectCounts(db).installations, before.installs);
   db.close();
@@ -401,7 +400,7 @@ test('sign-off records the signer and server time, and an inactive signer is rej
     role: 'race_day',
     password: 'long-enough',
   });
-  db.prepare('UPDATE users SET active = 0 WHERE id = ?').run(inactive.id);
+  db.run('UPDATE users SET active = 0 WHERE id = ?', [inactive.id]);
   const secondKit = openKit(
     db,
     admin,
@@ -428,6 +427,13 @@ test('sign-off records the signer and server time, and an inactive signer is rej
   assert.equal(onHand(db, part.id), stock);
   assert.equal(getTransaction(db, rejected.id).status, 'draft');
   assert.deepEqual(getTransaction(db, rejected.id).recordedSignoffs, []);
+  assert.match(String(getTransaction(db, rejected.id).validationError), /inactive user/i);
+  const validationAudits = db.many(
+    `SELECT after_json FROM audit_records WHERE action = 'transaction_validation_recorded' AND entity_id = ?`,
+    [rejected.id],
+  ) as { after_json: string }[];
+  assert.equal(validationAudits.length, 1);
+  assert.match(validationAudits[0].after_json, /inactive user/i);
   db.close();
 });
 
@@ -442,10 +448,11 @@ test('a kit changed after validation is not consumed', () => {
     payload: studPayload(kit, admin.id),
   });
   const before = ledgerSnapshot(db, draft.id, rule.id, part.id);
-  setCommitTestHook(draft.id, (database) => {
-    database.prepare(`UPDATE kits SET status = 'sealed' WHERE id = ?`).run(kit.id);
-  });
-  assert.throws(() => commitTransaction(db, admin, draft.id), (error: unknown) => {
+  assert.throws(() => commitTransaction(db, admin, draft.id, {
+    beforeEffects(database) {
+      database.run(`UPDATE kits SET status = 'sealed' WHERE id = ?`, [kit.id]);
+    },
+  }), (error: unknown) => {
     assert.ok(error instanceof AppError);
     assert.equal(error.status, 422);
     return true;

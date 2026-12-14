@@ -1,6 +1,6 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { Store } from './db.ts';
 import { many, one } from './db.ts';
-import { getVehicle, mapVehicle, type RuleRow } from './maintenance.ts';
+import { getVehicle, mapVehicle, ruleLifeLabel, type RuleRow } from './maintenance.ts';
 import {
   combineStatus,
   evaluateMetric,
@@ -12,7 +12,7 @@ import {
 
 const CORNERS = ['LF', 'RF', 'LR', 'RR'] as const;
 
-export function assessVehicle(db: DatabaseSync, vehicleId: string, now = new Date()) {
+export function assessVehicle(db: Store, vehicleId: string, now = new Date()) {
   const vehicle = getVehicle(db, vehicleId);
   const rules = many<RuleRow>(
     db,
@@ -34,14 +34,14 @@ export function assessVehicle(db: DatabaseSync, vehicleId: string, now = new Dat
   };
 }
 
-function isSealedStudRule(db: DatabaseSync, rule: RuleRow): boolean {
+function isSealedStudRule(db: Store, rule: RuleRow): boolean {
   if (!rule.part_id) return false;
   const part = one<{ kit_kind: string }>(db, 'SELECT kit_kind FROM parts WHERE id = ?', [rule.part_id]);
   return part?.kit_kind === 'sealed_stud_set';
 }
 
 function evaluateCorner(
-  db: DatabaseSync,
+  db: Store,
   vehicle: ReturnType<typeof getVehicle>,
   rule: RuleRow,
   corner: (typeof CORNERS)[number] | null,
@@ -143,11 +143,11 @@ function evaluateCorner(
     status: combined.status,
     metrics,
     reasons: combined.reasons,
-    label: rule.illustrative_draft === 1 ? 'ILLUSTRATIVE DRAFT — not an approved interval' : null,
+    label: ruleLifeLabel(rule),
   };
 }
 
-function activeKitIds(db: DatabaseSync, vehicleId: string, corner: string): string[] {
+function activeKitIds(db: Store, vehicleId: string, corner: string): string[] {
   const rows = many<{ kit_id: string | null }>(
     db,
     `SELECT DISTINCT c.kit_id AS kit_id

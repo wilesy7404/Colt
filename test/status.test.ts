@@ -46,7 +46,8 @@ test('lap and engine-hour results stay independent', () => {
 
 test('an empty rule list is unknown and blocks a false ready state', () => {
   const db = tempDb();
-  const vehicleId = (db.prepare('SELECT id FROM vehicles').get() as { id: string }).id;
+  const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
+  db.run(`UPDATE maintenance_rules SET rule_status = 'retired'`);
   const assessment = assessVehicle(db, vehicleId);
   assert.equal(assessment.items.length, 0);
   assert.equal(assessment.readiness.blocksReady, true);
@@ -60,7 +61,8 @@ test('a rule without a baseline or current reading stays unknown', () => {
   const db = tempDb();
   const { vehicle, rule, kit, admin } = studFixture(db, 'unknown');
   const beforeSession = assessVehicle(db, vehicle.id);
-  assert.equal(beforeSession.items[0].status, 'unknown');
+  const beforeLf = beforeSession.items.find((item) => item.ruleId === rule.id && item.corner === 'LF');
+  assert.equal(beforeLf?.status, 'unknown');
   assert.equal(beforeSession.readiness.blocksReady, true);
   const draft = createDraftTransaction(db, admin, {
     idempotencyKey: 'unknown-install',
@@ -71,7 +73,8 @@ test('a rule without a baseline or current reading stays unknown', () => {
   });
   commitTransaction(db, admin, draft.id);
   const afterCommit = assessVehicle(db, vehicle.id);
-  assert.equal(afterCommit.items[0].metrics.laps, 'unknown');
+  const afterLf = afterCommit.items.find((item) => item.ruleId === rule.id && item.corner === 'LF');
+  assert.equal(afterLf?.metrics.laps, 'unknown');
   assert.equal(afterCommit.readiness.blocksReady, true);
   recordSession(db, admin, {
     vehicleId: vehicle.id,
@@ -108,7 +111,8 @@ test('a rule without a baseline or current reading stays unknown', () => {
     maintenanceTransactionId: null,
   });
   const failed = assessVehicle(db, vehicle.id);
-  assert.equal(failed.items[0].status, 'failed_inspection');
+  const failedLf = failed.items.find((item) => item.ruleId === rule.id && item.corner === 'LF');
+  assert.equal(failedLf?.status, 'failed_inspection');
   assert.equal(failed.readiness.blocksReady, true);
   assert.equal(effectCounts(db).baselines, 1);
   assert.equal(onHand(db, kit.partId), 0);
@@ -180,13 +184,15 @@ test('illustrative drafts are labeled and cannot become active rules', () => {
     requiredSignoffs: [],
     procedureSource: 'No source. Illustrative draft.',
     procedureRevision: 'none',
+    sourceType: 'team policy',
+    policyText: '',
     safetyCritical: false,
     ruleStatus: 'draft',
     illustrativeDraft: true,
   });
   assert.equal(draft.label, 'ILLUSTRATIVE DRAFT — not an approved interval');
   assert.throws(() => {
-    db.prepare(`UPDATE maintenance_rules SET rule_status = 'active' WHERE id = ?`).run(draft.id);
+    db.run(`UPDATE maintenance_rules SET rule_status = 'active' WHERE id = ?`, [draft.id]);
   });
   assert.equal(listBaselines(db).length, 0);
   db.close();

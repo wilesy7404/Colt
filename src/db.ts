@@ -1,8 +1,10 @@
 import fs from 'node:fs';
-import { DatabaseSync } from 'node:sqlite';
 import { AppError } from './errors.ts';
+import { openSqlite, type Store } from './data/sqlite-store.ts';
 
-export const SCHEMA_VERSION = '2';
+export type { Store } from './data/sqlite-store.ts';
+
+export const SCHEMA_VERSION = '3';
 
 export const TRIGGER_NAMES = [
   'components_no_delete',
@@ -13,6 +15,7 @@ export const TRIGGER_NAMES = [
   'stock_movements_append_only',
   'inspections_no_delete',
   'audit_no_delete',
+  'audit_no_update',
   'transactions_committed_immutable',
   'components_kit_immutable',
   'components_match_kit',
@@ -20,13 +23,15 @@ export const TRIGGER_NAMES = [
   'baselines_require_committed',
   'consume_requires_committed',
   'stock_no_silent_negative',
+  'spec_values_no_delete',
+  'spec_values_no_update',
 ] as const;
 
 const schemaSql = fs.readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
 const triggersSql = fs.readFileSync(new URL('./triggers.sql', import.meta.url), 'utf8');
 
-export function openDatabase(dbPath: string): DatabaseSync {
-  const db = new DatabaseSync(dbPath);
+export function openDatabase(dbPath: string): Store {
+  const db = openSqlite(dbPath);
   db.exec('PRAGMA foreign_keys = ON');
   if (dbPath !== ':memory:') {
     db.exec('PRAGMA journal_mode = WAL');
@@ -36,21 +41,113 @@ export function openDatabase(dbPath: string): DatabaseSync {
   return db;
 }
 
-export function migrate(db: DatabaseSync): void {
-  const existing = db
-    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_meta'")
-    .get();
+/** Opens a file without migrating. Used to build a version-2 fixture and then migrate it. */
+export function openUnmigrated(dbPath: string): Store {
+  return openSqlite(dbPath);
+}
+
+export function migrate(db: Store): void {
+  const existing = db.one<{ name: string }>(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_meta'",
+  );
   if (!existing) {
     db.exec(schemaSql);
     db.exec(triggersSql);
     return;
   }
   const version = one<{ value: string }>(db, "SELECT value FROM schema_meta WHERE key = 'schema_version'");
-  if (!version || version.value !== SCHEMA_VERSION) {
-    throw new Error(
-      `Database schema version is ${version?.value ?? 'missing'}; this build expects ${SCHEMA_VERSION}. Refusing to guess a migration.`,
-    );
+  if (version?.value === SCHEMA_VERSION) return;
+  if (version?.value === '2') {
+    upgradeFrom2(db);
+    return;
   }
+  throw new Error(
+    `Database schema version is ${version?.value ?? 'missing'}; this build expects ${SCHEMA_VERSION}. Refusing to guess a migration.`,
+  );
+}
+
+function upgradeFrom2(db: Store): void {
+  db.exec(`ALTER TABLE maintenance_rules ADD COLUMN source_type TEXT NOT NULL DEFAULT 'unspecified'`);
+  db.exec(`ALTER TABLE maintenance_rules ADD COLUMN policy_text TEXT NOT NULL DEFAULT ''`);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS spec_values (
+      id TEXT PRIMARY KEY,
+      value_key TEXT NOT NULL,
+      revision TEXT NOT NULL,
+      value_text TEXT NOT NULL,
+      unit TEXT NOT NULL,
+      source_type TEXT NOT NULL,
+      source TEXT NOT NULL,
+      approved_by TEXT NOT NULL,
+      approved_on TEXT NOT NULL,
+      supersedes_id TEXT REFERENCES spec_values(id),
+      created_by_user_id TEXT NOT NULL REFERENCES users(id),
+      created_at TEXT NOT NULL,
+      UNIQUE (value_key, revision)
+    )
+  `);
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS spec_values_no_delete
+    BEFORE DELETE ON spec_values
+    BEGIN
+      SELECT RAISE(ABORT, 'spec value history cannot be deleted');
+    END
+  `);
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS spec_values_no_update
+    BEFORE UPDATE ON spec_values
+    BEGIN
+      SELECT RAISE(ABORT, 'spec value revisions are immutable');
+    END
+  `);
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS audit_no_update
+    BEFORE UPDATE ON audit_records
+    BEGIN
+      SELECT RAISE(ABORT, 'audit history cannot be altered');
+    END
+  `);
+  db.exec('PRAGMA foreign_keys = OFF');
+  db.exec(`
+    CREATE TABLE parts_v3 (
+      id TEXT PRIMARY KEY,
+      catalog_number TEXT UNIQUE,
+      description TEXT NOT NULL,
+      unit_of_measure TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT '',
+      reorder_threshold REAL,
+      minimum_quantity REAL,
+      desired_quantity REAL,
+      supplier_name TEXT NOT NULL DEFAULT '',
+      purchasing_notes TEXT NOT NULL DEFAULT '',
+      kit_kind TEXT NOT NULL DEFAULT 'none' CHECK (kit_kind IN ('none', 'sealed_stud_set')),
+      sealed_set_size INTEGER,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      CHECK (
+        kit_kind = 'sealed_stud_set'
+        OR (catalog_number IS NOT NULL AND length(trim(catalog_number)) > 0)
+      ),
+      CHECK (
+        (kit_kind = 'none' AND sealed_set_size IS NULL)
+        OR (kit_kind = 'sealed_stud_set' AND sealed_set_size = 5)
+      )
+    )
+  `);
+  db.exec(`
+    INSERT INTO parts_v3 (
+      id, catalog_number, description, unit_of_measure, category, reorder_threshold, minimum_quantity,
+      desired_quantity, supplier_name, purchasing_notes, kit_kind, sealed_set_size, created_at, updated_at
+    )
+    SELECT
+      id, catalog_number, description, unit_of_measure, category, reorder_threshold, minimum_quantity,
+      desired_quantity, supplier_name, purchasing_notes, kit_kind, sealed_set_size, created_at, updated_at
+    FROM parts
+  `);
+  db.exec('DROP TABLE parts');
+  db.exec('ALTER TABLE parts_v3 RENAME TO parts');
+  db.exec('PRAGMA foreign_keys = ON');
+  db.run(`UPDATE schema_meta SET value = ? WHERE key = 'schema_version'`, [SCHEMA_VERSION]);
 }
 
 export function nowIso(): string {
@@ -61,17 +158,15 @@ export function newId(): string {
   return crypto.randomUUID();
 }
 
-export function one<T extends object>(db: DatabaseSync, sql: string, params: unknown[] = []): T | undefined {
-  const row = db.prepare(sql).get(...params);
-  if (!row) return undefined;
-  return { ...(row as object) } as T;
+export function one<T extends object>(db: Store, sql: string, params: unknown[] = []): T | undefined {
+  return db.one<T>(sql, params);
 }
 
-export function many<T extends object>(db: DatabaseSync, sql: string, params: unknown[] = []): T[] {
-  return db.prepare(sql).all(...params).map((row) => ({ ...(row as object) }) as T);
+export function many<T extends object>(db: Store, sql: string, params: unknown[] = []): T[] {
+  return db.many<T>(sql, params);
 }
 
-export function withTransaction<T>(db: DatabaseSync, fn: () => T): T {
+export function withTransaction<T>(db: Store, fn: () => T): T {
   db.exec('BEGIN IMMEDIATE');
   try {
     const value = fn();
@@ -87,13 +182,13 @@ export function withTransaction<T>(db: DatabaseSync, fn: () => T): T {
   }
 }
 
-export function dropTriggers(db: DatabaseSync): void {
+export function dropTriggers(db: Store): void {
   for (const name of TRIGGER_NAMES) {
     db.exec(`DROP TRIGGER IF EXISTS ${name}`);
   }
 }
 
-export function createTriggers(db: DatabaseSync): void {
+export function createTriggers(db: Store): void {
   db.exec(triggersSql);
 }
 
@@ -117,7 +212,7 @@ export function rethrowSqlite(error: unknown): never {
   if (/stock consume requires a committed/i.test(message) || /service baseline requires a committed/i.test(message)) {
     throw new AppError(409, 'Stock and service baselines change only when a maintenance transaction commits.', 'incomplete_transaction');
   }
-  if (/cannot be deleted|append-only|are immutable/i.test(message)) {
+  if (/cannot be deleted|append-only|are immutable|revisions are immutable|cannot be altered/i.test(message)) {
     throw new AppError(409, message, 'append_only');
   }
   if (/idx_installations_one_active_per_position/i.test(message)) {
