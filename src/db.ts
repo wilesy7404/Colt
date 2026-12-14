@@ -4,7 +4,7 @@ import { openSqlite, type Store } from './data/sqlite-store.ts';
 
 export type { Store } from './data/sqlite-store.ts';
 
-export const SCHEMA_VERSION = '5';
+export const SCHEMA_VERSION = '6';
 
 export const TRIGGER_NAMES = [
   'components_no_delete',
@@ -74,16 +74,15 @@ export function migrate(db: Store, options: MigrateOptions = {}): void {
     upgradeFrom2(db, options);
     return;
   }
-  if (version?.value === '3') {
-    withForeignKeysOff(db, () => withTransaction(db, () => upgradeFrom3(db)));
-    return;
-  }
-  if (version?.value === '4') {
-    withForeignKeysOff(db, () => withTransaction(db, () => {
-      upgradeFrom4(db);
-      db.run(`UPDATE schema_meta SET value = ? WHERE key = 'schema_version'`, [SCHEMA_VERSION]);
-      db.exec(`PRAGMA user_version = ${Number(SCHEMA_VERSION)}`);
-    }));
+  if (version?.value === '3' || version?.value === '4' || version?.value === '5') {
+    withForeignKeysOff(db, () =>
+      withTransaction(db, () => {
+        if (version.value === '3') upgradeFrom3(db);
+        ensureRuleKind(db);
+        upgradeInventory(db);
+        finishMigration(db);
+      }),
+    );
     return;
   }
   throw new Error(
@@ -189,8 +188,23 @@ function upgradeFrom2(db: Store, options: MigrateOptions = {}): void {
         END
       `);
       upgradeFrom3(db);
+      ensureRuleKind(db);
+      upgradeInventory(db);
+      finishMigration(db);
     });
   });
+}
+
+function ensureRuleKind(db: Store): void {
+  const columns = db.many<{ name: string }>('PRAGMA table_info(maintenance_rules)');
+  if (!columns.some((column) => column.name === 'rule_kind')) {
+    db.exec(`ALTER TABLE maintenance_rules ADD COLUMN rule_kind TEXT NOT NULL DEFAULT 'vehicle'`);
+  }
+}
+
+function finishMigration(db: Store): void {
+  db.run(`UPDATE schema_meta SET value = ? WHERE key = 'schema_version'`, [SCHEMA_VERSION]);
+  db.exec(`PRAGMA user_version = ${Number(SCHEMA_VERSION)}`);
 }
 
 const PARTS_TRIGGERS_SQL = `
@@ -263,12 +277,10 @@ function upgradeFrom3(db: Store): void {
       SELECT RAISE(ABORT, 'inspection resolutions are immutable');
     END
   `);
-  upgradeFrom4(db);
-  db.run(`UPDATE schema_meta SET value = ? WHERE key = 'schema_version'`, [SCHEMA_VERSION]);
-  db.exec(`PRAGMA user_version = ${Number(SCHEMA_VERSION)}`);
 }
 
-function upgradeFrom4(db: Store): void {
+/** Schema 6. Rule kind is schema 5. Inventory tables come after it. */
+function upgradeInventory(db: Store): void {
   dropTriggers(db);
   db.exec(`
     CREATE TABLE kits_v5 (

@@ -42,6 +42,7 @@ export type RuleRow = {
   source_type: string;
   policy_text: string;
   life_requirement: 'not stated' | 'none required';
+  rule_kind: 'vehicle' | 'sealed_stud_set';
   safety_critical: number;
   rule_status: 'draft' | 'active' | 'retired';
   illustrative_draft: number;
@@ -108,6 +109,7 @@ type RuleWrite = {
   sourceType: string;
   policyText: string;
   lifeRequirement?: 'not stated' | 'none required';
+  ruleKind?: 'vehicle' | 'sealed_stud_set';
   safetyCritical: boolean;
   ruleStatus: 'draft' | 'active' | 'retired';
   illustrativeDraft: boolean;
@@ -153,6 +155,7 @@ export function mapRule(rule: RuleRow) {
     sourceType: rule.source_type,
     policyText: rule.policy_text,
     lifeRequirement: rule.life_requirement,
+    ruleKind: rule.rule_kind,
     numericLifeConfigured: numericLifeConfigured(rule),
     verifiedInterval: false,
     safetyCritical: rule.safety_critical === 1,
@@ -198,8 +201,8 @@ export function createRule(db: Store, actor: User, input: RuleWrite) {
           warning_threshold_laps, warning_threshold_hours, warning_threshold_days,
           critical_threshold_laps, critical_threshold_hours, critical_threshold_days,
           required_measurements_json, required_signoffs_json, procedure_source, procedure_revision,
-          source_type, policy_text, life_requirement, safety_critical, rule_status, illustrative_draft, created_by_user_id, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          source_type, policy_text, life_requirement, rule_kind, safety_critical, rule_status, illustrative_draft, created_by_user_id, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [id,
         input.name,
         input.partId,
@@ -221,6 +224,7 @@ export function createRule(db: Store, actor: User, input: RuleWrite) {
         input.sourceType,
         input.policyText,
         input.lifeRequirement === 'none required' ? 'none required' : 'not stated',
+        input.ruleKind === 'sealed_stud_set' ? 'sealed_stud_set' : 'vehicle',
         input.safetyCritical ? 1 : 0,
         input.ruleStatus,
         input.illustrativeDraft ? 1 : 0,
@@ -264,7 +268,7 @@ export function updateRule(db: Store, actor: User, id: string, input: RuleWrite)
           calendar_interval_days = ?, warning_threshold_laps = ?, warning_threshold_hours = ?, warning_threshold_days = ?,
           critical_threshold_laps = ?, critical_threshold_hours = ?, critical_threshold_days = ?,
           required_measurements_json = ?, required_signoffs_json = ?, procedure_source = ?, procedure_revision = ?,
-          source_type = ?, policy_text = ?, life_requirement = ?, safety_critical = ?, rule_status = ?, illustrative_draft = ?, updated_at = ?
+          source_type = ?, policy_text = ?, life_requirement = ?, rule_kind = ?, safety_critical = ?, rule_status = ?, illustrative_draft = ?, updated_at = ?
          WHERE id = ?`,
       [input.name,
         input.partId,
@@ -286,6 +290,7 @@ export function updateRule(db: Store, actor: User, id: string, input: RuleWrite)
         input.sourceType,
         input.policyText,
         input.lifeRequirement === 'none required' ? 'none required' : 'not stated',
+        input.ruleKind === 'sealed_stud_set' ? 'sealed_stud_set' : 'vehicle',
         input.safetyCritical ? 1 : 0,
         input.ruleStatus,
         input.illustrativeDraft ? 1 : 0,

@@ -56,9 +56,54 @@ test('a version 2 database with master triggers upgrades in one transaction', ()
   assert.equal(userVersion(db), Number(SCHEMA_VERSION));
   assert.equal((db.one(`SELECT catalog_number FROM parts WHERE id = 'part-1'`) as { catalog_number: string }).catalog_number, 'STUD-1');
   assert.equal((db.one(`SELECT human_label FROM kits WHERE id = 'kit-1'`) as { human_label: string }).human_label, 'SET-1');
-  assert.equal((db.one(`SELECT source_type FROM maintenance_rules WHERE id = 'rule-1'`) as { source_type: string }).source_type, 'unspecified');
+  assert.equal((db.one(`SELECT source_type, rule_kind FROM maintenance_rules WHERE id = 'rule-1'`) as { source_type: string; rule_kind: string }).source_type, 'unspecified');
+  assert.equal((db.one(`SELECT rule_kind FROM maintenance_rules WHERE id = 'rule-1'`) as { rule_kind: string }).rule_kind, 'vehicle');
   assert.equal((db.one(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'components_match_kit'`) as { name: string }).name, 'components_match_kit');
   assert.equal((db.one(`SELECT name FROM sqlite_master WHERE name = 'parts_v3'`) as { name: string } | undefined), undefined);
+  db.close();
+});
+
+test('a version 5 database gains the inventory tables and becomes version 6', () => {
+  const db = v2Database();
+  db.exec(`ALTER TABLE maintenance_rules ADD COLUMN life_requirement TEXT NOT NULL DEFAULT 'not stated'`);
+  db.exec(`ALTER TABLE maintenance_rules ADD COLUMN rule_kind TEXT NOT NULL DEFAULT 'vehicle'`);
+  db.exec(`
+    CREATE TABLE spec_values (
+      id TEXT PRIMARY KEY,
+      value_key TEXT NOT NULL,
+      revision TEXT NOT NULL,
+      value_text TEXT NOT NULL,
+      unit TEXT NOT NULL,
+      source_type TEXT NOT NULL,
+      source TEXT NOT NULL,
+      approved_by TEXT NOT NULL,
+      approved_on TEXT NOT NULL,
+      decision_label TEXT NOT NULL DEFAULT '',
+      supersedes_id TEXT REFERENCES spec_values(id),
+      created_by_user_id TEXT NOT NULL REFERENCES users(id),
+      created_at TEXT NOT NULL,
+      UNIQUE (value_key, revision)
+    )
+  `);
+  db.exec(`
+    CREATE TABLE inspection_resolutions (
+      id TEXT PRIMARY KEY,
+      inspection_id TEXT NOT NULL UNIQUE REFERENCES inspections(id),
+      evidence_json TEXT NOT NULL,
+      resolved_by_user_id TEXT NOT NULL REFERENCES users(id),
+      resolved_at TEXT NOT NULL
+    )
+  `);
+  db.run(`UPDATE schema_meta SET value = '5' WHERE key = 'schema_version'`);
+  migrate(db);
+  assert.equal(schemaVersion(db), SCHEMA_VERSION);
+  assert.equal(schemaVersion(db), '6');
+  assert.equal((db.one(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'stock_units'`) as { name: string }).name, 'stock_units');
+  assert.equal((db.one(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'stock_events'`) as { name: string }).name, 'stock_events');
+  assert.equal((db.one(`SELECT rule_kind FROM maintenance_rules WHERE id = 'rule-1'`) as { rule_kind: string }).rule_kind, 'vehicle');
+  const movementType = (db.one(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'stock_movements'`) as { sql: string }).sql;
+  assert.match(movementType, /'return'/);
+  assert.match(movementType, /'scrap'/);
   db.close();
 });
 

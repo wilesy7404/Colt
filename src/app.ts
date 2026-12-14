@@ -498,12 +498,22 @@ function ruleWrite(obj: Record<string, unknown>, existing?: ReturnType<typeof ma
     sourceType: pickedString(obj, 'sourceType', existing?.sourceType),
     policyText: pickedOptionalString(obj, 'policyText', existing?.policyText ?? ''),
     lifeRequirement: lifeRequirement(obj, existing?.lifeRequirement),
+    ruleKind: ruleKind(obj, existing?.ruleKind),
     safetyCritical: Object.prototype.hasOwnProperty.call(obj, 'safetyCritical') ? readBoolean(obj, 'safetyCritical') : existing?.safetyCritical ?? false,
     ruleStatus,
     illustrativeDraft: Object.prototype.hasOwnProperty.call(obj, 'illustrativeDraft')
       ? readBoolean(obj, 'illustrativeDraft')
       : existing?.illustrativeDraft ?? false,
   };
+}
+
+function ruleKind(
+  obj: Record<string, unknown>,
+  existing: 'vehicle' | 'sealed_stud_set' | undefined,
+): 'vehicle' | 'sealed_stud_set' {
+  if (!Object.prototype.hasOwnProperty.call(obj, 'ruleKind')) return existing ?? 'vehicle';
+  if (obj.ruleKind === 'sealed_stud_set' || obj.ruleKind === 'vehicle') return obj.ruleKind;
+  throw new AppError(400, 'ruleKind must be vehicle or sealed_stud_set.', 'validation');
 }
 
 function lifeRequirement(

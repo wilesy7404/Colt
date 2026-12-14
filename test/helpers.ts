@@ -97,6 +97,7 @@ export function studFixture(db: Store, label: string) {
     procedureRevision: 'test',
     sourceType: 'team policy',
     policyText: '',
+    ruleKind: 'sealed_stud_set',
     safetyCritical: true,
     ruleStatus: 'active',
     illustrativeDraft: false,

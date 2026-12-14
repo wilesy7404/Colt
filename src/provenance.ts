@@ -224,9 +224,9 @@ export function seedProvenance(db: Store): void {
           warning_threshold_laps, warning_threshold_hours, warning_threshold_days,
           critical_threshold_laps, critical_threshold_hours, critical_threshold_days,
           required_measurements_json, required_signoffs_json, procedure_source, procedure_revision,
-          source_type, policy_text, life_requirement, safety_critical, rule_status, illustrative_draft,
+          source_type, policy_text, life_requirement, rule_kind, safety_critical, rule_status, illustrative_draft,
           created_by_user_id, created_at, updated_at
-        ) VALUES (?, ?, NULL, 'wheel-stud', 'inspect_and_replace', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, '[]', '[]', ?, ?, ?, ?, ?, 1, 'active', 0, ?, ?, ?)`,
+        ) VALUES (?, ?, NULL, 'wheel-stud', 'inspect_and_replace', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, '[]', '[]', ?, ?, ?, ?, ?, 'sealed_stud_set', 1, 'active', 0, ?, ?, ?)`,
         [
           id,
           WHEEL_STUD_RULE_NAME,
