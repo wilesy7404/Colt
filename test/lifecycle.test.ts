@@ -15,7 +15,7 @@ import {
   startChecklistRun,
 } from '../src/checklists.ts';
 import { AppError } from '../src/errors.ts';
-import { approveCatalogItem, createPart, onHand, recordStockMovement } from '../src/inventory.ts';
+import { approveCatalogItem, createPart, onHand, recordStockMovement, setPartCatalogNumber } from '../src/inventory.ts';
 import {
   abortTransaction,
   commitTransaction,
@@ -637,7 +637,8 @@ test('a draft fluid top-up is refused and an approved one consumes stock', () =>
     authorizedNegativeException: false,
     exceptionReason: '',
   });
-  db.run(`UPDATE parts SET catalog_status = 'draft' WHERE id = ?`, [oil.id]);
+  const reset = setPartCatalogNumber(db, admin, oil.id, 'OIL-DRAFT-B');
+  assert.equal(reset.catalogStatus, 'draft');
   const rule = createRule(db, admin, ruleInput(oil.id, 'engine-oil', { name: 'Draft oil', lapInterval: null }));
   const payload = {
     partId: oil.id,
@@ -793,6 +794,8 @@ test('checklist complete ignores a client signer and crew cannot abandon over HT
       completedByUserId: admin.id,
       systemGenerated: 1,
       system_generated: 1,
+      failAfterEffects: true,
+      afterEffects: 'close boom',
     });
     assert.equal(completed.status, 200);
     assert.equal(completed.body.run.completedByUserId, crew.id);

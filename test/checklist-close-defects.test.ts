@@ -172,11 +172,11 @@ function proveClose(kind: 'complete' | 'abandon') {
   const { admin, crew, vehicleId, linked, other } = readyCar(db);
   const { run, safetyItem } = failedGrid(db, admin, vehicleId, linked.id, kind);
   const closer = kind === 'complete' ? crew : admin;
-  const close = (key: string, options?: { failAfterEffects?: boolean }) =>
+  const close = (key: string, hooks?: { afterEffects?: () => void }) =>
     kind === 'complete'
-      ? completeChecklistRun(db, closer, run.id, key, options)
-      : abandonChecklistRun(db, closer, run.id, key, options);
-  assert.throws(() => close('close-once', { failAfterEffects: true }), /close boom/);
+      ? completeChecklistRun(db, closer, run.id, key, hooks)
+      : abandonChecklistRun(db, closer, run.id, key, hooks);
+  assert.throws(() => close('close-once', { afterEffects() { throw new Error('close boom'); } }), /close boom/);
   assert.equal((db.prepare('SELECT status FROM checklist_runs WHERE id = ?').get(run.id) as { status: string }).status, 'in_progress');
   assert.equal(criticalDefects(db).length, 0);
   assert.equal(assessVehicle(db, vehicleId).readiness.reasons.some((reason) => /failed safety-critical checklist/i.test(reason)), true);
