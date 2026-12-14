@@ -129,7 +129,8 @@ export function startChecklistRun(
         );
       }
       db.run(
-        `INSERT INTO checklist_run_events (id, run_id, event_type, actor_user_id, created_at, notes) VALUES (?, ?, 'started', ?, ?, '')`,
+        `INSERT INTO checklist_run_events (id, run_id, event_type, actor_user_id, system_generated, created_at, notes)
+         VALUES (?, ?, 'started', ?, 0, ?, '')`,
         [newId(), id, actor.id, createdAt],
       );
       audit(db, {
@@ -293,6 +294,9 @@ function closeChecklistRun(
   idempotencyKey: string | undefined,
   options?: ChecklistCloseOptions,
 ) {
+  if (!actor?.id?.trim()) {
+    throw new AppError(403, 'A checklist close must be attributed to the signed-in user.', 'forbidden');
+  }
   const run = one<{ id: string; status: string; vehicle_id: string }>(
     db,
     'SELECT id, status, vehicle_id FROM checklist_runs WHERE id = ?',
@@ -344,7 +348,8 @@ function closeChecklistRun(
         );
       }
       db.run(
-        `INSERT INTO checklist_run_events (id, run_id, event_type, actor_user_id, created_at, notes) VALUES (?, ?, ?, ?, ?, '')`,
+        `INSERT INTO checklist_run_events (id, run_id, event_type, actor_user_id, system_generated, created_at, notes)
+         VALUES (?, ?, ?, ?, 0, ?, '')`,
         [newId(), runId, next, actor.id, closedAt],
       );
       openChecklistCloseDefects(db, {

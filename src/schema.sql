@@ -432,9 +432,12 @@ CREATE TABLE checklist_run_events (
   id TEXT PRIMARY KEY,
   run_id TEXT NOT NULL REFERENCES checklist_runs(id),
   event_type TEXT NOT NULL CHECK (event_type IN ('started', 'completed', 'abandoned')),
-  actor_user_id TEXT NOT NULL REFERENCES users(id),
+  actor_user_id TEXT REFERENCES users(id),
+  system_generated INTEGER NOT NULL DEFAULT 0 CHECK (system_generated IN (0, 1)),
   created_at TEXT NOT NULL,
-  notes TEXT NOT NULL DEFAULT ''
+  notes TEXT NOT NULL DEFAULT '',
+  CHECK (actor_user_id IS NOT NULL OR system_generated = 1),
+  CHECK (system_generated = 0 OR actor_user_id IS NULL)
 );
 
 CREATE TABLE checklist_run_items (

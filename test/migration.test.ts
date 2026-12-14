@@ -375,11 +375,29 @@ test('a version 6 database keeps the newest in-progress run and opens defects fo
   for (const id of ['run-a', 'run-b']) {
     const row = three.one(`SELECT status FROM checklist_runs WHERE id = ?`, [id]) as { status: string };
     assert.equal(row.status, 'abandoned');
-    const event = three.one(`SELECT notes, actor_user_id FROM checklist_run_events WHERE run_id = ? AND event_type = 'abandoned'`, [id]) as {
+    const event = three.one(
+      `SELECT id, run_id, event_type, actor_user_id, system_generated, created_at, notes
+       FROM checklist_run_events WHERE run_id = ? AND event_type = 'abandoned'`,
+      [id],
+    ) as {
+      id: string;
+      run_id: string;
+      event_type: string;
+      actor_user_id: string | null;
+      system_generated: number;
+      created_at: string;
       notes: string;
-      actor_user_id: string;
     };
+    assert.equal(event.actor_user_id, null);
+    assert.equal(event.system_generated, 1);
     assert.equal(event.notes, 'migration: duplicate active run');
+    assert.equal(JSON.stringify(event).includes('user-6'), false);
+    const started = three.one(
+      `SELECT actor_user_id, system_generated FROM checklist_run_events WHERE run_id = ? AND event_type = 'started'`,
+      [id],
+    ) as { actor_user_id: string | null; system_generated: number };
+    assert.equal(started.actor_user_id, 'user-6');
+    assert.equal(started.system_generated, 0);
     const audit = three.one(
       `SELECT actor_user_id, after_json FROM audit_records WHERE entity_id = ? AND action = 'checklist_run_abandoned'`,
       [id],
@@ -434,6 +452,7 @@ test('a version 6 database keeps the newest in-progress run and opens defects fo
   assert.equal(schemaVersion(rolled), '6');
   assert.equal((rolled.one(`SELECT COUNT(*) AS c FROM checklist_runs WHERE status = 'in_progress'`) as { c: number }).c, 2);
   assert.equal(rolled.one(`SELECT name FROM sqlite_master WHERE name = 'top_ups'`), undefined);
+  assert.equal(rolled.one(`SELECT name FROM sqlite_master WHERE name = 'checklist_run_events'`), undefined);
   assert.equal((rolled.one(`SELECT COUNT(*) AS c FROM defects`) as { c: number }).c, 0);
   rolled.close();
 });

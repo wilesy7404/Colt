@@ -681,9 +681,12 @@ function upgradeFrom6(db: Store, options: MigrateOptions = {}): void {
       id TEXT PRIMARY KEY,
       run_id TEXT NOT NULL REFERENCES checklist_runs(id),
       event_type TEXT NOT NULL CHECK (event_type IN ('started', 'completed', 'abandoned')),
-      actor_user_id TEXT NOT NULL REFERENCES users(id),
+      actor_user_id TEXT REFERENCES users(id),
+      system_generated INTEGER NOT NULL DEFAULT 0 CHECK (system_generated IN (0, 1)),
       created_at TEXT NOT NULL,
-      notes TEXT NOT NULL DEFAULT ''
+      notes TEXT NOT NULL DEFAULT '',
+      CHECK (actor_user_id IS NOT NULL OR system_generated = 1),
+      CHECK (system_generated = 0 OR actor_user_id IS NULL)
     )
   `);
   db.exec('CREATE INDEX IF NOT EXISTS idx_checklist_run_events_run ON checklist_run_events(run_id)');
@@ -711,8 +714,8 @@ function upgradeFrom6(db: Store, options: MigrateOptions = {}): void {
     );
     if (!started) {
       db.run(
-        `INSERT INTO checklist_run_events (id, run_id, event_type, actor_user_id, created_at, notes)
-         VALUES (?, ?, 'started', ?, ?, '')`,
+        `INSERT INTO checklist_run_events (id, run_id, event_type, actor_user_id, system_generated, created_at, notes)
+         VALUES (?, ?, 'started', ?, 0, ?, '')`,
         [newId(), run.id, run.created_by_user_id, run.created_at],
       );
     }
@@ -1032,9 +1035,9 @@ function abandonDuplicateActiveRuns(db: Store): void {
         [abandonedAt, closeKey, run.id],
       );
       db.run(
-        `INSERT INTO checklist_run_events (id, run_id, event_type, actor_user_id, created_at, notes)
-         VALUES (?, ?, 'abandoned', ?, ?, 'migration: duplicate active run')`,
-        [newId(), run.id, run.created_by_user_id, abandonedAt],
+        `INSERT INTO checklist_run_events (id, run_id, event_type, actor_user_id, system_generated, created_at, notes)
+         VALUES (?, ?, 'abandoned', NULL, 1, ?, 'migration: duplicate active run')`,
+        [newId(), run.id, abandonedAt],
       );
       db.run(
         `INSERT INTO audit_records (id, actor_user_id, action, entity_type, entity_id, before_json, after_json, created_at)

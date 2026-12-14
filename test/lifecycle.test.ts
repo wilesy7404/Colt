@@ -704,9 +704,16 @@ test('checklist complete ignores a client signer and crew cannot abandon over HT
     const completed = await api(base, crewToken, 'POST', `/api/checklist-runs/${run.body.run.id}/complete`, {
       signedByUserId: admin.id,
       completedByUserId: admin.id,
+      systemGenerated: 1,
+      system_generated: 1,
     });
     assert.equal(completed.status, 200);
     assert.equal(completed.body.run.completedByUserId, crew.id);
+    const completedEvent = db.prepare(
+      `SELECT actor_user_id, system_generated FROM checklist_run_events WHERE run_id = ? AND event_type = 'completed'`,
+    ).get(run.body.run.id) as { actor_user_id: string; system_generated: number };
+    assert.equal(completedEvent.actor_user_id, crew.id);
+    assert.equal(completedEvent.system_generated, 0);
     assert.notEqual(completed.body.run.completedByUserId, admin.id);
     assert.equal(completed.body.run.certifiesSafety, false);
     const refused = await api(base, crewToken, 'POST', `/api/checklist-runs/${run.body.run.id}/abandon`, { abandonedByUserId: crew.id });

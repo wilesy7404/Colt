@@ -19,6 +19,7 @@ import {
   recordSession,
   resolveDefect,
 } from '../src/maintenance.ts';
+import { AppError } from '../src/errors.ts';
 import { actor, tempDb } from './helpers.ts';
 
 function readyCar(db: ReturnType<typeof tempDb>) {
@@ -281,5 +282,57 @@ test('abandoning a run opens a critical defect for a safety item left pending', 
   const view = assessVehicle(db, vehicleId);
   assert.equal(view.readiness.blocksReady, true);
   assert.equal(view.readiness.reasons.some((reason) => /critical defect/i.test(reason)), true);
+  const humanEvent = db.prepare(
+    `SELECT actor_user_id, system_generated FROM checklist_run_events WHERE run_id = ? AND event_type = 'abandoned'`,
+  ).get(run.id) as { actor_user_id: string; system_generated: number };
+  assert.equal(humanEvent.actor_user_id, admin.id);
+  assert.equal(humanEvent.system_generated, 0);
+  db.close();
+});
+
+test('a human close with a null user is rejected and the run stays active', () => {
+  const db = tempDb();
+  const { admin, vehicleId, linked } = readyCar(db);
+  const { run } = failedGrid(db, admin, vehicleId, linked.id, 'null-closer');
+  assert.throws(
+    () => completeChecklistRun(db, { ...admin, id: null as unknown as string }, run.id),
+    (error: unknown) => {
+      assert.ok(error instanceof AppError);
+      assert.equal(error.status, 403);
+      return true;
+    },
+  );
+  assert.equal((db.prepare('SELECT status FROM checklist_runs WHERE id = ?').get(run.id) as { status: string }).status, 'in_progress');
+  assert.equal(
+    (db.prepare(`SELECT COUNT(*) AS c FROM checklist_run_events WHERE run_id = ? AND event_type = 'completed'`).get(run.id) as { c: number }).c,
+    0,
+  );
+  db.close();
+});
+
+test('a lifecycle event with a null user and system_generated 0 is rejected', () => {
+  const db = tempDb();
+  const { admin, vehicleId, linked } = readyCar(db);
+  const { run } = failedGrid(db, admin, vehicleId, linked.id, 'check-flag');
+  assert.throws(
+    () =>
+      db.prepare(
+        `INSERT INTO checklist_run_events (id, run_id, event_type, actor_user_id, system_generated, created_at, notes)
+         VALUES ('evt-null', ?, 'completed', NULL, 0, ?, '')`,
+      ).run(run.id, new Date().toISOString()),
+    /CHECK constraint failed/,
+  );
+  assert.throws(
+    () =>
+      db.prepare(
+        `INSERT INTO checklist_run_events (id, run_id, event_type, actor_user_id, system_generated, created_at, notes)
+         VALUES ('evt-both', ?, 'abandoned', ?, 1, ?, 'migration: not a real close')`,
+      ).run(run.id, admin.id, new Date().toISOString()),
+    /CHECK constraint failed/,
+  );
+  assert.equal(
+    (db.prepare(`SELECT COUNT(*) AS c FROM checklist_run_events WHERE id IN ('evt-null', 'evt-both')`).get() as { c: number }).c,
+    0,
+  );
   db.close();
 });
