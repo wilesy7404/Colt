@@ -41,6 +41,7 @@ import {
   listVehicles,
   mapRule,
   recordInspection,
+  resolveUnscopedFail,
   recordSession,
   reportDefect,
   resolveDefect,
@@ -330,6 +331,15 @@ function buildRoutes(): Route[] {
         ),
       });
     }),
+    route('POST', '/api/inspections/:id/resolve', ({ db, res, user, body, params }) => {
+      const actor = requireUser(user);
+      const obj = asObject(body);
+      const passInspectionIds = Array.isArray(obj.passInspectionIds) ? obj.passInspectionIds.map(String) : [];
+      const replacedKitIds = Array.isArray(obj.replacedKitIds) ? obj.replacedKitIds.map(String) : [];
+      send(res, 200, {
+        resolution: resolveUnscopedFail(db, actor, params.id, { passInspectionIds, replacedKitIds }),
+      });
+    }),
     route('GET', '/api/sessions', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { sessions: camelize(listSessions(db)) });
@@ -487,12 +497,22 @@ function ruleWrite(obj: Record<string, unknown>, existing?: ReturnType<typeof ma
     procedureRevision: pickedString(obj, 'procedureRevision', existing?.procedureRevision),
     sourceType: pickedString(obj, 'sourceType', existing?.sourceType),
     policyText: pickedOptionalString(obj, 'policyText', existing?.policyText ?? ''),
+    lifeRequirement: lifeRequirement(obj, existing?.lifeRequirement),
     safetyCritical: Object.prototype.hasOwnProperty.call(obj, 'safetyCritical') ? readBoolean(obj, 'safetyCritical') : existing?.safetyCritical ?? false,
     ruleStatus,
     illustrativeDraft: Object.prototype.hasOwnProperty.call(obj, 'illustrativeDraft')
       ? readBoolean(obj, 'illustrativeDraft')
       : existing?.illustrativeDraft ?? false,
   };
+}
+
+function lifeRequirement(
+  obj: Record<string, unknown>,
+  existing: 'not stated' | 'none required' | undefined,
+): 'not stated' | 'none required' {
+  if (!Object.prototype.hasOwnProperty.call(obj, 'lifeRequirement')) return existing ?? 'not stated';
+  if (obj.lifeRequirement === 'none required' || obj.lifeRequirement === 'not stated') return obj.lifeRequirement;
+  throw new AppError(400, 'lifeRequirement must be "none required" or "not stated".', 'validation');
 }
 
 function pickedOptionalString(obj: Record<string, unknown>, key: string, fallback: string): string {

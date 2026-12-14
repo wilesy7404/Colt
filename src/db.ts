@@ -4,7 +4,7 @@ import { openSqlite, type Store } from './data/sqlite-store.ts';
 
 export type { Store } from './data/sqlite-store.ts';
 
-export const SCHEMA_VERSION = '3';
+export const SCHEMA_VERSION = '4';
 
 export const TRIGGER_NAMES = [
   'components_no_delete',
@@ -14,6 +14,8 @@ export const TRIGGER_NAMES = [
   'stock_movements_no_delete',
   'stock_movements_append_only',
   'inspections_no_delete',
+  'inspection_resolutions_no_delete',
+  'inspection_resolutions_no_update',
   'audit_no_delete',
   'audit_no_update',
   'transactions_committed_immutable',
@@ -59,6 +61,10 @@ export function migrate(db: Store): void {
   if (version?.value === SCHEMA_VERSION) return;
   if (version?.value === '2') {
     upgradeFrom2(db);
+    return;
+  }
+  if (version?.value === '3') {
+    upgradeFrom3(db);
     return;
   }
   throw new Error(
@@ -147,6 +153,41 @@ function upgradeFrom2(db: Store): void {
   db.exec('DROP TABLE parts');
   db.exec('ALTER TABLE parts_v3 RENAME TO parts');
   db.exec('PRAGMA foreign_keys = ON');
+  upgradeFrom3(db);
+}
+
+function upgradeFrom3(db: Store): void {
+  const ruleColumns = db.many<{ name: string }>("PRAGMA table_info(maintenance_rules)");
+  if (!ruleColumns.some((column) => column.name === 'life_requirement')) {
+    db.exec(`ALTER TABLE maintenance_rules ADD COLUMN life_requirement TEXT NOT NULL DEFAULT 'not stated'`);
+  }
+  const specColumns = db.many<{ name: string }>("PRAGMA table_info(spec_values)");
+  if (!specColumns.some((column) => column.name === 'decision_label')) {
+    db.exec(`ALTER TABLE spec_values ADD COLUMN decision_label TEXT NOT NULL DEFAULT ''`);
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS inspection_resolutions (
+      id TEXT PRIMARY KEY,
+      inspection_id TEXT NOT NULL UNIQUE REFERENCES inspections(id),
+      evidence_json TEXT NOT NULL,
+      resolved_by_user_id TEXT NOT NULL REFERENCES users(id),
+      resolved_at TEXT NOT NULL
+    )
+  `);
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS inspection_resolutions_no_delete
+    BEFORE DELETE ON inspection_resolutions
+    BEGIN
+      SELECT RAISE(ABORT, 'inspection resolutions cannot be deleted');
+    END
+  `);
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS inspection_resolutions_no_update
+    BEFORE UPDATE ON inspection_resolutions
+    BEGIN
+      SELECT RAISE(ABORT, 'inspection resolutions are immutable');
+    END
+  `);
   db.run(`UPDATE schema_meta SET value = ? WHERE key = 'schema_version'`, [SCHEMA_VERSION]);
 }
 

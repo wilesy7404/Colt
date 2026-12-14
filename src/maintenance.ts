@@ -40,6 +40,7 @@ export type RuleRow = {
   procedure_revision: string;
   source_type: string;
   policy_text: string;
+  life_requirement: 'not stated' | 'none required';
   safety_critical: number;
   rule_status: 'draft' | 'active' | 'retired';
   illustrative_draft: number;
@@ -105,6 +106,7 @@ type RuleWrite = {
   procedureRevision: string;
   sourceType: string;
   policyText: string;
+  lifeRequirement?: 'not stated' | 'none required';
   safetyCritical: boolean;
   ruleStatus: 'draft' | 'active' | 'retired';
   illustrativeDraft: boolean;
@@ -117,9 +119,12 @@ export function numericLifeConfigured(
 }
 
 export function ruleLifeLabel(
-  rule: Pick<RuleRow, 'illustrative_draft' | 'lap_interval' | 'engine_hour_interval' | 'calendar_interval_days'>,
+  rule: Pick<RuleRow, 'illustrative_draft' | 'lap_interval' | 'engine_hour_interval' | 'calendar_interval_days' | 'life_requirement'>,
 ): string | null {
   if (rule.illustrative_draft === 1) return 'ILLUSTRATIVE DRAFT — not an approved interval';
+  if (rule.life_requirement === 'none required') {
+    return 'No life interval is required. Status comes from inspections and failures.';
+  }
   if (!numericLifeConfigured(rule)) return 'No numeric life interval — unknown, not a verified interval';
   return null;
 }
@@ -146,6 +151,7 @@ export function mapRule(rule: RuleRow) {
     procedureRevision: rule.procedure_revision,
     sourceType: rule.source_type,
     policyText: rule.policy_text,
+    lifeRequirement: rule.life_requirement,
     numericLifeConfigured: numericLifeConfigured(rule),
     verifiedInterval: false,
     safetyCritical: rule.safety_critical === 1,
@@ -169,6 +175,16 @@ export function getRule(db: Store, id: string): RuleRow {
 }
 
 export function createRule(db: Store, actor: User, input: RuleWrite) {
+  if (input.lifeRequirement === 'none required' && actor.role !== 'administrator') {
+    audit(db, {
+      actorUserId: actor.id,
+      action: 'rule_life_rejected',
+      entityType: 'maintenance_rule',
+      entityId: 'none',
+      after: { lifeRequirement: 'none required', reason: 'forbidden' },
+    });
+    throw new AppError(403, 'Only an administrator can set life to none required.', 'forbidden');
+  }
   assertAdmin(actor, 'Race-day users cannot create or change maintenance rules.');
   validateRuleWrite(db, input);
   const id = newId();
@@ -181,8 +197,8 @@ export function createRule(db: Store, actor: User, input: RuleWrite) {
           warning_threshold_laps, warning_threshold_hours, warning_threshold_days,
           critical_threshold_laps, critical_threshold_hours, critical_threshold_days,
           required_measurements_json, required_signoffs_json, procedure_source, procedure_revision,
-          source_type, policy_text, safety_critical, rule_status, illustrative_draft, created_by_user_id, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          source_type, policy_text, life_requirement, safety_critical, rule_status, illustrative_draft, created_by_user_id, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [id,
         input.name,
         input.partId,
@@ -203,6 +219,7 @@ export function createRule(db: Store, actor: User, input: RuleWrite) {
         input.procedureRevision,
         input.sourceType,
         input.policyText,
+        input.lifeRequirement === 'none required' ? 'none required' : 'not stated',
         input.safetyCritical ? 1 : 0,
         input.ruleStatus,
         input.illustrativeDraft ? 1 : 0,
@@ -236,7 +253,7 @@ export function updateRule(db: Store, actor: User, id: string, input: RuleWrite)
           calendar_interval_days = ?, warning_threshold_laps = ?, warning_threshold_hours = ?, warning_threshold_days = ?,
           critical_threshold_laps = ?, critical_threshold_hours = ?, critical_threshold_days = ?,
           required_measurements_json = ?, required_signoffs_json = ?, procedure_source = ?, procedure_revision = ?,
-          source_type = ?, policy_text = ?, safety_critical = ?, rule_status = ?, illustrative_draft = ?, updated_at = ?
+          source_type = ?, policy_text = ?, life_requirement = ?, safety_critical = ?, rule_status = ?, illustrative_draft = ?, updated_at = ?
          WHERE id = ?`,
       [input.name,
         input.partId,
@@ -257,6 +274,7 @@ export function updateRule(db: Store, actor: User, id: string, input: RuleWrite)
         input.procedureRevision,
         input.sourceType,
         input.policyText,
+        input.lifeRequirement === 'none required' ? 'none required' : 'not stated',
         input.safetyCritical ? 1 : 0,
         input.ruleStatus,
         input.illustrativeDraft ? 1 : 0,
@@ -292,6 +310,23 @@ function validateRuleWrite(db: Store, input: RuleWrite): void {
   }
   assertWritableSourceType(input.sourceType);
   if (typeof input.policyText !== 'string') throw new AppError(400, 'policyText must be a string.', 'validation');
+  const lifeRequirement = input.lifeRequirement === 'none required' ? 'none required' : 'not stated';
+  if (lifeRequirement === 'none required') {
+    const hasInterval = [
+      input.lapInterval,
+      input.engineHourInterval,
+      input.calendarIntervalDays,
+      input.warningThresholdLaps,
+      input.warningThresholdHours,
+      input.warningThresholdDays,
+      input.criticalThresholdLaps,
+      input.criticalThresholdHours,
+      input.criticalThresholdDays,
+    ].some((value) => value !== null);
+    if (hasInterval) {
+      throw new AppError(400, 'none required life cannot be combined with a numeric interval.', 'validation');
+    }
+  }
   for (const [key, value] of [
     ['lapInterval', input.lapInterval],
     ['engineHourInterval', input.engineHourInterval],
@@ -735,6 +770,169 @@ function applyStudWork(
     payload.performedAt,
     transactionId,
     createdAt,]);
+}
+
+const STUD_CORNERS = ['LF', 'RF', 'LR', 'RR'] as const;
+
+export function resolveUnscopedFail(
+  db: Store,
+  actor: User,
+  inspectionId: string,
+  input: { passInspectionIds?: string[]; replacedKitIds?: string[] },
+): { id: string } {
+  if (actor.role !== 'administrator') {
+    audit(db, {
+      actorUserId: actor.id,
+      action: 'inspection_resolve_rejected',
+      entityType: 'inspection',
+      entityId: inspectionId,
+      after: { status: 403, reason: 'Only an administrator can resolve a car-level failure.' },
+    });
+    throw new AppError(403, 'Only an administrator can resolve a car-level failure.', 'forbidden');
+  }
+  let rejection: string | null = null;
+  try {
+    return withTransaction(db, () => {
+      const inspection = one<{
+        id: string;
+        vehicle_id: string;
+        rule_id: string | null;
+        component_id: string | null;
+        result: string;
+        performed_at: string;
+      }>(
+        db,
+        'SELECT id, vehicle_id, rule_id, component_id, result, performed_at FROM inspections WHERE id = ?',
+        [inspectionId],
+      );
+      if (!inspection || inspection.component_id !== null || inspection.result !== 'fail' || !inspection.rule_id) {
+        rejection = 'Only a failure that names no component can be resolved this way.';
+        throw new AppError(422, rejection, 'incomplete_transaction');
+      }
+      if (one(db, 'SELECT id FROM inspection_resolutions WHERE inspection_id = ?', [inspectionId])) {
+        rejection = 'That failure is already resolved.';
+        throw new AppError(409, rejection, 'conflict');
+      }
+      const passes = input.passInspectionIds ?? [];
+      const replaced = input.replacedKitIds ?? [];
+      if ((passes.length > 0) === (replaced.length > 0)) {
+        rejection = 'Name either current-set passes for every corner, or the replaced sets the failure applied to.';
+        throw new AppError(422, rejection, 'incomplete_transaction');
+      }
+      const evidence = passes.length > 0
+        ? currentPassEvidence(db, inspection, passes)
+        : replacedSetEvidence(db, inspection, replaced);
+      if (typeof evidence === 'string') {
+        rejection = evidence;
+        throw new AppError(422, evidence, 'incomplete_transaction');
+      }
+      const resolvedAt = nowIso();
+      const id = newId();
+      db.run(
+        `INSERT INTO inspection_resolutions (id, inspection_id, evidence_json, resolved_by_user_id, resolved_at)
+         VALUES (?, ?, ?, ?, ?)`,
+        [id, inspectionId, JSON.stringify(evidence), actor.id, resolvedAt],
+      );
+      audit(db, {
+        actorUserId: actor.id,
+        action: 'inspection_resolved',
+        entityType: 'inspection',
+        entityId: inspectionId,
+        after: { resolvedByUserId: actor.id, resolvedAt, evidence },
+      });
+      return { id };
+    });
+  } catch (error) {
+    if (error instanceof AppError && (error.status === 422 || error.status === 409)) {
+      audit(db, {
+        actorUserId: actor.id,
+        action: 'inspection_resolve_rejected',
+        entityType: 'inspection',
+        entityId: inspectionId,
+        after: { status: error.status, reason: rejection ?? error.message },
+      });
+    }
+    throw error;
+  }
+}
+
+function currentKitId(db: Store, vehicleId: string, corner: string): string | null {
+  const row = one<{ kit_id: string | null }>(
+    db,
+    `SELECT c.kit_id AS kit_id
+     FROM installations i
+     JOIN components c ON c.id = i.component_id
+     WHERE i.vehicle_id = ? AND i.status = 'active' AND i.position LIKE ?
+     LIMIT 1`,
+    [vehicleId, `${corner}-%`],
+  );
+  return row?.kit_id ?? null;
+}
+
+function currentPassEvidence(
+  db: Store,
+  failure: { id: string; vehicle_id: string; rule_id: string | null; performed_at: string },
+  passIds: string[],
+): { kind: 'current_passes'; passInspectionIds: string[] } | string {
+  const covered = new Set<string>();
+  for (const passId of passIds) {
+    const pass = one<{
+      id: string;
+      vehicle_id: string;
+      rule_id: string | null;
+      component_id: string | null;
+      result: string;
+      performed_at: string;
+    }>(
+      db,
+      'SELECT id, vehicle_id, rule_id, component_id, result, performed_at FROM inspections WHERE id = ?',
+      [passId],
+    );
+    if (!pass || pass.result !== 'pass' || pass.rule_id !== failure.rule_id || pass.vehicle_id !== failure.vehicle_id || !pass.component_id) {
+      return 'Each reference must be a passing inspection of this rule on this car.';
+    }
+    if (Date.parse(pass.performed_at) < Date.parse(failure.performed_at)) {
+      return 'A pass recorded before the failure is stale.';
+    }
+    const kit = one<{ kit_id: string | null }>(db, 'SELECT kit_id FROM components WHERE id = ?', [pass.component_id]);
+    if (!kit?.kit_id) return 'A pass on a removed set does not resolve the failure.';
+    const corner = STUD_CORNERS.find((item) => currentKitId(db, failure.vehicle_id, item) === kit.kit_id);
+    if (!corner) return 'A pass on a removed set does not resolve the failure.';
+    covered.add(corner);
+  }
+  for (const corner of STUD_CORNERS) {
+    if (!covered.has(corner)) return `A pass on the current set is required at ${corner}.`;
+  }
+  return { kind: 'current_passes', passInspectionIds: passIds };
+}
+
+function replacedSetEvidence(
+  db: Store,
+  failure: { vehicle_id: string },
+  kitIds: string[],
+): { kind: 'replaced_sets'; replacedKitIds: string[] } | string {
+  const covered = new Set<string>();
+  for (const kitId of kitIds) {
+    const current = STUD_CORNERS.find((corner) => currentKitId(db, failure.vehicle_id, corner) === kitId);
+    if (current) return 'That set is still installed.';
+    const old = one<{ position: string }>(
+      db,
+      `SELECT i.position AS position
+       FROM installations i
+       JOIN components c ON c.id = i.component_id
+       WHERE i.vehicle_id = ? AND i.status != 'active' AND c.kit_id = ?
+       LIMIT 1`,
+      [failure.vehicle_id, kitId],
+    );
+    if (!old) return 'A replaced set named in the resolution is not on this car.';
+    const corner = STUD_CORNERS.find((item) => old.position.startsWith(`${item}-`));
+    if (!corner) return 'A replaced set named in the resolution is not on this car.';
+    covered.add(corner);
+  }
+  for (const corner of STUD_CORNERS) {
+    if (!covered.has(corner)) return `Name the replaced set the failure applied to at ${corner}.`;
+  }
+  return { kind: 'replaced_sets', replacedKitIds: kitIds };
 }
 
 export function recordInspection(

@@ -108,9 +108,11 @@ CREATE TABLE maintenance_rules (
     'owner manual',
     'sanctioning body rule',
     'failure investigation',
+    'Colton decision 2026-10-25 (relayed by Sarg)',
     'unspecified'
   )),
   policy_text TEXT NOT NULL DEFAULT '',
+  life_requirement TEXT NOT NULL DEFAULT 'not stated' CHECK (life_requirement IN ('not stated', 'none required')),
   safety_critical INTEGER NOT NULL DEFAULT 0 CHECK (safety_critical IN (0, 1)),
   rule_status TEXT NOT NULL DEFAULT 'draft' CHECK (rule_status IN ('draft', 'active', 'retired')),
   illustrative_draft INTEGER NOT NULL DEFAULT 0 CHECK (illustrative_draft IN (0, 1)),
@@ -260,6 +262,15 @@ CREATE TABLE inspections (
   created_at TEXT NOT NULL
 );
 
+-- An administrator resolution of a car-level failure. The failure row stays.
+CREATE TABLE inspection_resolutions (
+  id TEXT PRIMARY KEY,
+  inspection_id TEXT NOT NULL UNIQUE REFERENCES inspections(id),
+  evidence_json TEXT NOT NULL,
+  resolved_by_user_id TEXT NOT NULL REFERENCES users(id),
+  resolved_at TEXT NOT NULL
+);
+
 -- A baseline may exist only when established_by_transaction_id is already committed.
 CREATE TABLE service_baselines (
   id TEXT PRIMARY KEY,
@@ -305,6 +316,7 @@ CREATE TABLE spec_values (
   source TEXT NOT NULL CHECK (length(trim(source)) > 0),
   approved_by TEXT NOT NULL CHECK (length(trim(approved_by)) > 0),
   approved_on TEXT NOT NULL CHECK (length(trim(approved_on)) > 0),
+  decision_label TEXT NOT NULL DEFAULT '',
   supersedes_id TEXT REFERENCES spec_values(id),
   created_by_user_id TEXT NOT NULL REFERENCES users(id),
   created_at TEXT NOT NULL,
@@ -329,4 +341,4 @@ CREATE INDEX idx_baselines_rule_vehicle ON service_baselines(rule_id, vehicle_id
 CREATE INDEX idx_audit_entity ON audit_records(entity_type, entity_id);
 CREATE INDEX idx_inspections_rule ON inspections(rule_id, vehicle_id);
 
-INSERT INTO schema_meta (key, value) VALUES ('schema_version', '3');
+INSERT INTO schema_meta (key, value) VALUES ('schema_version', '4');

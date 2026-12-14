@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { assessVehicle } from '../src/assessment.ts';
 import { migrate, openUnmigrated } from '../src/db.ts';
 import { createPart, setPartCatalogNumber } from '../src/inventory.ts';
-import { createRule, listRules } from '../src/maintenance.ts';
+import { createRule, listRules, recordInspection } from '../src/maintenance.ts';
 import {
   LUG_NUT_TORQUE_SOURCE,
   WHEEL_STUD_POLICY_TEXT,
@@ -16,29 +16,43 @@ import { actor, api, login, tempDb, withServer } from './helpers.ts';
 
 test('the seeded wheel-stud rule has empty life and is unknown', () => {
   const db = tempDb();
+  const admin = actor(db, 'admin');
   const rules = listRules(db);
   assert.equal(rules.length, 1);
   const rule = rules[0];
   assert.equal(rule.name, 'Wheel studs');
-  assert.equal(rule.sourceType, 'team policy (community research)');
-  assert.equal(rule.procedureRevision, 'v1');
+  assert.equal(rule.sourceType, 'Colton decision 2026-10-25 (relayed by Sarg)');
+  assert.equal(rule.procedureRevision, '2026-10-25');
   assert.equal(rule.procedureSource, WHEEL_STUD_PROCEDURE_SOURCE);
   assert.equal(rule.policyText, WHEEL_STUD_POLICY_TEXT);
+  assert.equal(rule.lifeRequirement, 'none required');
   assert.equal(rule.lapInterval, null);
   assert.equal(rule.engineHourInterval, null);
   assert.equal(rule.calendarIntervalDays, null);
   assert.equal(rule.numericLifeConfigured, false);
   assert.equal(rule.verifiedInterval, false);
-  assert.equal(rule.label, 'No numeric life interval — unknown, not a verified interval');
-  assert.equal(/factory|OEM|official/i.test(JSON.stringify(rule)), false);
+  assert.equal(rule.label, 'No life interval is required. Status comes from inspections and failures.');
+  assert.equal(/impact gun|torque wrench/i.test(rule.policyText), false);
 
   const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
+  const before = assessVehicle(db, vehicleId).items.find((entry) => entry.ruleId === rule.id);
+  assert.equal(before?.status, 'unknown');
+  recordInspection(db, admin, {
+    vehicleId,
+    eventId: null,
+    sessionId: null,
+    ruleId: rule.id,
+    componentId: null,
+    inspectionKind: 'component',
+    result: 'pass',
+    measurements: {},
+    notes: 'Clean',
+    performedAt: new Date().toISOString(),
+    maintenanceTransactionId: null,
+  });
   const item = assessVehicle(db, vehicleId).items.find((entry) => entry.ruleId === rule.id);
+  assert.notEqual(item?.status, 'unknown');
   assert.equal(item?.metrics.laps, 'not_applicable');
-  assert.equal(item?.metrics.engineHours, 'not_applicable');
-  assert.equal(item?.metrics.calendar, 'not_applicable');
-  assert.equal(item?.status, 'unknown');
-  assert.notEqual(item?.status, 'not_due');
   db.close();
 });
 
@@ -55,6 +69,7 @@ test('torque carries its own provenance and an admin edit is a new revision', as
     assert.equal(current.body.specValue.source, LUG_NUT_TORQUE_SOURCE);
     assert.equal(current.body.specValue.approvedBy, 'Colton Wiles');
     assert.equal(current.body.specValue.approvedOn, '2026-10-25');
+    assert.equal(current.body.specValue.decisionLabel, 'Colton decision 2026-10-25');
     assert.equal(current.body.specValue.derived.valueText, '108');
     assert.equal(current.body.specValue.derived.unit, 'N·m');
     assert.equal(current.body.specValue.derived.factor, 1.3558179483314004);
@@ -128,6 +143,97 @@ test('a new rule must name a source type, and unspecified cannot be saved again'
   db.close();
 });
 
+test('a not-stated life stays unknown, and none required is an audited admin action', async () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
+  const blank = createRule(db, admin, {
+    name: 'Not stated life',
+    partId: null,
+    category: '',
+    action: 'inspect',
+    lapInterval: null,
+    engineHourInterval: null,
+    calendarIntervalDays: null,
+    warningThresholdLaps: null,
+    warningThresholdHours: null,
+    warningThresholdDays: null,
+    criticalThresholdLaps: null,
+    criticalThresholdHours: null,
+    criticalThresholdDays: null,
+    requiredMeasurements: [],
+    requiredSignoffs: [],
+    procedureSource: 'Team notes',
+    procedureRevision: 'v0',
+    sourceType: 'team policy',
+    policyText: '',
+    lifeRequirement: 'not stated',
+    safetyCritical: true,
+    ruleStatus: 'active',
+    illustrativeDraft: false,
+  });
+  recordInspection(db, admin, {
+    vehicleId,
+    eventId: null,
+    sessionId: null,
+    ruleId: blank.id,
+    componentId: null,
+    inspectionKind: 'component',
+    result: 'pass',
+    measurements: {},
+    notes: '',
+    performedAt: new Date().toISOString(),
+    maintenanceTransactionId: null,
+  });
+  const blankItem = assessVehicle(db, vehicleId).items.find((item) => item.ruleId === blank.id);
+  assert.equal(blankItem?.status, 'unknown');
+
+  const stated = createRule(db, admin, {
+    name: 'None required life',
+    partId: null,
+    category: '',
+    action: 'inspect',
+    lapInterval: null,
+    engineHourInterval: null,
+    calendarIntervalDays: null,
+    warningThresholdLaps: null,
+    warningThresholdHours: null,
+    warningThresholdDays: null,
+    criticalThresholdLaps: null,
+    criticalThresholdHours: null,
+    criticalThresholdDays: null,
+    requiredMeasurements: [],
+    requiredSignoffs: [],
+    procedureSource: 'docs/research/wheel-studs.md',
+    procedureRevision: '2026-10-25',
+    sourceType: 'Colton decision 2026-10-25 (relayed by Sarg)',
+    policyText: 'Life is none required.',
+    lifeRequirement: 'none required',
+    safetyCritical: false,
+    ruleStatus: 'active',
+    illustrativeDraft: false,
+  });
+  const audit = db.one(`SELECT after_json FROM audit_records WHERE action = 'rule_created' AND entity_id = ?`, [stated.id]) as {
+    after_json: string;
+  };
+  assert.match(audit.after_json, /none required/);
+  assert.match(audit.after_json, /Colton decision 2026-10-25/);
+  db.close();
+
+  await withServer(async ({ base }) => {
+    const crewToken = await login(base, 'crew');
+    const rejected = await api(base, crewToken, 'POST', '/api/maintenance-rules', {
+      name: 'Crew life',
+      action: 'inspect',
+      procedureSource: 'notes',
+      procedureRevision: 'v0',
+      sourceType: 'team policy',
+      lifeRequirement: 'none required',
+    });
+    assert.equal(rejected.status, 403);
+  });
+});
+
 test('schema version 2 gains provenance columns and a nullable stud part number', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'maint-v2-'));
   const dbPath = path.join(directory, 'v2.sqlite');
@@ -153,7 +259,7 @@ test('schema version 2 gains provenance columns and a nullable stud part number'
   };
   assert.equal(migrated.source_type, 'unspecified');
   assert.equal(migrated.policy_text, '');
-  assert.equal((db.one(`SELECT value FROM schema_meta WHERE key = 'schema_version'`) as { value: string }).value, '3');
+  assert.equal((db.one(`SELECT value FROM schema_meta WHERE key = 'schema_version'`) as { value: string }).value, '4');
   db.run(
     `INSERT INTO parts (
       id, catalog_number, description, unit_of_measure, category, kit_kind, sealed_set_size, created_at, updated_at

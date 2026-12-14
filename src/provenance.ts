@@ -13,16 +13,18 @@ export const SOURCE_TYPES = [
   'owner manual',
   'sanctioning body rule',
   'failure investigation',
+  'Colton decision 2026-10-25 (relayed by Sarg)',
 ] as const;
 
 export type SourceType = (typeof SOURCE_TYPES)[number];
 
 export const WHEEL_STUD_RULE_NAME = 'Wheel studs';
 export const WHEEL_STUD_PROCEDURE_SOURCE = 'docs/research/wheel-studs.md';
-export const WHEEL_STUD_PROCEDURE_REVISION = 'v1';
-export const WHEEL_STUD_SOURCE_TYPE = 'team policy (community research)' as const;
+export const WHEEL_STUD_PROCEDURE_REVISION = '2026-10-25';
+export const WHEEL_STUD_SOURCE_TYPE = 'Colton decision 2026-10-25 (relayed by Sarg)' as const;
 export const WHEEL_STUD_POLICY_TEXT =
-  'Replace the whole corner set if any stud is damaged. Tighten with a torque wrench, never an impact gun.';
+  'Track studs as a full sealed set of five per hub. Never mix sets. Replace the whole set if any stud is damaged. Removed studs are always scrapped. No calendar, lap, or engine-hour life. Replacement is by inspection plus failure data.';
+export const WHEEL_STUD_LIFE_REQUIREMENT = 'none required' as const;
 
 export const LUG_NUT_TORQUE_KEY = 'lug_nut_torque';
 export const LUG_NUT_TORQUE_REVISION = 'v1';
@@ -33,6 +35,7 @@ export const LUG_NUT_TORQUE_SOURCE =
   "2004 Nissan 350Z owner's manual p. 6-6 (third-party copy on carmanualsonline.info, not Nissan-hosted), 80 ft-lb (108 N·m); value approved by Colton Wiles on 2026-10-25";
 export const LUG_NUT_TORQUE_APPROVED_BY = 'Colton Wiles';
 export const LUG_NUT_TORQUE_APPROVED_ON = '2026-10-25';
+export const LUG_NUT_TORQUE_DECISION = 'Colton decision 2026-10-25';
 
 /**
  * Display-only conversion. The stored spec stays in ft-lb.
@@ -78,6 +81,7 @@ type SpecRow = {
   source: string;
   approved_by: string;
   approved_on: string;
+  decision_label: string;
   supersedes_id: string | null;
   created_by_user_id: string;
   created_at: string;
@@ -95,6 +99,7 @@ export function mapSpec(row: SpecRow) {
     source: row.source,
     approvedBy: row.approved_by,
     approvedOn: row.approved_on,
+    decisionLabel: row.decision_label,
     supersedesId: row.supersedes_id,
     createdByUserId: row.created_by_user_id,
     createdAt: row.created_at,
@@ -137,6 +142,7 @@ export function reviseSpec(
     source: string;
     approvedBy: string;
     approvedOn: string;
+    decisionLabel?: string;
   },
 ) {
   assertAdmin(actor, 'Race-day users cannot edit spec values.');
@@ -164,8 +170,8 @@ export function reviseSpec(
       db.run(
         `INSERT INTO spec_values (
           id, value_key, revision, value_text, unit, source_type, source, approved_by, approved_on,
-          supersedes_id, created_by_user_id, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          decision_label, supersedes_id, created_by_user_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           id,
           valueKey,
@@ -176,6 +182,7 @@ export function reviseSpec(
           input.source.trim(),
           input.approvedBy.trim(),
           input.approvedOn.trim(),
+          (input.decisionLabel ?? previous?.decision_label ?? '').trim(),
           previous?.id ?? null,
           actor.id,
           createdAt,
@@ -217,9 +224,9 @@ export function seedProvenance(db: Store): void {
           warning_threshold_laps, warning_threshold_hours, warning_threshold_days,
           critical_threshold_laps, critical_threshold_hours, critical_threshold_days,
           required_measurements_json, required_signoffs_json, procedure_source, procedure_revision,
-          source_type, policy_text, safety_critical, rule_status, illustrative_draft,
+          source_type, policy_text, life_requirement, safety_critical, rule_status, illustrative_draft,
           created_by_user_id, created_at, updated_at
-        ) VALUES (?, ?, NULL, 'wheel-stud', 'inspect_and_replace', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, '[]', '[]', ?, ?, ?, ?, 1, 'active', 0, ?, ?, ?)`,
+        ) VALUES (?, ?, NULL, 'wheel-stud', 'inspect_and_replace', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, '[]', '[]', ?, ?, ?, ?, ?, 1, 'active', 0, ?, ?, ?)`,
         [
           id,
           WHEEL_STUD_RULE_NAME,
@@ -227,6 +234,7 @@ export function seedProvenance(db: Store): void {
           WHEEL_STUD_PROCEDURE_REVISION,
           WHEEL_STUD_SOURCE_TYPE,
           WHEEL_STUD_POLICY_TEXT,
+          WHEEL_STUD_LIFE_REQUIREMENT,
           admin.id,
           createdAt,
           createdAt,
@@ -245,8 +253,8 @@ export function seedProvenance(db: Store): void {
       db.run(
         `INSERT INTO spec_values (
           id, value_key, revision, value_text, unit, source_type, source, approved_by, approved_on,
-          supersedes_id, created_by_user_id, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+          decision_label, supersedes_id, created_by_user_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
         [
           id,
           LUG_NUT_TORQUE_KEY,
@@ -257,6 +265,7 @@ export function seedProvenance(db: Store): void {
           LUG_NUT_TORQUE_SOURCE,
           LUG_NUT_TORQUE_APPROVED_BY,
           LUG_NUT_TORQUE_APPROVED_ON,
+          LUG_NUT_TORQUE_DECISION,
           admin.id,
           createdAt,
         ],

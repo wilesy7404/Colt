@@ -38,13 +38,14 @@ export function combineStatus(input: {
   metrics: { laps: MetricStatus; engineHours: MetricStatus; calendar: MetricStatus };
   action: RuleAction;
   latestInspection: InspectionResult;
+  lifeRequirement?: 'not stated' | 'none required';
 }): { status: OverallStatus; reasons: string[] } {
   const reasons: string[] = [];
   const applicable = [input.metrics.laps, input.metrics.engineHours, input.metrics.calendar].filter(
     (status) => status !== 'not_applicable',
   );
 
-  if (applicable.length === 0) {
+  if (applicable.length === 0 && input.lifeRequirement !== 'none required') {
     reasons.push('No lap, engine-hour, or calendar interval is configured. This is not treated as healthy.');
   }
   if (input.metrics.laps === 'unknown') reasons.push('Lap status is unknown because the interval, baseline, or current reading is missing or inconsistent.');
@@ -69,7 +70,9 @@ export function combineStatus(input: {
   }
 
   let metricStatus: OverallStatus = 'not_due';
-  if (applicable.length === 0 || applicable.includes('unknown')) metricStatus = 'unknown';
+  const lifeDoesNotApply = input.lifeRequirement === 'none required' && applicable.length === 0;
+  if (lifeDoesNotApply) metricStatus = 'not_due';
+  else if (applicable.length === 0 || applicable.includes('unknown')) metricStatus = 'unknown';
   else if (applicable.includes('overdue')) metricStatus = 'overdue';
   else if (applicable.includes('due')) metricStatus = 'due';
   else if (applicable.includes('approaching')) metricStatus = 'approaching';

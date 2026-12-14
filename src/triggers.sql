@@ -43,6 +43,18 @@ BEGIN
   SELECT RAISE(ABORT, 'inspection history cannot be deleted');
 END;
 
+CREATE TRIGGER inspection_resolutions_no_delete
+BEFORE DELETE ON inspection_resolutions
+BEGIN
+  SELECT RAISE(ABORT, 'inspection resolutions cannot be deleted');
+END;
+
+CREATE TRIGGER inspection_resolutions_no_update
+BEFORE UPDATE ON inspection_resolutions
+BEGIN
+  SELECT RAISE(ABORT, 'inspection resolutions are immutable');
+END;
+
 CREATE TRIGGER audit_no_delete
 BEFORE DELETE ON audit_records
 BEGIN

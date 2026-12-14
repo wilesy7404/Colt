@@ -130,6 +130,7 @@ function evaluateCorner(
       metrics,
       action: rule.action,
       latestInspection: inspection?.result ?? null,
+      lifeRequirement: rule.life_requirement,
     });
   } else if (inspection?.result === 'fail') {
     const failed = combineStatus({
@@ -163,33 +164,35 @@ function latestStudInspection(
   corner: string,
   kitId: string | null,
 ): { result: InspectionResult } | undefined {
-  if (!kitId) {
-    return one<{ result: InspectionResult }>(
-      db,
-      `SELECT result FROM inspections
-       WHERE rule_id = ? AND vehicle_id = ? AND component_id IS NULL AND result = 'fail'
-       ORDER BY performed_at DESC, created_at DESC
-       LIMIT 1`,
-      [ruleId, vehicleId],
-    );
-  }
+  const unresolvedFail = one<{ result: InspectionResult }>(
+    db,
+    `SELECT i.result AS result
+     FROM inspections i
+     WHERE i.rule_id = ?
+       AND i.vehicle_id = ?
+       AND i.component_id IS NULL
+       AND i.result = 'fail'
+       AND NOT EXISTS (SELECT 1 FROM inspection_resolutions r WHERE r.inspection_id = i.id)
+     ORDER BY i.performed_at DESC, i.created_at DESC
+     LIMIT 1`,
+    [ruleId, vehicleId],
+  );
+  if (unresolvedFail) return unresolvedFail;
+  if (!kitId) return undefined;
   return one<{ result: InspectionResult }>(
     db,
     `SELECT inspections.result AS result
      FROM inspections
      WHERE inspections.rule_id = ?
        AND inspections.vehicle_id = ?
-       AND (
-         (inspections.component_id IS NULL AND inspections.result = 'fail')
-         OR inspections.component_id IN (
-           SELECT i.component_id
-           FROM installations i
-           JOIN components c ON c.id = i.component_id
-           WHERE i.vehicle_id = ?
-             AND i.status = 'active'
-             AND i.position LIKE ?
-             AND c.kit_id = ?
-         )
+       AND inspections.component_id IN (
+         SELECT i.component_id
+         FROM installations i
+         JOIN components c ON c.id = i.component_id
+         WHERE i.vehicle_id = ?
+           AND i.status = 'active'
+           AND i.position LIKE ?
+           AND c.kit_id = ?
        )
      ORDER BY inspections.performed_at DESC, inspections.created_at DESC
      LIMIT 1`,

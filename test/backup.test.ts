@@ -181,6 +181,12 @@ test('export and restore round-trip every table except the new restore audit row
     performedAt: new Date().toISOString(),
     maintenanceTransactionId: null,
   });
+  const inspectionId = (db.one('SELECT id FROM inspections LIMIT 1') as { id: string }).id;
+  db.run(
+    `INSERT INTO inspection_resolutions (id, inspection_id, evidence_json, resolved_by_user_id, resolved_at)
+     VALUES (?, ?, '{}', ?, ?)`,
+    [randomUUID(), inspectionId, admin.id, new Date().toISOString()],
+  );
   reportDefect(db, admin, {
     vehicleId: fixture.vehicle.id,
     componentId: null,

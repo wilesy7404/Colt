@@ -25,7 +25,8 @@ test('a new database has identity, one empty-life wheel-stud policy, and no part
   assert.equal(rules[0].calendarIntervalDays, null);
   assert.equal(rules[0].numericLifeConfigured, false);
   assert.equal(rules[0].verifiedInterval, false);
-  assert.equal(rules[0].sourceType, 'team policy (community research)');
+  assert.equal(rules[0].sourceType, 'Colton decision 2026-10-25 (relayed by Sarg)');
+  assert.equal(rules[0].lifeRequirement, 'none required');
   assert.equal((db.one('SELECT COUNT(*) AS c FROM service_baselines') as { c: number }).c, 0);
   assert.equal((db.one('SELECT COUNT(*) AS c FROM installations') as { c: number }).c, 0);
   db.close();
