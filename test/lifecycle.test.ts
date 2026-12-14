@@ -816,3 +816,41 @@ test('checklist complete ignores a client signer and crew cannot abandon over HT
   });
 });
 
+test('a crew abandon over HTTP records the run status in before', async () => {
+  await withServer(async ({ db, base }) => {
+    const adminToken = await login(base, 'admin');
+    const crewToken = await login(base, 'crew');
+    const admin = actor(db, 'admin');
+    const vehicleId = (db.prepare('SELECT id FROM vehicles').get() as { id: string }).id;
+    const template = await api(base, adminToken, 'POST', '/api/checklist-templates', { name: 'Abandon before' });
+    await api(base, adminToken, 'POST', `/api/checklist-templates/${template.body.template.id}/items`, {
+      prompt: 'Still open',
+      safetyCritical: false,
+    });
+    const event = createEvent(db, admin, {
+      vehicleId,
+      name: 'Abandon before',
+      series: '',
+      location: '',
+      startsOn: null,
+      endsOn: null,
+      expectedLaps: null,
+      expectedEngineHours: null,
+      notes: '',
+    }) as { id: string };
+    const run = await api(base, crewToken, 'POST', `/api/events/${event.id}/checklist-runs`, {
+      templateId: template.body.template.id,
+      clientRequestId: 'abandon-before',
+    });
+    assert.equal(run.status, 201);
+    assert.equal(run.body.run.status, 'in_progress');
+    const refused = await api(base, crewToken, 'POST', `/api/checklist-runs/${run.body.run.id}/abandon`, {});
+    assert.equal(refused.status, 403);
+    const row = db.prepare(
+      `SELECT before_json FROM audit_records WHERE entity_id = ? AND action = 'checklist_run_abandon_rejected'`,
+    ).get(run.body.run.id) as { before_json: string | null };
+    assert.equal(JSON.parse(row.before_json ?? 'null').status, 'in_progress');
+    assert.equal((db.prepare('SELECT status FROM checklist_runs WHERE id = ?').get(run.body.run.id) as { status: string }).status, 'in_progress');
+  });
+});
+

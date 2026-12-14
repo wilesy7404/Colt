@@ -82,6 +82,95 @@ function view(db: ReturnType<typeof tempDb>, partId: string) {
   return part;
 }
 
+function sealedPart(db: ReturnType<typeof tempDb>, catalogNumber: string) {
+  return createPart(db, actor(db, 'admin'), {
+    catalogNumber,
+    description: 'fixture sealed sets',
+    unitOfMeasure: 'sealed set of 5',
+    category: 'wheel-stud',
+    reorderThreshold: null,
+    minimumQuantity: null,
+    desiredQuantity: null,
+    supplierName: '',
+    purchasingNotes: '',
+    kitKind: 'sealed_stud_set',
+  });
+}
+
+test('the outer sealed check still reaches catalog approval for a sealed bag', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
+  const part = sealedPart(db, 'FIXTURE-BAG-OUTER');
+  approveCatalogItem(db, admin, part.id, 'Test fixture approval. Not a real source.');
+  const bag = createKit(db, admin, { partId: part.id, humanLabel: 'BAG-OUTER', location: '', notes: '' });
+  db.run(`UPDATE parts SET catalog_status = 'draft' WHERE id = ?`, [part.id]);
+  assert.equal(codeOf(() => consumeSealedKit(db, admin, {
+    idempotencyKey: 'outer-sealed',
+    kitId: bag.id,
+    vehicleId,
+    reasonCode: 'fixture',
+    reasonText: 'Unapproved sealed bag',
+  })), 'catalog_not_approved');
+  assert.equal((db.one(`SELECT COUNT(*) AS c FROM stock_movements WHERE kit_id = ? AND movement_type = 'consume'`, [bag.id]) as { c: number }).c, 0);
+  assert.equal((db.one('SELECT status FROM kits WHERE id = ?', [bag.id]) as { status: string }).status, 'sealed');
+  db.close();
+});
+
+test('the in-transaction sealed check consumes a bag that is still sealed', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
+  const part = sealedPart(db, 'FIXTURE-BAG-INNER');
+  approveCatalogItem(db, admin, part.id, 'Test fixture approval. Not a real source.');
+  const bag = createKit(db, admin, { partId: part.id, humanLabel: 'BAG-INNER', location: '', notes: '' });
+  const movement = consumeSealedKit(db, admin, {
+    idempotencyKey: 'inner-sealed',
+    kitId: bag.id,
+    vehicleId,
+    reasonCode: 'fixture',
+    reasonText: 'Sealed at commit',
+  });
+  assert.equal(movement.movement_type, 'consume');
+  assert.equal((db.one(`SELECT COUNT(*) AS c FROM stock_movements WHERE kit_id = ? AND movement_type = 'consume'`, [bag.id]) as { c: number }).c, 1);
+  assert.equal((db.one('SELECT status FROM kits WHERE id = ?', [bag.id]) as { status: string }).status, 'consumed');
+  db.close();
+});
+
+test('a consume correction is refused unless the bag is consumed', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
+  const part = sealedPart(db, 'FIXTURE-BAG-STATUS');
+  approveCatalogItem(db, admin, part.id, 'Test fixture approval. Not a real source.');
+  const bag = createKit(db, admin, { partId: part.id, humanLabel: 'BAG-STATUS', location: '', notes: '' });
+  const consumed = consumeSealedKit(db, admin, {
+    idempotencyKey: 'status-consume',
+    kitId: bag.id,
+    vehicleId,
+    reasonCode: 'fixture',
+    reasonText: 'Consume before a status change',
+  });
+  db.run(`UPDATE kits SET status = 'sealed' WHERE id = ?`, [bag.id]);
+  let message = '';
+  try {
+    postConsumeCorrection(db, admin, {
+      idempotencyKey: 'status-correction',
+      relatedMovementId: consumed.id,
+      reasonText: 'Bag is sealed again',
+    });
+    assert.fail('expected a rejection');
+  } catch (error) {
+    assert.ok(error instanceof AppError);
+    assert.equal(error.code, 'consume_correction');
+    message = error.message;
+  }
+  assert.equal(message, 'A consume correction is allowed only while the bag is consumed.');
+  assert.equal((db.one(`SELECT COUNT(*) AS c FROM stock_movements WHERE kit_id = ? AND reason_code = 'consume_correction'`, [bag.id]) as { c: number }).c, 0);
+  assert.equal((db.one('SELECT status FROM kits WHERE id = ?', [bag.id]) as { status: string }).status, 'sealed');
+  db.close();
+});
+
 test('a consumed sealed kit cannot be consumed again', () => {
   const db = tempDb();
   const admin = actor(db, 'admin');

@@ -264,42 +264,49 @@ test('a crew rule create with a bad body is an audited 403', async () => {
   });
 });
 
-const ROUTE_ACCESS: { method: string; pathname: string; access: 'admin' | 'crew' }[] = [
+const ROUTE_ACCESS: {
+  method: string;
+  pathname: string;
+  access: 'admin' | 'crew';
+  action?: string;
+  entityType?: string;
+  entity?: string;
+}[] = [
   { method: 'POST', pathname: '/api/session', access: 'crew' },
   { method: 'DELETE', pathname: '/api/session', access: 'crew' },
   { method: 'POST', pathname: '/api/me/password', access: 'crew' },
-  { method: 'POST', pathname: '/api/vehicles', access: 'admin' },
-  { method: 'POST', pathname: '/api/users', access: 'admin' },
-  { method: 'POST', pathname: '/api/component-categories', access: 'admin' },
-  { method: 'POST', pathname: '/api/parts/:id/tracking', access: 'admin' },
-  { method: 'POST', pathname: '/api/parts', access: 'admin' },
-  { method: 'POST', pathname: '/api/parts/:id/approve', access: 'admin' },
-  { method: 'POST', pathname: '/api/kits', access: 'admin' },
+  { method: 'POST', pathname: '/api/vehicles', access: 'admin', action: 'vehicle_create_rejected', entityType: 'vehicle', entity: 'vehicles' },
+  { method: 'POST', pathname: '/api/users', access: 'admin', action: 'user_create_rejected', entityType: 'user', entity: 'users' },
+  { method: 'POST', pathname: '/api/component-categories', access: 'admin', action: 'category_create_rejected', entityType: 'component_category', entity: 'categories' },
+  { method: 'POST', pathname: '/api/parts/:id/tracking', access: 'admin', action: 'part_tracking_rejected', entityType: 'part', entity: 'id' },
+  { method: 'POST', pathname: '/api/parts', access: 'admin', action: 'part_create_rejected', entityType: 'part', entity: 'catalog' },
+  { method: 'POST', pathname: '/api/parts/:id/approve', access: 'admin', action: 'catalog_approve_rejected', entityType: 'part', entity: 'id' },
+  { method: 'POST', pathname: '/api/kits', access: 'admin', action: 'kit_receive_rejected', entityType: 'kit', entity: 'catalog' },
   { method: 'POST', pathname: '/api/kits/:id/open', access: 'crew' },
-  { method: 'POST', pathname: '/api/stock-movements', access: 'admin' },
-  { method: 'PATCH', pathname: '/api/parts/:id', access: 'admin' },
-  { method: 'POST', pathname: '/api/components', access: 'admin' },
-  { method: 'POST', pathname: '/api/maintenance-rules', access: 'admin' },
-  { method: 'PATCH', pathname: '/api/maintenance-rules/:id', access: 'admin' },
-  { method: 'POST', pathname: '/api/spec-values/:key/revisions', access: 'admin' },
+  { method: 'POST', pathname: '/api/stock-movements', access: 'admin', action: 'stock_movement_rejected', entityType: 'part', entity: 'stock' },
+  { method: 'PATCH', pathname: '/api/parts/:id', access: 'admin', action: 'part_update_rejected', entityType: 'part', entity: 'id' },
+  { method: 'POST', pathname: '/api/components', access: 'admin', action: 'component_create_rejected', entityType: 'part', entity: 'catalog' },
+  { method: 'POST', pathname: '/api/maintenance-rules', access: 'admin', action: 'rule_create_rejected', entityType: 'maintenance_rule', entity: 'rules' },
+  { method: 'PATCH', pathname: '/api/maintenance-rules/:id', access: 'admin', action: 'rule_update_rejected', entityType: 'maintenance_rule', entity: 'id' },
+  { method: 'POST', pathname: '/api/spec-values/:key/revisions', access: 'admin', action: 'spec_revision_rejected', entityType: 'spec_value', entity: 'id' },
   { method: 'POST', pathname: '/api/inspections', access: 'crew' },
-  { method: 'POST', pathname: '/api/inspections/:id/resolve', access: 'admin' },
+  { method: 'POST', pathname: '/api/inspections/:id/resolve', access: 'admin', action: 'inspection_resolve_rejected', entityType: 'inspection', entity: 'id' },
   { method: 'POST', pathname: '/api/sessions', access: 'crew' },
-  { method: 'POST', pathname: '/api/sessions/:id/corrections', access: 'admin' },
-  { method: 'POST', pathname: '/api/events', access: 'admin' },
+  { method: 'POST', pathname: '/api/sessions/:id/corrections', access: 'admin', action: 'session_correction_rejected', entityType: 'session', entity: 'id' },
+  { method: 'POST', pathname: '/api/events', access: 'admin', action: 'event_create_rejected', entityType: 'event', entity: 'events' },
   { method: 'POST', pathname: '/api/defects', access: 'crew' },
-  { method: 'POST', pathname: '/api/defects/:id/resolve', access: 'admin' },
-  { method: 'POST', pathname: '/api/checklist-templates', access: 'admin' },
-  { method: 'POST', pathname: '/api/checklist-templates/:id/items', access: 'admin' },
+  { method: 'POST', pathname: '/api/defects/:id/resolve', access: 'admin', action: 'defect_resolve_rejected', entityType: 'defect', entity: 'id' },
+  { method: 'POST', pathname: '/api/checklist-templates', access: 'admin', action: 'checklist_template_rejected', entityType: 'checklist_template', entity: 'templates' },
+  { method: 'POST', pathname: '/api/checklist-templates/:id/items', access: 'admin', action: 'checklist_item_rejected', entityType: 'checklist_template', entity: 'id' },
   { method: 'POST', pathname: '/api/events/:id/checklist-runs', access: 'crew' },
   { method: 'POST', pathname: '/api/checklist-runs/:id/complete', access: 'crew' },
-  { method: 'POST', pathname: '/api/checklist-runs/:id/abandon', access: 'admin' },
+  { method: 'POST', pathname: '/api/checklist-runs/:id/abandon', access: 'admin', action: 'checklist_run_abandon_rejected', entityType: 'checklist_run', entity: 'id' },
   { method: 'POST', pathname: '/api/checklist-runs/:id/items/:itemId', access: 'crew' },
   { method: 'POST', pathname: '/api/maintenance-transactions', access: 'crew' },
   { method: 'POST', pathname: '/api/maintenance-transactions/:id/commit', access: 'crew' },
   { method: 'POST', pathname: '/api/maintenance-transactions/:id/abort', access: 'crew' },
-  { method: 'GET', pathname: '/api/admin/export', access: 'admin' },
-  { method: 'POST', pathname: '/api/admin/restore', access: 'admin' },
+  { method: 'GET', pathname: '/api/admin/export', access: 'admin', action: 'backup_export_rejected', entityType: 'backup', entity: 'export' },
+  { method: 'POST', pathname: '/api/admin/restore', access: 'admin', action: 'restore_rejected', entityType: 'backup', entity: 'restore' },
 ];
 
 test('classified routes match buildRoutes and each admin route audits its own entity', async () => {
@@ -308,15 +315,23 @@ test('classified routes match buildRoutes and each admin route audits its own en
   for (const candidate of required) {
     const row = ROUTE_ACCESS.find((entry) => entry.method === candidate.method && entry.pathname === candidate.pathname);
     assert.ok(row, `${candidate.method} ${candidate.pathname} is not in the access table`);
-    if (row.access === 'admin') assert.ok(candidate.admin, `${candidate.pathname} is not marked admin`);
-    else assert.equal(candidate.admin, undefined, `${candidate.pathname} is marked admin`);
+    if (row.access === 'admin') {
+      assert.ok(candidate.admin, `${candidate.pathname} is not marked admin`);
+      assert.equal(candidate.admin.entityType, row.entityType, `${candidate.pathname} entityType`);
+      assert.equal(candidate.admin.action, row.action, `${candidate.pathname} action`);
+      assert.equal(candidate.admin.entity, row.entity, `${candidate.pathname} entity`);
+    } else assert.equal(candidate.admin, undefined, `${candidate.pathname} is marked admin`);
   }
   await withServer(async ({ base }) => {
     const adminToken = await login(base, 'admin');
     const crewToken = await login(base, 'crew');
     const adminRows = required.filter((candidate) => candidate.admin);
     for (const candidate of adminRows) {
+      const row = ROUTE_ACCESS.find((entry) => entry.method === candidate.method && entry.pathname === candidate.pathname);
+      assert.ok(row?.action && row.entityType && row.entity);
       const pathname = candidate.pathname.replace(/:([A-Za-z]+)/g, 'missing');
+      const before = await api(base, adminToken, 'GET', '/api/audit-records');
+      const beforeIds = new Set((before.body.auditRecords as { id: string }[]).map((record) => record.id));
       const response = await fetch(`${base}${pathname}`, {
         method: candidate.method,
         headers: { authorization: `Bearer ${crewToken}`, ...(candidate.method === 'GET' ? {} : { 'content-type': 'application/json' }) },
@@ -324,16 +339,14 @@ test('classified routes match buildRoutes and each admin route audits its own en
       });
       assert.equal(response.status, 403, `${candidate.method} ${candidate.pathname}`);
       await response.json();
-    }
-    const audit = await api(base, adminToken, 'GET', '/api/audit-records');
-    for (const candidate of adminRows) {
-      const action = candidate.admin?.action;
-      const entityId = candidate.admin?.entity === 'id' ? 'missing' : candidate.admin?.entity;
-      assert.ok(action);
+      const after = await api(base, adminToken, 'GET', '/api/audit-records');
+      const entityId = row.entity === 'id' ? 'missing' : row.entity;
+      const created = (after.body.auditRecords as { id: string; action: string; entityType: string; entityId: string }[])
+        .filter((record) => !beforeIds.has(record.id));
       assert.equal(
-        audit.body.auditRecords.some((record: { action: string; entityId: string }) => record.action === action && record.entityId === entityId),
+        created.some((record) => record.action === row.action && record.entityType === row.entityType && record.entityId === entityId),
         true,
-        `${action} ${entityId}`,
+        `${candidate.method} ${candidate.pathname} expected ${row.action} ${row.entityType} ${entityId}`,
       );
     }
   });
