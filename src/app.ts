@@ -90,10 +90,11 @@ type Handler = (ctx: {
 
 type Route = {
   method: string;
+  pathname: string;
   pattern: RegExp;
   keys: string[];
   handler: Handler;
-  admin?: { action: string; entity: 'id' | 'stock' | 'catalog' };
+  admin?: { action: string; entityType?: string; entity: string; message?: string };
 };
 
 export function createApp(db: Store): http.Server {
@@ -110,16 +111,23 @@ export function createApp(db: Store): http.Server {
       const user = userFromToken(db, bearer(req));
       const limit = url.pathname === '/api/admin/restore' ? 20_000_000 : 1_000_000;
       if (match.route.admin && user && user.role !== 'administrator') {
-        await discardBody(req, limit);
-        const entityId = match.route.admin.entity === 'id' ? match.params.id : match.route.admin.entity;
-        audit(db, {
-          actorUserId: user.id,
-          action: match.route.admin.action,
-          entityType: 'part',
-          entityId,
-          after: { status: 403 },
-        });
-        throw new AppError(403, 'Only an administrator can change inventory.', 'forbidden');
+        let text: string | null;
+        try {
+          text = await collectBody(req, limit);
+        } catch (error) {
+          if (isAppError(error) && error.status === 413) auditCrewForbidden(db, user, match.route, match.params);
+          throw error;
+        }
+        let body: unknown = {};
+        if (text !== null) {
+          try {
+            body = JSON.parse(text);
+          } catch {
+            auditCrewForbidden(db, user, match.route, match.params);
+          }
+        }
+        await match.route.handler({ db, req, res, url, params: match.params, user, body });
+        return;
       }
       const body = await readBody(req, limit);
       await match.route.handler({ db, req, res, url, params: match.params, user, body });
@@ -134,7 +142,7 @@ export function createApp(db: Store): http.Server {
   });
 }
 
-function buildRoutes(): Route[] {
+export function buildRoutes(): Route[] {
   return [
     route('GET', '/api/health', ({ res }) => {
       send(res, 200, {
@@ -178,6 +186,16 @@ function buildRoutes(): Route[] {
     }),
     route('POST', '/api/vehicles', ({ db, res, user, body }) => {
       const actor = requireUser(user);
+      if (actor.role !== 'administrator') {
+        audit(db, {
+          actorUserId: actor.id,
+          action: 'vehicle_create_rejected',
+          entityType: 'vehicle',
+          entityId: 'vehicles',
+          after: { status: 403 },
+        });
+        throw new AppError(403, 'Only an administrator can add vehicles.', 'forbidden');
+      }
       const obj = asObject(body);
       const year = readOptionalNumber(obj, 'year');
       send(res, 201, {
@@ -189,7 +207,7 @@ function buildRoutes(): Route[] {
           notes: optString(obj, 'notes'),
         }),
       });
-    }),
+    }, { action: 'vehicle_create_rejected', entityType: 'vehicle', entity: 'vehicles', message: 'Only an administrator can add vehicles.' }),
     route('GET', '/api/vehicles/:id/assessment', ({ db, res, user, params }) => {
       requireUser(user);
       send(res, 200, assessVehicle(db, params.id));
@@ -205,6 +223,16 @@ function buildRoutes(): Route[] {
     }),
     route('POST', '/api/users', ({ db, res, user, body }) => {
       const actor = requireUser(user);
+      if (actor.role !== 'administrator') {
+        audit(db, {
+          actorUserId: actor.id,
+          action: 'user_create_rejected',
+          entityType: 'user',
+          entityId: 'users',
+          after: { status: 403 },
+        });
+        throw new AppError(403, 'Only an administrator can manage users.', 'forbidden');
+      }
       const obj = asObject(body);
       const role = reqString(obj, 'role');
       if (role !== 'administrator' && role !== 'race_day') {
@@ -218,13 +246,23 @@ function buildRoutes(): Route[] {
           password: reqString(obj, 'password'),
         }),
       });
-    }),
+    }, { action: 'user_create_rejected', entityType: 'user', entity: 'users', message: 'Only an administrator can manage users.' }),
     route('GET', '/api/component-categories', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { categories: listCategories(db) });
     }),
     route('POST', '/api/component-categories', ({ db, res, user, body }) => {
       const actor = requireUser(user);
+      if (actor.role !== 'administrator') {
+        audit(db, {
+          actorUserId: actor.id,
+          action: 'category_create_rejected',
+          entityType: 'component_category',
+          entityId: 'categories',
+          after: { status: 403 },
+        });
+        throw new AppError(403, 'Only an administrator can add component categories.', 'forbidden');
+      }
       const obj = asObject(body);
       if (obj.lapInterval !== undefined || obj.engineHourInterval !== undefined || obj.calendarIntervalDays !== undefined || obj.torque !== undefined) {
         throw new AppError(400, 'Categories do not store intervals or torque.', 'validation');
@@ -237,7 +275,7 @@ function buildRoutes(): Route[] {
           description: optString(obj, 'description'),
         }),
       });
-    }),
+    }, { action: 'category_create_rejected', entityType: 'component_category', entity: 'categories', message: 'Only an administrator can add component categories.' }),
     route('GET', '/api/parts', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { parts: listParts(db) });
@@ -365,13 +403,39 @@ function buildRoutes(): Route[] {
     }),
     route('POST', '/api/maintenance-rules', ({ db, res, user, body }) => {
       const actor = requireUser(user);
+      if (actor.role !== 'administrator') {
+        const kind = body && typeof body === 'object' && !Array.isArray(body)
+          ? (body as Record<string, unknown>).ruleKind
+          : undefined;
+        audit(db, {
+          actorUserId: actor.id,
+          action: 'rule_create_rejected',
+          entityType: 'maintenance_rule',
+          entityId: 'rules',
+          after: {
+            status: 403,
+            ...(kind === 'vehicle' || kind === 'sealed_stud_set' ? { ruleKind: kind } : {}),
+          },
+        });
+        throw new AppError(403, 'Race-day users cannot create or change maintenance rules.', 'forbidden');
+      }
       send(res, 201, { rule: createRule(db, actor, ruleWrite(asObject(body))) });
-    }),
+    }, { action: 'rule_create_rejected', entityType: 'maintenance_rule', entity: 'rules', message: 'Race-day users cannot create or change maintenance rules.' }),
     route('PATCH', '/api/maintenance-rules/:id', ({ db, res, user, body, params }) => {
       const actor = requireUser(user);
+      if (actor.role !== 'administrator') {
+        audit(db, {
+          actorUserId: actor.id,
+          action: 'rule_update_rejected',
+          entityType: 'maintenance_rule',
+          entityId: params.id,
+          after: { status: 403 },
+        });
+        throw new AppError(403, 'Race-day users cannot create or change maintenance rules.', 'forbidden');
+      }
       const existing = mapRule(getRule(db, params.id));
       send(res, 200, { rule: updateRule(db, actor, params.id, ruleWrite(asObject(body), existing)) });
-    }),
+    }, { action: 'rule_update_rejected', entityType: 'maintenance_rule', entity: 'id', message: 'Race-day users cannot create or change maintenance rules.' }),
     route('GET', '/api/spec-values', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { specValues: listCurrentSpecs(db) });
@@ -473,6 +537,16 @@ function buildRoutes(): Route[] {
     }),
     route('POST', '/api/events', ({ db, res, user, body }) => {
       const actor = requireUser(user);
+      if (actor.role !== 'administrator') {
+        audit(db, {
+          actorUserId: actor.id,
+          action: 'event_create_rejected',
+          entityType: 'event',
+          entityId: 'events',
+          after: { status: 403 },
+        });
+        throw new AppError(403, 'Only an administrator can configure events.', 'forbidden');
+      }
       const obj = asObject(body);
       send(res, 201, {
         event: camelize(
@@ -489,7 +563,7 @@ function buildRoutes(): Route[] {
           }),
         ),
       });
-    }),
+    }, { action: 'event_create_rejected', entityType: 'event', entity: 'events', message: 'Only an administrator can configure events.' }),
     route('GET', '/api/defects', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { defects: camelize(listDefects(db)) });
@@ -626,10 +700,19 @@ function buildRoutes(): Route[] {
     }),
     route('POST', '/api/admin/restore', ({ db, res, user, body }) => {
       const actor = requireUser(user);
-      if (actor.role !== 'administrator') throw new AppError(403, 'Only an administrator can restore a backup.', 'forbidden');
+      if (actor.role !== 'administrator') {
+        audit(db, {
+          actorUserId: actor.id,
+          action: 'restore_rejected',
+          entityType: 'backup',
+          entityId: 'restore',
+          after: { status: 403 },
+        });
+        throw new AppError(403, 'Only an administrator can restore a backup.', 'forbidden');
+      }
       const result = restoreSnapshot(db, body as Snapshot, { actorUserId: actor.id, note: 'HTTP restore' });
       send(res, 200, { ok: true, ...result });
-    }),
+    }, { action: 'restore_rejected', entityType: 'backup', entity: 'restore', message: 'Only an administrator can restore a backup.' }),
   ];
 }
 
@@ -758,7 +841,7 @@ function route(
   method: string,
   pathname: string,
   handler: Handler,
-  admin?: { action: string; entity: 'id' | 'stock' | 'catalog' },
+  admin?: { action: string; entityType?: string; entity: string; message?: string },
 ): Route {
   const keys: string[] = [];
   const pattern = new RegExp(
@@ -767,7 +850,20 @@ function route(
       return '([^/]+)';
     })}$`,
   );
-  return { method, pattern, keys, handler, admin };
+  return { method, pathname, pattern, keys, handler, admin };
+}
+
+function auditCrewForbidden(db: Store, user: User, route: Route, params: Record<string, string>): never {
+  const admin = route.admin;
+  if (!admin) throw new AppError(403, 'Only an administrator can do that.', 'forbidden');
+  audit(db, {
+    actorUserId: user.id,
+    action: admin.action,
+    entityType: admin.entityType ?? 'part',
+    entityId: admin.entity === 'id' ? params.id : admin.entity,
+    after: { status: 403 },
+  });
+  throw new AppError(403, admin.message ?? 'Only an administrator can change inventory.', 'forbidden');
 }
 
 function matchRoute(routes: Route[], method: string, pathname: string): { route: Route; params: Record<string, string> } | null {

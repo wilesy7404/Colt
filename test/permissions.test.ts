@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { buildRoutes } from '../src/app.ts';
 import { effectCounts } from '../src/maintenance.ts';
 import { api, login, withServer } from './helpers.ts';
 
@@ -142,6 +143,154 @@ test('race-day users cannot export, create parts, kits, stock, events, vehicles,
     assert.equal((await api(base, crewToken, 'GET', '/api/audit-records')).status, 403);
     const parts = await api(base, adminToken, 'GET', '/api/parts');
     assert.equal(parts.body.parts.length, 0);
+  });
+});
+
+test('a crew 400 or 413 on an admin route is an audited 403 before the body is parsed', async () => {
+  await withServer(async ({ base }) => {
+    const adminToken = await login(base, 'admin');
+    const crewToken = await login(base, 'crew');
+    const vehiclesBefore = await api(base, adminToken, 'GET', '/api/vehicles');
+    const usersBefore = await api(base, adminToken, 'GET', '/api/users');
+
+    const malformedUser = await fetch(`${base}/api/users`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${crewToken}` },
+      body: '{',
+    });
+    const malformedUserBody = await malformedUser.json() as { error: string };
+    assert.equal(malformedUser.status, 403);
+    assert.equal(malformedUserBody.error, 'forbidden');
+
+    const emptyVehicle = await api(base, crewToken, 'POST', '/api/vehicles', {});
+    assert.equal(emptyVehicle.status, 403);
+    assert.equal(emptyVehicle.body.error, 'forbidden');
+
+    const malformedRule = await fetch(`${base}/api/maintenance-rules`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${crewToken}` },
+      body: '{',
+    });
+    assert.equal(malformedRule.status, 403);
+
+    const malformedCategory = await fetch(`${base}/api/component-categories`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${crewToken}` },
+      body: '{',
+    });
+    assert.equal(malformedCategory.status, 403);
+
+    const oversized = await fetch(`${base}/api/events`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${crewToken}` },
+      body: 'x'.repeat(1_000_001),
+    });
+    const oversizedBody = await oversized.json() as { error: string };
+    assert.equal(oversized.status, 403);
+    assert.equal(oversizedBody.error, 'forbidden');
+
+    const malformedRestore = await fetch(`${base}/api/admin/restore`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${crewToken}` },
+      body: '{',
+    });
+    assert.equal(malformedRestore.status, 403);
+
+    const adminMalformed = await fetch(`${base}/api/users`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${adminToken}` },
+      body: '{',
+    });
+    const adminMalformedBody = await adminMalformed.json() as { error: string };
+    assert.equal(adminMalformed.status, 400);
+    assert.equal(adminMalformedBody.error, 'json');
+
+    const adminOversized = await fetch(`${base}/api/events`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${adminToken}` },
+      body: 'x'.repeat(1_000_001),
+    });
+    const adminOversizedBody = await adminOversized.json() as { error: string };
+    assert.equal(adminOversized.status, 413);
+    assert.equal(adminOversizedBody.error, 'payload_too_large');
+
+    const usersAfter = await api(base, adminToken, 'GET', '/api/users');
+    const vehiclesAfter = await api(base, adminToken, 'GET', '/api/vehicles');
+    assert.equal(usersAfter.body.users.length, usersBefore.body.users.length);
+    assert.equal(vehiclesAfter.body.vehicles.length, vehiclesBefore.body.vehicles.length);
+    const audit = await api(base, adminToken, 'GET', '/api/audit-records');
+    const actions = audit.body.auditRecords.map((row: { action: string }) => row.action);
+    for (const action of [
+      'user_create_rejected',
+      'vehicle_create_rejected',
+      'rule_create_rejected',
+      'category_create_rejected',
+      'event_create_rejected',
+      'restore_rejected',
+    ]) {
+      assert.equal(actions.includes(action), true, action);
+    }
+  });
+});
+
+test('a crew restore with a JSON body is an audited 403', async () => {
+  await withServer(async ({ base }) => {
+    const adminToken = await login(base, 'admin');
+    const crewToken = await login(base, 'crew');
+    const denied = await api(base, crewToken, 'POST', '/api/admin/restore', {});
+    assert.equal(denied.status, 403);
+    assert.equal(denied.body.error, 'forbidden');
+    const audit = await api(base, adminToken, 'GET', '/api/audit-records');
+    const row = audit.body.auditRecords.find((record: { action: string; entityId: string }) => record.action === 'restore_rejected' && record.entityId === 'restore');
+    assert.ok(row);
+    assert.equal(JSON.parse(row.afterJson).status, 403);
+  });
+});
+
+test('a crew rule create with a bad body is an audited 403', async () => {
+  await withServer(async ({ base }) => {
+    const adminToken = await login(base, 'admin');
+    const crewToken = await login(base, 'crew');
+    const before = await api(base, adminToken, 'GET', '/api/maintenance-rules');
+    const denied = await api(base, crewToken, 'POST', '/api/maintenance-rules', { action: 'not-an-action' });
+    assert.equal(denied.status, 403);
+    assert.equal(denied.body.error, 'forbidden');
+    const after = await api(base, adminToken, 'GET', '/api/maintenance-rules');
+    assert.equal(after.body.rules.length, before.body.rules.length);
+    const audit = await api(base, adminToken, 'GET', '/api/audit-records');
+    const row = audit.body.auditRecords.find((record: { action: string }) => record.action === 'rule_create_rejected');
+    assert.ok(row);
+    assert.equal(JSON.parse(row.afterJson).status, 403);
+  });
+});
+
+test('every admin route refuses crew and writes an audit', async () => {
+  const adminRoutes = buildRoutes().filter((candidate) => candidate.admin);
+  assert.ok(adminRoutes.length > 0);
+  await withServer(async ({ base }) => {
+    const adminToken = await login(base, 'admin');
+    const crewToken = await login(base, 'crew');
+    for (const candidate of adminRoutes) {
+      const pathname = candidate.pathname.replace(/:([A-Za-z]+)/g, 'missing');
+      const response = await fetch(`${base}${pathname}`, {
+        method: candidate.method,
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${crewToken}` },
+        body: '{}',
+      });
+      const body = await response.json() as { error?: string };
+      assert.equal(response.status, 403, `${candidate.method} ${candidate.pathname}`);
+      assert.equal(body.error, 'forbidden', `${candidate.method} ${candidate.pathname}`);
+    }
+    const audit = await api(base, adminToken, 'GET', '/api/audit-records');
+    for (const candidate of adminRoutes) {
+      const action = candidate.admin?.action;
+      assert.ok(action);
+      assert.equal(
+        audit.body.auditRecords.some((record: { action: string }) => record.action === action),
+        true,
+        action,
+      );
+    }
   });
 });
 

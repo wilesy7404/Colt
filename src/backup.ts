@@ -221,6 +221,10 @@ export function validateSnapshotContents(snapshot: Snapshot): void {
   }
   for (const part of snapshot.tables.parts) {
     const status = part.catalog_status == null ? '' : String(part.catalog_status);
+    const number = part.catalog_number == null ? '' : String(part.catalog_number).trim();
+    if (status === 'approved' && !number) {
+      throw new AppError(400, 'An approved catalog item has no part number.', 'catalog_number');
+    }
     const source = part.approval_source == null ? '' : String(part.approval_source).trim();
     if (status === 'approved' && !source) {
       throw new AppError(400, 'An approved catalog item has no approval source.', 'catalog_approval_source');

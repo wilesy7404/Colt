@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { checksumTables, exportSnapshot, restoreSnapshot, type Snapshot } from '../src/backup.ts';
-import { linkPartCategory } from '../src/component-work.ts';
+import { applyGenericWork, applyTopUp, createLooseComponent, linkPartCategory, validateTopUpPayload } from '../src/component-work.ts';
 import { openDatabase } from '../src/db.ts';
 import { AppError } from '../src/errors.ts';
 import { approveCatalogItem, createPart, onHand, recordStockMovement, setPartCatalogNumber } from '../src/inventory.ts';
 import { receiveSerializedUnit } from '../src/ledger.ts';
-import { createRule, getRule, updateRule } from '../src/maintenance.ts';
+import { commitTransaction, createDraftTransaction, createRule, getRule, updateRule } from '../src/maintenance.ts';
 import { actor, api, login, tempDb, withServer } from './helpers.ts';
 
 const source = 'Test fixture approval. Not a real source.';
@@ -384,4 +384,300 @@ test('a crew request with malformed JSON to an admin route is an audited 403', a
     assert.ok(rejected);
     assert.equal(JSON.parse(rejected.afterJson).status, 403);
   });
+});
+
+test('restore refuses an approved part that has no part number and writes nothing', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const part = createPart(db, admin, countedInput('FIXTURE-NUMBER'));
+  approveCatalogItem(db, admin, part.id, source);
+  const snapshot = exportSnapshot(db);
+  const row = snapshot.tables.parts.find((item) => item.id === part.id);
+  assert.ok(row);
+  row.catalog_number = null;
+  const broken = reseal(structuredClone(snapshot));
+  const partsBefore = (db.one('SELECT COUNT(*) AS c FROM parts') as { c: number }).c;
+  const auditsBefore = (db.one('SELECT COUNT(*) AS c FROM audit_records') as { c: number }).c;
+  assert.throws(() => restoreSnapshot(db, broken, { actorUserId: null, note: 'missing number' }), (error: unknown) => {
+    assert.ok(error instanceof AppError);
+    assert.equal(error.code, 'catalog_number');
+    assert.match(error.message, /no part number/);
+    return true;
+  });
+  assert.equal((db.one('SELECT COUNT(*) AS c FROM parts') as { c: number }).c, partsBefore);
+  assert.equal((db.one('SELECT COUNT(*) AS c FROM audit_records') as { c: number }).c, auditsBefore);
+  assert.equal((db.one(`SELECT catalog_number FROM parts WHERE id = ?`, [part.id]) as { catalog_number: string }).catalog_number, 'FIXTURE-NUMBER');
+  const empty = openDatabase(':memory:');
+  assert.throws(() => restoreSnapshot(empty, broken, { actorUserId: null, note: 'missing number' }), (error: unknown) => {
+    assert.ok(error instanceof AppError);
+    assert.equal(error.code, 'catalog_number');
+    assert.match(error.message, /no part number/);
+    return true;
+  });
+  assert.equal((empty.one('SELECT COUNT(*) AS c FROM parts') as { c: number }).c, 0);
+  assert.equal((empty.one('SELECT COUNT(*) AS c FROM users') as { c: number }).c, 0);
+  empty.close();
+  db.close();
+});
+
+test('an unapproved catalog item cannot be consumed by generic maintenance work', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
+  const part = createPart(db, admin, countedInput('FIXTURE-CONSUME'));
+  linkPartCategory(db, admin, part.id, { categoryId: 'brake-pads' });
+  approveCatalogItem(db, admin, part.id, source);
+  recordStockMovement(db, admin, {
+    partId: part.id,
+    movementType: 'receive',
+    quantityDelta: 1,
+    notes: '',
+  });
+  const component = createLooseComponent(db, admin, { partId: part.id, physicalMark: 'fixture', notes: '' });
+  const rule = createRule(db, admin, {
+    ...ruleBody(part.id, 'vehicle'),
+    name: 'Fixture consume rule',
+    category: 'brake-pads',
+    action: 'replace',
+    ruleStatus: 'active',
+  });
+  db.run(`UPDATE parts SET catalog_status = 'draft' WHERE id = ?`, [part.id]);
+  const draft = createDraftTransaction(db, admin, {
+    idempotencyKey: 'unapproved-generic-consume',
+    vehicleId,
+    ruleId: rule.id,
+    kind: 'initial_installation',
+    payload: {
+      partId: part.id,
+      position: 'LF-pads',
+      quantity: 1,
+      componentId: component.id,
+      lapReading: 0,
+      engineHoursReading: null,
+      performedAt: new Date().toISOString(),
+      measurements: {},
+      signoffs: ['work_completed'],
+      notes: '',
+    },
+  });
+  const movements = (db.one('SELECT COUNT(*) AS c FROM stock_movements') as { c: number }).c;
+  assert.throws(() => commitTransaction(db, admin, draft.id), (error: unknown) => {
+    assert.ok(error instanceof AppError);
+    assert.equal(error.status, 409);
+    assert.equal(error.code, 'catalog_not_approved');
+    return true;
+  });
+  assert.equal(onHand(db, part.id), 1);
+  assert.equal((db.one('SELECT COUNT(*) AS c FROM stock_movements') as { c: number }).c, movements);
+  assert.equal((db.one('SELECT status FROM components WHERE id = ?', [component.id]) as { status: string }).status, 'in_stock');
+  assert.equal((db.one('SELECT status FROM maintenance_transactions WHERE id = ?', [draft.id]) as { status: string }).status, 'draft');
+  db.close();
+});
+
+test('the generic consume gate refuses an unapproved part before it writes stock', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
+  const part = createPart(db, admin, countedInput('FIXTURE-GATE'));
+  linkPartCategory(db, admin, part.id, { categoryId: 'brake-pads' });
+  approveCatalogItem(db, admin, part.id, source);
+  recordStockMovement(db, admin, { partId: part.id, movementType: 'receive', quantityDelta: 1, notes: '' });
+  db.run(`UPDATE parts SET catalog_status = 'draft' WHERE id = ?`, [part.id]);
+  const rule = createRule(db, admin, {
+    ...ruleBody(part.id, 'vehicle'),
+    name: 'Fixture gate rule',
+    category: 'brake-pads',
+    action: 'replace',
+    ruleStatus: 'active',
+  });
+  const draft = createDraftTransaction(db, admin, {
+    idempotencyKey: 'generic-consume-gate',
+    vehicleId,
+    ruleId: rule.id,
+    kind: 'initial_installation',
+    payload: {
+      partId: part.id,
+      position: 'LF-pads',
+      quantity: 1,
+      performedAt: new Date().toISOString(),
+      notes: '',
+    },
+  });
+  db.run(`UPDATE maintenance_transactions SET status = 'committed' WHERE id = ?`, [draft.id]);
+  const movements = (db.one('SELECT COUNT(*) AS c FROM stock_movements') as { c: number }).c;
+  assert.throws(() => applyGenericWork(db, admin, draft.id, 'initial_installation', {
+    partId: part.id,
+    position: 'LF-pads',
+    quantity: 1,
+    performedAt: new Date().toISOString(),
+    notes: '',
+  }, getRule(db, rule.id), vehicleId), (error: unknown) => {
+    assert.ok(error instanceof AppError);
+    assert.equal(error.code, 'catalog_not_approved');
+    return true;
+  });
+  assert.equal((db.one('SELECT COUNT(*) AS c FROM stock_movements') as { c: number }).c, movements);
+  db.close();
+});
+
+test('a tracking-class-only change on a category with no preset class resets approval to draft', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const part = createPart(db, admin, countedInput('FIXTURE-CLASS'));
+  const linked = linkPartCategory(db, admin, part.id, { categoryId: 'suspension', trackingClass: 'counted' });
+  assert.equal(linked.categoryId, 'suspension');
+  assert.equal(linked.trackingClass, 'counted');
+  approveCatalogItem(db, admin, part.id, source);
+  const updated = linkPartCategory(db, admin, part.id, { categoryId: 'suspension', trackingClass: 'serialized' });
+  assert.equal(updated.categoryId, 'suspension');
+  assert.equal(updated.trackingClass, 'serialized');
+  assert.equal(updated.catalogStatus, 'draft');
+  assert.equal(updated.approvalSource, source);
+  const audit = db.one(
+    `SELECT before_json, after_json FROM audit_records WHERE entity_id = ? AND action = 'part_tracking_set' ORDER BY rowid DESC LIMIT 1`,
+    [part.id],
+  ) as { before_json: string; after_json: string };
+  const before = JSON.parse(audit.before_json) as { catalogStatus: string; trackingClass: string; categoryId: string };
+  const after = JSON.parse(audit.after_json) as { catalogStatus: string; trackingClass: string; categoryId: string };
+  assert.equal(before.categoryId, 'suspension');
+  assert.equal(before.trackingClass, 'counted');
+  assert.equal(before.catalogStatus, 'approved');
+  assert.equal(after.categoryId, 'suspension');
+  assert.equal(after.trackingClass, 'serialized');
+  assert.equal(after.catalogStatus, 'draft');
+  db.close();
+});
+
+function bulkOil(db: ReturnType<typeof tempDb>, admin: ReturnType<typeof actor>, catalogNumber: string) {
+  const part = createPart(db, admin, {
+    catalogNumber,
+    description: 'Fixture bulk fluid',
+    unitOfMeasure: 'quart',
+    category: 'fluid',
+    reorderThreshold: null,
+    minimumQuantity: null,
+    desiredQuantity: null,
+    supplierName: '',
+    purchasingNotes: '',
+    kitKind: 'none',
+  });
+  linkPartCategory(db, admin, part.id, { categoryId: 'engine-oil' });
+  approveCatalogItem(db, admin, part.id, source);
+  recordStockMovement(db, admin, { partId: part.id, movementType: 'receive', quantityDelta: 2, notes: '' });
+  const rule = createRule(db, admin, {
+    ...ruleBody(part.id, 'vehicle'),
+    name: 'Fixture oil rule',
+    category: 'engine-oil',
+    action: 'inspect',
+    ruleStatus: 'active',
+  });
+  return { part, rule };
+}
+
+function oilPayload(partId: string) {
+  return {
+    partId,
+    position: 'engine',
+    quantity: 0.5,
+    unit: 'quart',
+    performedAt: new Date().toISOString(),
+    measurements: {},
+    signoffs: ['work_completed'],
+    notes: '',
+  };
+}
+
+test('the top-up validate gate refuses an unapproved bulk part', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const { part, rule } = bulkOil(db, admin, 'FIXTURE-OIL-V');
+  db.run(`UPDATE parts SET catalog_status = 'draft' WHERE id = ?`, [part.id]);
+  assert.throws(() => validateTopUpPayload(db, oilPayload(part.id), getRule(db, rule.id)), (error: unknown) => {
+    assert.ok(error instanceof AppError);
+    assert.equal(error.code, 'catalog_not_approved');
+    return true;
+  });
+  db.close();
+});
+
+test('the top-up apply gate refuses an unapproved bulk part before it writes', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
+  const { part, rule } = bulkOil(db, admin, 'FIXTURE-OIL-A');
+  db.run(`UPDATE parts SET catalog_status = 'draft' WHERE id = ?`, [part.id]);
+  const draft = createDraftTransaction(db, admin, {
+    idempotencyKey: 'top-up-apply-gate',
+    vehicleId,
+    ruleId: rule.id,
+    kind: 'top_up',
+    payload: oilPayload(part.id),
+  });
+  db.run(`UPDATE maintenance_transactions SET status = 'committed' WHERE id = ?`, [draft.id]);
+  assert.throws(() => applyTopUp(db, admin, draft.id, oilPayload(part.id), vehicleId), (error: unknown) => {
+    assert.ok(error instanceof AppError);
+    assert.equal(error.code, 'catalog_not_approved');
+    return true;
+  });
+  assert.equal((db.one('SELECT COUNT(*) AS c FROM top_ups') as { c: number }).c, 0);
+  assert.equal((db.one(`SELECT COUNT(*) AS c FROM stock_movements WHERE movement_type = 'consume'`) as { c: number }).c, 0);
+  db.close();
+});
+
+test('the maintenance top-up branch refuses an unapproved part before apply', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
+  const part = createPart(db, admin, {
+    catalogNumber: 'FIXTURE-OIL-M',
+    description: 'Fixture bulk fluid',
+    unitOfMeasure: 'quart',
+    category: 'fluid',
+    reorderThreshold: null,
+    minimumQuantity: null,
+    desiredQuantity: null,
+    supplierName: '',
+    purchasingNotes: '',
+    kitKind: 'none',
+  });
+  linkPartCategory(db, admin, part.id, { categoryId: 'suspension', trackingClass: 'bulk' });
+  approveCatalogItem(db, admin, part.id, source);
+  recordStockMovement(db, admin, { partId: part.id, movementType: 'receive', quantityDelta: 2, notes: '' });
+  const rule = createRule(db, admin, {
+    ...ruleBody(part.id, 'vehicle'),
+    name: 'Fixture oil rule',
+    category: 'suspension',
+    action: 'inspect',
+    ruleStatus: 'active',
+  });
+  const draft = createDraftTransaction(db, admin, {
+    idempotencyKey: 'top-up-branch-gate',
+    vehicleId,
+    ruleId: rule.id,
+    kind: 'top_up',
+    payload: oilPayload(part.id),
+  });
+  db.exec(`
+    CREATE TRIGGER flip_topup_part_for_gate
+    AFTER UPDATE OF status ON maintenance_transactions
+    WHEN NEW.status = 'committed' AND NEW.id = '${draft.id}'
+    BEGIN
+      UPDATE parts SET catalog_status = 'draft', tracking_class = 'counted' WHERE id = '${part.id}';
+    END;
+  `);
+  try {
+    assert.throws(() => commitTransaction(db, admin, draft.id), (error: unknown) => {
+      assert.ok(error instanceof AppError);
+      assert.equal(error.code, 'catalog_not_approved');
+      return true;
+    });
+  } finally {
+    db.exec('DROP TRIGGER IF EXISTS flip_topup_part_for_gate');
+  }
+  assert.equal((db.one('SELECT status FROM maintenance_transactions WHERE id = ?', [draft.id]) as { status: string }).status, 'draft');
+  assert.equal((db.one('SELECT catalog_status FROM parts WHERE id = ?', [part.id]) as { catalog_status: string }).catalog_status, 'approved');
+  assert.equal((db.one('SELECT tracking_class FROM parts WHERE id = ?', [part.id]) as { tracking_class: string }).tracking_class, 'bulk');
+  assert.equal((db.one('SELECT COUNT(*) AS c FROM top_ups') as { c: number }).c, 0);
+  assert.equal((db.one(`SELECT COUNT(*) AS c FROM stock_movements WHERE movement_type = 'consume'`) as { c: number }).c, 0);
+  db.close();
 });
