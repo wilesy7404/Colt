@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { linkPartCategory } from '../src/component-work.ts';
+import { checksumTables, exportSnapshot, restoreSnapshot, type Snapshot } from '../src/backup.ts';
+import { createLooseComponent, linkPartCategory } from '../src/component-work.ts';
+import { openDatabase } from '../src/db.ts';
 import { AppError } from '../src/errors.ts';
-import { approveCatalogItem, createPart, setPartCatalogNumber } from '../src/inventory.ts';
-import { createRule, getRule, updateRule } from '../src/maintenance.ts';
+import { approveCatalogItem, createPart, onHand, recordStockMovement, setPartCatalogNumber } from '../src/inventory.ts';
+import { commitTransaction, createDraftTransaction, createRule, getRule, updateRule } from '../src/maintenance.ts';
 import { actor, api, login, tempDb, withServer } from './helpers.ts';
 
 const source = 'Test fixture approval. Not a real source.';
@@ -58,7 +60,7 @@ test('editing an approved part number resets approval to draft and keeps the old
   assert.equal(updated.catalogStatus, 'draft');
   assert.equal(updated.approvalSource, source);
   const audit = db.one(
-    `SELECT before_json, after_json FROM audit_records WHERE entity_id = ? AND action = 'part_updated' ORDER BY created_at DESC LIMIT 1`,
+    `SELECT before_json, after_json FROM audit_records WHERE entity_id = ? AND action = 'part_updated' ORDER BY rowid DESC LIMIT 1`,
     [part.id],
   ) as { before_json: string; after_json: string };
   const before = JSON.parse(audit.before_json) as { catalogStatus: string; approvalSource: string; catalogNumber: string };
@@ -190,4 +192,119 @@ test('a crew inventory request with an empty body is an audited 403', async () =
     assert.equal(actions.includes('stock_movement_rejected'), true);
     assert.equal(actions.includes('part_update_rejected'), true);
   });
+});
+
+function reseal(snapshot: Snapshot): Snapshot {
+  snapshot.checksum = checksumTables(snapshot.tables);
+  return snapshot;
+}
+
+test('restore refuses an approved part that has no part number and writes nothing', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const part = createPart(db, admin, {
+    catalogNumber: 'FIXTURE-NUMBER',
+    description: 'Fixture counted item',
+    unitOfMeasure: 'each',
+    category: 'spare',
+    reorderThreshold: null,
+    minimumQuantity: null,
+    desiredQuantity: null,
+    supplierName: '',
+    purchasingNotes: '',
+    kitKind: 'none',
+  });
+  approveCatalogItem(db, admin, part.id, source);
+  const snapshot = exportSnapshot(db);
+  const row = snapshot.tables.parts.find((item) => item.id === part.id);
+  assert.ok(row);
+  row.catalog_number = null;
+  const broken = reseal(structuredClone(snapshot));
+  const partsBefore = (db.one('SELECT COUNT(*) AS c FROM parts') as { c: number }).c;
+  const auditsBefore = (db.one('SELECT COUNT(*) AS c FROM audit_records') as { c: number }).c;
+  assert.throws(() => restoreSnapshot(db, broken, { actorUserId: null, note: 'missing number' }), (error: unknown) => {
+    assert.ok(error instanceof AppError);
+    assert.equal(error.code, 'catalog_number');
+    assert.match(error.message, /no part number/);
+    return true;
+  });
+  assert.equal((db.one('SELECT COUNT(*) AS c FROM parts') as { c: number }).c, partsBefore);
+  assert.equal((db.one('SELECT COUNT(*) AS c FROM audit_records') as { c: number }).c, auditsBefore);
+  assert.equal((db.one(`SELECT catalog_number FROM parts WHERE id = ?`, [part.id]) as { catalog_number: string }).catalog_number, 'FIXTURE-NUMBER');
+  const empty = openDatabase(':memory:');
+  assert.throws(() => restoreSnapshot(empty, broken, { actorUserId: null, note: 'missing number' }), (error: unknown) => {
+    assert.ok(error instanceof AppError);
+    assert.equal(error.code, 'catalog_number');
+    assert.match(error.message, /no part number/);
+    return true;
+  });
+  assert.equal((empty.one('SELECT COUNT(*) AS c FROM parts') as { c: number }).c, 0);
+  assert.equal((empty.one('SELECT COUNT(*) AS c FROM users') as { c: number }).c, 0);
+  empty.close();
+  db.close();
+});
+
+test('an unapproved catalog item cannot be consumed by generic maintenance work', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
+  const part = createPart(db, admin, {
+    catalogNumber: 'FIXTURE-CONSUME',
+    description: 'Fixture counted item',
+    unitOfMeasure: 'each',
+    category: 'spare',
+    reorderThreshold: null,
+    minimumQuantity: null,
+    desiredQuantity: null,
+    supplierName: '',
+    purchasingNotes: '',
+    kitKind: 'none',
+  });
+  linkPartCategory(db, admin, part.id, { categoryId: 'brake-pads' });
+  approveCatalogItem(db, admin, part.id, source);
+  recordStockMovement(db, admin, {
+    partId: part.id,
+    movementType: 'receive',
+    quantityDelta: 1,
+    notes: '',
+  });
+  const component = createLooseComponent(db, admin, { partId: part.id, physicalMark: 'fixture', notes: '' });
+  const rule = createRule(db, admin, {
+    ...ruleBody(part.id, 'vehicle'),
+    name: 'Fixture consume rule',
+    category: 'brake-pads',
+    action: 'replace',
+    ruleStatus: 'active',
+  });
+  db.run(`UPDATE parts SET catalog_status = 'draft' WHERE id = ?`, [part.id]);
+  const draft = createDraftTransaction(db, admin, {
+    idempotencyKey: 'unapproved-generic-consume',
+    vehicleId,
+    ruleId: rule.id,
+    kind: 'initial_installation',
+    payload: {
+      partId: part.id,
+      position: 'LF-pads',
+      quantity: 1,
+      componentId: component.id,
+      lapReading: 0,
+      engineHoursReading: null,
+      performedAt: new Date().toISOString(),
+      measurements: {},
+      signoffs: ['work_completed'],
+      notes: '',
+    },
+  });
+  const movements = (db.one('SELECT COUNT(*) AS c FROM stock_movements') as { c: number }).c;
+  assert.throws(() => commitTransaction(db, admin, draft.id), (error: unknown) => {
+    assert.ok(error instanceof AppError);
+    assert.equal(error.status, 409);
+    assert.equal(error.code, 'catalog_not_approved');
+    return true;
+  });
+  assert.equal(onHand(db, part.id), 1);
+  assert.equal((db.one('SELECT COUNT(*) AS c FROM stock_movements') as { c: number }).c, movements);
+  assert.equal((db.one('SELECT status FROM components WHERE id = ?', [component.id]) as { status: string }).status, 'in_stock');
+  assert.equal((db.one('SELECT status FROM maintenance_transactions WHERE id = ?', [draft.id]) as { status: string }).status, 'draft');
+  db.close();
 });

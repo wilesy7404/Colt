@@ -85,7 +85,13 @@ type Handler = (ctx: {
   body: unknown;
 }) => Promise<void> | void;
 
-type Route = { method: string; pattern: RegExp; keys: string[]; handler: Handler };
+type Route = {
+  method: string;
+  pattern: RegExp;
+  keys: string[];
+  handler: Handler;
+  admin?: { action: string; entityType: string; entity: 'id' | string; message: string };
+};
 
 export function createApp(db: Store): http.Server {
   const routes = buildRoutes();
@@ -96,10 +102,19 @@ export function createApp(db: Store): http.Server {
         serveStatic(url.pathname, res);
         return;
       }
-      const body = await readBody(req, url.pathname === '/api/admin/restore' ? 20_000_000 : 1_000_000);
-      const user = userFromToken(db, bearer(req));
       const match = matchRoute(routes, req.method ?? 'GET', url.pathname);
       if (!match) throw new AppError(404, 'That API route does not exist.', 'not_found');
+      const user = userFromToken(db, bearer(req));
+      const limit = url.pathname === '/api/admin/restore' ? 20_000_000 : 1_000_000;
+      if (match.route.admin && user && user.role !== 'administrator') {
+        try {
+          await discardBody(req, limit);
+        } catch (error) {
+          if (!isAppError(error) || error.status !== 413) throw error;
+        }
+        auditCrewForbidden(db, user, match.route, match.params);
+      }
+      const body = await readBody(req, limit);
       await match.route.handler({ db, req, res, url, params: match.params, user, body });
     } catch (error) {
       if (isAppError(error)) {
@@ -167,7 +182,7 @@ function buildRoutes(): Route[] {
           notes: optString(obj, 'notes'),
         }),
       });
-    }),
+    }, { action: 'vehicle_create_rejected', entityType: 'vehicle', entity: 'vehicles', message: 'Only an administrator can add vehicles.' }),
     route('GET', '/api/vehicles/:id/assessment', ({ db, res, user, params }) => {
       requireUser(user);
       send(res, 200, assessVehicle(db, params.id));
@@ -192,7 +207,7 @@ function buildRoutes(): Route[] {
           password: reqString(obj, 'password'),
         }),
       });
-    }),
+    }, { action: 'user_create_rejected', entityType: 'user', entity: 'users', message: 'Only an administrator can manage users.' }),
     route('GET', '/api/component-categories', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { categories: listCategories(db) });
@@ -211,7 +226,7 @@ function buildRoutes(): Route[] {
           description: optString(obj, 'description'),
         }),
       });
-    }),
+    }, { action: 'category_create_rejected', entityType: 'component_category', entity: 'categories', message: 'Only an administrator can add component categories.' }),
     route('GET', '/api/parts', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { parts: listParts(db) });
@@ -340,12 +355,12 @@ function buildRoutes(): Route[] {
     route('POST', '/api/maintenance-rules', ({ db, res, user, body }) => {
       const actor = requireUser(user);
       send(res, 201, { rule: createRule(db, actor, ruleWrite(asObject(body))) });
-    }),
+    }, { action: 'rule_create_rejected', entityType: 'maintenance_rule', entity: 'rules', message: 'Race-day users cannot create or change maintenance rules.' }),
     route('PATCH', '/api/maintenance-rules/:id', ({ db, res, user, body, params }) => {
       const actor = requireUser(user);
       const existing = mapRule(getRule(db, params.id));
       send(res, 200, { rule: updateRule(db, actor, params.id, ruleWrite(asObject(body), existing)) });
-    }),
+    }, { action: 'rule_update_rejected', entityType: 'maintenance_rule', entity: 'id', message: 'Race-day users cannot create or change maintenance rules.' }),
     route('GET', '/api/spec-values', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { specValues: listCurrentSpecs(db) });
@@ -463,7 +478,7 @@ function buildRoutes(): Route[] {
           }),
         ),
       });
-    }),
+    }, { action: 'event_create_rejected', entityType: 'event', entity: 'events', message: 'Only an administrator can configure events.' }),
     route('GET', '/api/defects', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { defects: camelize(listDefects(db)) });
@@ -590,7 +605,7 @@ function buildRoutes(): Route[] {
       if (actor.role !== 'administrator') throw new AppError(403, 'Only an administrator can restore a backup.', 'forbidden');
       const result = restoreSnapshot(db, body as Snapshot, { actorUserId: actor.id, note: 'HTTP restore' });
       send(res, 200, { ok: true, ...result });
-    }),
+    }, { action: 'restore_rejected', entityType: 'backup', entity: 'restore', message: 'Only an administrator can restore a backup.' }),
   ];
 }
 
@@ -715,7 +730,12 @@ function requireInventoryAdmin(db: Store, user: User | null, action: string, ent
   return actor;
 }
 
-function route(method: string, pathname: string, handler: Handler): Route {
+function route(
+  method: string,
+  pathname: string,
+  handler: Handler,
+  admin?: { action: string; entityType: string; entity: 'id' | string; message: string },
+): Route {
   const keys: string[] = [];
   const pattern = new RegExp(
     `^${pathname.replace(/:([A-Za-z]+)/g, (_, key) => {
@@ -723,7 +743,20 @@ function route(method: string, pathname: string, handler: Handler): Route {
       return '([^/]+)';
     })}$`,
   );
-  return { method, pattern, keys, handler };
+  return { method, pattern, keys, handler, admin };
+}
+
+function auditCrewForbidden(db: Store, user: User, route: Route, params: Record<string, string>): never {
+  const admin = route.admin;
+  if (!admin) throw new AppError(403, 'Only an administrator can do that.', 'forbidden');
+  audit(db, {
+    actorUserId: user.id,
+    action: admin.action,
+    entityType: admin.entityType,
+    entityId: admin.entity === 'id' ? params.id : admin.entity,
+    after: { status: 403 },
+  });
+  throw new AppError(403, admin.message, 'forbidden');
 }
 
 function matchRoute(routes: Route[], method: string, pathname: string): { route: Route; params: Record<string, string> } | null {
@@ -747,8 +780,8 @@ function bearer(req: http.IncomingMessage): string | null {
   return match?.[1]?.trim() ?? null;
 }
 
-async function readBody(req: http.IncomingMessage, limit: number): Promise<unknown> {
-  if (req.method === 'GET' || req.method === 'DELETE') return {};
+async function collectBody(req: http.IncomingMessage, limit: number): Promise<string | null> {
+  if (req.method === 'GET' || req.method === 'DELETE') return null;
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
@@ -757,9 +790,19 @@ async function readBody(req: http.IncomingMessage, limit: number): Promise<unkno
     if (size > limit) throw new AppError(413, 'Request body is too large.', 'payload_too_large');
     chunks.push(buffer);
   }
-  if (size === 0) return {};
+  if (size === 0) return null;
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function discardBody(req: http.IncomingMessage, limit: number): Promise<void> {
+  await collectBody(req, limit);
+}
+
+async function readBody(req: http.IncomingMessage, limit: number): Promise<unknown> {
+  const text = await collectBody(req, limit);
+  if (text === null) return {};
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    return JSON.parse(text);
   } catch {
     throw new AppError(400, 'Request body must be JSON.', 'json');
   }

@@ -215,6 +215,13 @@ export function validateSnapshotContents(snapshot: Snapshot): void {
   for (const [, quantity] of totals) {
     if (quantity < 0) throw new AppError(400, 'Restore would leave negative stock.', 'negative_stock');
   }
+  for (const part of snapshot.tables.parts) {
+    const status = part.catalog_status == null ? '' : String(part.catalog_status);
+    const number = part.catalog_number == null ? '' : String(part.catalog_number).trim();
+    if (status === 'approved' && !number) {
+      throw new AppError(400, 'An approved catalog item has no part number.', 'catalog_number');
+    }
+  }
 
   const transactions = new Map(snapshot.tables.maintenance_transactions.map((row) => [String(row.id), row]));
   for (const row of movements) {
