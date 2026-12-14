@@ -1,4 +1,5 @@
-import type { Store } from '../src/db.ts';
+import { migrate, migrationHooks, type Store } from '../src/db.ts';
+import type { InjectedVehicleNode } from '../src/component-tree-migrate.ts';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { createApp } from '../src/app.ts';
@@ -6,6 +7,20 @@ import { findUserByUsername, LOCAL_DEV_ADMIN_PASSWORD, LOCAL_DEV_CREW_PASSWORD, 
 import { prepareDatabase } from '../src/bootstrap.ts';
 import { approveCatalogItem, createKit, createPart } from '../src/inventory.ts';
 import { createRule, listVehicles, type StudWorkPayload } from '../src/maintenance.ts';
+
+export function migrateForTest(
+  db: Store,
+  options: { failAt?: (typeof migrationHooks)['failAt']; injectNode?: InjectedVehicleNode } = {},
+): void {
+  migrationHooks.failAt = options.failAt;
+  migrationHooks.injectNode = options.injectNode;
+  try {
+    migrate(db);
+  } finally {
+    migrationHooks.failAt = undefined;
+    migrationHooks.injectNode = undefined;
+  }
+}
 
 export function tempDb(): Store {
   const db = prepareDatabase(':memory:').db;

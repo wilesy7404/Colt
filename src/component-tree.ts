@@ -9,7 +9,7 @@ import {
   ownsInstallPosition,
 } from './component-tree-migrate.ts';
 import type { Store } from './db.ts';
-import { many, one, withTransaction } from './db.ts';
+import { many, one, rethrowSqlite, withTransaction } from './db.ts';
 import { AppError } from './errors.ts';
 import type { User } from './auth.ts';
 import type { OverallStatus } from './status.ts';
@@ -76,8 +76,6 @@ type TreeNode = {
   rollup: RollupWord;
   reasons: string[];
   label: string | null;
-  taggedCount: number;
-  untaggedCount: number;
   installed: {
     partId: string | null;
     description: string | null;
@@ -178,16 +176,6 @@ function buildTree(db: Store, vehicleId: string, includeRetired: boolean): TreeN
       rollup = notOk(worst([own, ...childWords]));
     }
     const install = installationFor(row, installs);
-    let tagged = 0;
-    let untagged = 0;
-    if (!excluded(row)) {
-      if (install?.component_id) untagged += 1;
-      if (install?.kit_id) untagged += 1;
-      for (const child of countedKids) {
-        tagged += child.taggedCount;
-        untagged += child.untaggedCount;
-      }
-    }
     return {
       id: row.id,
       vehicleId: row.vehicle_id,
@@ -205,8 +193,6 @@ function buildTree(db: Store, vehicleId: string, includeRetired: boolean): TreeN
       rollup,
       reasons,
       label,
-      taggedCount: tagged,
-      untaggedCount: untagged,
       installed: install
         ? {
             partId: install.part_id,
@@ -308,7 +294,6 @@ function samePayload(row: NodeRow, input: CreateNodeInput): boolean {
 }
 
 export function createVehicleNode(db: Store, actor: User, vehicleId: string, input: CreateNodeInput) {
-  requireVehicle(db, vehicleId);
   if (process.env.NODE_ENV === 'production' && input.stableKey.startsWith('SAMPLE-')) {
     throw new AppError(400, 'SAMPLE keys are not allowed in production.', 'validation');
   }
@@ -319,64 +304,69 @@ export function createVehicleNode(db: Store, actor: User, vehicleId: string, inp
   if (!input.displayName) throw new AppError(400, 'displayName is required.', 'validation');
   const shape = nodeShapeError({ kind: input.kind, position: input.position, stableKey: input.stableKey });
   if (shape) throw new AppError(400, shape, 'validation');
-  if (input.categoryId) {
-    const category = one(db, 'SELECT id FROM component_categories WHERE id = ?', [input.categoryId]);
-    if (!category) throw new AppError(400, 'categoryId was not found.', 'validation');
-  }
-  const existing = one<NodeRow>(
-    db,
-    'SELECT * FROM vehicle_nodes WHERE vehicle_id = ? AND stable_key = ?',
-    [vehicleId, input.stableKey],
-  );
-  if (existing) {
-    if (!samePayload(existing, input)) {
-      throw new AppError(409, 'A node with that stable key already exists with a different payload.', 'conflict');
-    }
-    return { created: false as const, node: getComponentNode(db, vehicleId, existing.id, true).node };
-  }
-  const id = nodeIdFor(vehicleId, input.stableKey);
-  assertParent(db, vehicleId, input.parentId, id);
-  const createdAt = new Date().toISOString();
-  withTransaction(db, () => {
-    db.run(
-      `INSERT INTO vehicle_nodes (
-        id, vehicle_id, parent_id, stable_key, kind, position, display_name, category_id, catalog_node_id,
-        fitment, wear_type, replaced_by_node_id, retired_at, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'unknown', 'unset', NULL, NULL, ?)`,
-      [
-        id,
-        vehicleId,
-        input.parentId,
-        input.stableKey,
-        input.kind,
-        input.position,
-        input.displayName,
-        input.categoryId,
-        createdAt,
-      ],
-    );
-    const seq = one<{ m: number }>(db, 'SELECT COALESCE(MAX(event_seq), 0) AS m FROM vehicle_node_events');
-    const after = {
-      stableKey: input.stableKey,
-      kind: input.kind,
-      position: input.position,
-      parentId: input.parentId,
-    };
-    db.run(
-      `INSERT INTO vehicle_node_events (
-        id, vehicle_node_id, event_type, event_seq, actor_user_id, system_generated, before_json, after_json, created_at
-      ) VALUES (?, ?, 'create', ?, ?, 0, NULL, ?, ?)`,
-      [crypto.randomUUID(), id, Number(seq?.m ?? 0) + 1, actor.id, JSON.stringify(after), createdAt],
-    );
-    audit(db, {
-      actorUserId: actor.id,
-      action: 'vehicle_node_created',
-      entityType: 'vehicle_node',
-      entityId: id,
-      after,
+  try {
+    return withTransaction(db, () => {
+      requireVehicle(db, vehicleId);
+      if (input.categoryId) {
+        const category = one(db, 'SELECT id FROM component_categories WHERE id = ?', [input.categoryId]);
+        if (!category) throw new AppError(400, 'categoryId was not found.', 'validation');
+      }
+      const existing = one<NodeRow>(
+        db,
+        'SELECT * FROM vehicle_nodes WHERE vehicle_id = ? AND stable_key = ?',
+        [vehicleId, input.stableKey],
+      );
+      if (existing) {
+        if (!samePayload(existing, input)) {
+          throw new AppError(409, 'A node with that stable key already exists with a different payload.', 'conflict');
+        }
+        return { created: false as const, node: getComponentNode(db, vehicleId, existing.id, true).node };
+      }
+      const id = nodeIdFor(vehicleId, input.stableKey);
+      assertParent(db, vehicleId, input.parentId, id);
+      const createdAt = new Date().toISOString();
+      db.run(
+        `INSERT INTO vehicle_nodes (
+          id, vehicle_id, parent_id, stable_key, kind, position, display_name, category_id, catalog_node_id,
+          fitment, wear_type, replaced_by_node_id, retired_at, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'unknown', 'unset', NULL, NULL, ?)`,
+        [
+          id,
+          vehicleId,
+          input.parentId,
+          input.stableKey,
+          input.kind,
+          input.position,
+          input.displayName,
+          input.categoryId,
+          createdAt,
+        ],
+      );
+      const seq = one<{ m: number }>(db, 'SELECT COALESCE(MAX(event_seq), 0) AS m FROM vehicle_node_events');
+      const after = {
+        stableKey: input.stableKey,
+        kind: input.kind,
+        position: input.position,
+        parentId: input.parentId,
+      };
+      db.run(
+        `INSERT INTO vehicle_node_events (
+          id, vehicle_node_id, event_type, event_seq, actor_user_id, system_generated, before_json, after_json, created_at
+        ) VALUES (?, ?, 'create', ?, ?, 0, NULL, ?, ?)`,
+        [crypto.randomUUID(), id, Number(seq?.m ?? 0) + 1, actor.id, JSON.stringify(after), createdAt],
+      );
+      audit(db, {
+        actorUserId: actor.id,
+        action: 'vehicle_node_created',
+        entityType: 'vehicle_node',
+        entityId: id,
+        after,
+      });
+      return { created: true as const, node: getComponentNode(db, vehicleId, id, true).node };
     });
-  });
-  return { created: true as const, node: getComponentNode(db, vehicleId, id, true).node };
+  } catch (error) {
+    rethrowSqlite(error);
+  }
 }
 
 function kindBlocked(db: Store, node: NodeRow): boolean {

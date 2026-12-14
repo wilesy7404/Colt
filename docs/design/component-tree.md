@@ -1,6 +1,6 @@
 # Component tree
 
-Status: design only. This file adds no tables, routes, seeds, or migrations. The running schema is version 8 (`SCHEMA_VERSION` in `src/db.ts`). Version 7 is the inventory ledger. Version 8 is checklist closeout, fluid top-ups, and safety-check defects.
+Status: the running schema is version 9 (`SCHEMA_VERSION` in `src/db.ts`). Version 7 is the inventory ledger. Version 8 is checklist closeout, fluid top-ups, and safety-check defects. Version 9 is the component tree. A version 8 file stays at version 8 until `npm run migrate`.
 
 The car is a 2003 Nissan 350Z. A later 3D view can tap a system and expand it. This document is the data and API contract for that tree. It does not choose a renderer, mesh, or coordinate. The software still does not certify the car.
 
@@ -190,7 +190,7 @@ A migration or other system action stores `actor_user_id` null. Domain rows that
 
 ## 4. Migration path
 
-Master is version 8 (`src/db.ts:9`). The tree upgrade is version 9. It accepts a version 8 file. Container tracking is not given a schema number on this design.
+The running schema is version 9 (`src/db.ts`). The tree upgrade is version 9. It accepts a version 8 file only through `npm run migrate`, after a backup copy. Startup does not apply it. Container tracking is not given a schema number on this design.
 
 One `withTransaction`, same shape as the version 7 upgrade (`upgradeFrom7` in `src/db.ts`). `schema_meta.schema_version` and `PRAGMA user_version` change together at the end, in `finishMigration`. A `failAt` injection throws before that write. SQLite rolls the transaction back. Tests assert the prior version, the absent new table, and unchanged prior rows, then migrate successfully. An unknown version is refused.
 
@@ -241,7 +241,7 @@ Reads require a signed-in user, same as component-status. Writes that change the
 
 | Method | Path | Who |
 | --- | --- | --- |
-| `GET` | `/api/cars/:id/components?depth=` | Any signed-in user. `depth` defaults to 1. Larger than the cap is a 400. Retired nodes are omitted unless `includeRetired=1`. Each node includes own status, rollup, tagged and untagged counts, and the installed part, component, kit, or stock unit when one exists. |
+| `GET` | `/api/cars/:id/components?depth=` | Any signed-in user. `depth` defaults to 1. Larger than the cap is a 400. Retired nodes are omitted unless `includeRetired=1`. Each node includes own status, rollup, and the installed part, component, kit, or stock unit when one exists. `taggedCount` and `untaggedCount` are not in this payload; they come with tags. |
 | `GET` | `/api/cars/:id/components/:nodeId` | The node, its rollup, and its children. |
 | `GET` | `/api/cars/:id/components/:nodeId/history` | The union in section 3. |
 | `GET` | `/api/defects?vehicleNodeId=` | Existing defect list, filtered. `GET` on the node returns the same rows. |
@@ -422,7 +422,7 @@ Assign, move, retire, and the CSV are administrator actions. A race-day user may
 
 ## 10. Counts beside the rollup
 
-Each node returns `taggedCount` and `untaggedCount`, computed on read, same as status.
+Each node will return `taggedCount` and `untaggedCount`, computed on read, same as status, once tags exist. This schema does not return those counts yet.
 
 The count is over physical subjects installed on live nodes in the subtree: `components`, sealed `kits`, and `stock_units`. A node with no physical subject is neither tagged nor untagged. Tagged means an active tag (`retired_at` null). Untagged means a subject with no active tag.
 
@@ -634,7 +634,7 @@ Pit and check still require a signed-in user before the body is parsed. A missin
 
 ## Limitations
 
-- This branch is a design note. Schema version 8 is unchanged. `data/local/` is not gitignored by this commit.
+- Schema version 9 is the component tree. A version 8 file stays at version 8 until `npm run migrate`. `data/local/` is not gitignored by the design note; the repository gitignore does ignore `data/local/`.
 - Rollup `ok` and a green parent are not a statement that the car is safe to race. `removed`, `not_fitted`, and `replaced` are never shown as `ok`.
 - The sample tree and the section 8 build are fictional. They must not be loaded as this car.
 - Part numbers and brands in this file are placeholders (`SAMPLE-OEM-000`, `SAMPLE-BRAND`, `SAMPLE-PN-000`). No interval, torque, capacity, or maintenance date is in the sample. The seeded stud rule and lug-nut spec value stay where they are.

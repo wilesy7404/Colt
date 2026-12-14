@@ -45,6 +45,6 @@ export class SqliteStore implements Store {
   }
 }
 
-export function openSqlite(dbPath: string): SqliteStore {
-  return new SqliteStore(new DatabaseSync(dbPath));
+export function openSqlite(dbPath: string, options?: { readOnly?: boolean }): SqliteStore {
+  return new SqliteStore(new DatabaseSync(dbPath, { readOnly: options?.readOnly === true }));
 }

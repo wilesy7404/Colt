@@ -18,12 +18,13 @@ type ListedNode = {
   position: NodePosition | null;
   kind: NodeKind;
   displayName: string;
+  categoryId?: string;
 };
 
 // Section 13, L side only. The other side is generated. Do not add rows that are not in that list.
 const LISTED: ListedNode[] = [
   { stableKey: 'engine', parentKey: null, position: null, kind: 'system', displayName: 'Engine' },
-  { stableKey: 'engine.oil', parentKey: 'engine', position: null, kind: 'fluid', displayName: 'Engine oil' },
+  { stableKey: 'engine.oil', parentKey: 'engine', position: null, kind: 'fluid', displayName: 'Engine oil', categoryId: 'engine-oil' },
   { stableKey: 'engine.oil-filter', parentKey: 'engine', position: null, kind: 'slot', displayName: 'Oil filter' },
   { stableKey: 'engine.belts', parentKey: 'engine', position: null, kind: 'slot', displayName: 'Belts' },
   { stableKey: 'engine.pulleys', parentKey: 'engine', position: null, kind: 'slot', displayName: 'Pulleys' },
@@ -76,6 +77,7 @@ function otherSide(row: ListedNode): ListedNode {
     position: row.position === 'LF' ? 'RF' : 'RR',
     kind: row.kind,
     displayName: row.displayName.replace(' L', ' R'),
+    categoryId: row.categoryId,
   };
 }
 
@@ -185,12 +187,16 @@ export function seedVehicleTree(db: Store, vehicleId: string): void {
   for (const node of serviceableNodes()) {
     const id = nodeIdFor(vehicleId, node.stableKey);
     const parentId = node.parentKey ? nodeIdFor(vehicleId, node.parentKey) : null;
+    const categoryId =
+      node.categoryId && db.one('SELECT id FROM component_categories WHERE id = ?', [node.categoryId])
+        ? node.categoryId
+        : null;
     db.run(
       `INSERT INTO vehicle_nodes (
         id, vehicle_id, parent_id, stable_key, kind, position, display_name, category_id, catalog_node_id,
         fitment, wear_type, replaced_by_node_id, retired_at, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, 'unknown', 'unset', NULL, NULL, ?)`,
-      [id, vehicleId, parentId, node.stableKey, node.kind, node.position, node.displayName, createdAt],
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'unknown', 'unset', NULL, NULL, ?)`,
+      [id, vehicleId, parentId, node.stableKey, node.kind, node.position, node.displayName, categoryId, createdAt],
     );
     const after = {
       stableKey: node.stableKey,
@@ -267,6 +273,46 @@ function linkInstallations(db: Store): void {
     }
     db.run(`UPDATE installations SET vehicle_node_id = NULL, legacy_position = 1 WHERE id = ?`, [row.id]);
   }
+}
+
+export function migrationBlockers(db: Store): string[] {
+  const problems: string[] = [];
+  if (db.one("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'spec_values'")) {
+    const roots = db.many<{ value_key: string; c: number }>(
+      `SELECT value_key, COUNT(*) AS c FROM spec_values WHERE supersedes_id IS NULL GROUP BY value_key HAVING COUNT(*) > 1`,
+    );
+    for (const row of roots) problems.push(`spec_values.value_key '${row.value_key}' has ${row.c} rows with supersedes_id NULL.`);
+    const duplicates = db.many<{ supersedes_id: string; c: number }>(
+      `SELECT supersedes_id, COUNT(*) AS c FROM spec_values WHERE supersedes_id IS NOT NULL GROUP BY supersedes_id HAVING COUNT(*) > 1`,
+    );
+    for (const row of duplicates) problems.push(`spec_values.supersedes_id '${row.supersedes_id}' is used by ${row.c} rows.`);
+  }
+  if (db.one("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'installations'")) {
+    const rows = db.many<{ id: string; position: string; status: string; category_id: string | null }>(
+      `SELECT i.id AS id, i.position AS position, i.status AS status, COALESCE(cp.category_id, kp.category_id) AS category_id
+       FROM installations i
+       LEFT JOIN components c ON c.id = i.component_id
+       LEFT JOIN parts cp ON cp.id = c.part_id
+       LEFT JOIN kits k ON k.id = i.kit_id
+       LEFT JOIN parts kp ON kp.id = k.part_id`,
+    );
+    for (const row of rows) {
+      const mapped = INSTALL_POSITION_MAP.find((entry) => entry.position === row.position);
+      if (mapped) {
+        if (mapped.categoryId && row.category_id !== mapped.categoryId) {
+          problems.push(`installation ${row.id} at position ${row.position} is not category ${mapped.categoryId}.`);
+        }
+        continue;
+      }
+      if (row.status !== 'active') continue;
+      if (LEGACY_STUD_SLOT.test(row.position)) {
+        problems.push(`active installation ${row.id} still uses legacy stud slot '${row.position}'.`);
+      } else {
+        problems.push(`active installation ${row.id} at position '${row.position}' is not in the component-tree position map.`);
+      }
+    }
+  }
+  return problems;
 }
 
 function assertSpecChain(db: Store): void {

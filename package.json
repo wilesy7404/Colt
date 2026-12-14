@@ -11,6 +11,7 @@
     "test": "node --disable-warning=ExperimentalWarning --test --test-reporter=spec test/*.test.ts",
     "backup:export": "node --disable-warning=ExperimentalWarning src/backup-cli.ts export",
     "backup:restore": "node --disable-warning=ExperimentalWarning src/backup-cli.ts restore",
-    "password": "node --disable-warning=ExperimentalWarning src/password-cli.ts"
+    "password": "node --disable-warning=ExperimentalWarning src/password-cli.ts",
+    "migrate": "node --disable-warning=ExperimentalWarning src/migrate-cli.ts"
   }
 }

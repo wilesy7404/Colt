@@ -125,7 +125,12 @@ export function createApp(db: Store): http.Server {
           throw new AppError(401, 'Sign in is required.', 'unauthorized');
         }
         if (user.role !== 'administrator') {
-          await discardBody(req, limit);
+          try {
+            await discardBody(req, limit);
+          } catch (error) {
+            if (isAppError(error) && error.status === 413) auditCrewForbidden(db, user, match.route, match.params);
+            throw error;
+          }
           auditCrewForbidden(db, user, match.route, match.params);
         }
       }

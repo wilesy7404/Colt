@@ -7,11 +7,11 @@ import { test } from 'node:test';
 import { seedUsersAndVehicle } from '../src/auth.ts';
 import { seedComponentCategories } from '../src/categories.ts';
 import { changeNodeKind, createVehicleNode, type CreateNodeInput } from '../src/component-tree.ts';
-import { nodeIdFor, serviceableNodes } from '../src/component-tree-migrate.ts';
+import { INSTALL_POSITION_MAP, nodeIdFor, serviceableNodes } from '../src/component-tree-migrate.ts';
 import { migrate, openDatabase, openUnmigrated, SCHEMA_VERSION, type Store } from '../src/db.ts';
 import { AppError } from '../src/errors.ts';
 import { seedProvenance } from '../src/provenance.ts';
-import { actor, api, login, withServer } from './helpers.ts';
+import { actor, api, login, migrateForTest, withServer } from './helpers.ts';
 
 function schemaVersion(db: Store): string {
   return (db.one(`SELECT value FROM schema_meta WHERE key = 'schema_version'`) as { value: string }).value;
@@ -172,7 +172,7 @@ test('a version 8 seed migrates to the section 13 tree and a second migrate is a
     display_name: node.displayName,
     fitment: 'unknown',
     wear_type: 'unset',
-    category_id: null,
+    category_id: node.categoryId ?? null,
     catalog_node_id: null,
   }));
   expected.sort((a, b) => a.stable_key.localeCompare(b.stable_key));
@@ -266,19 +266,19 @@ for (const item of [
   {
     name: 'a bad kind',
     prepare: (_db: Store) => undefined,
-    run: (db: Store) => migrate(db, { injectNode: { stableKey: 'SAMPLE-bad-kind', kind: 'not-a-kind', position: null } }),
+    run: (db: Store) => migrateForTest(db, { injectNode: { stableKey: 'SAMPLE-bad-kind', kind: 'not-a-kind', position: null } }),
     message: /CHECK constraint failed/,
   },
   {
     name: 'a hub with NULL position',
     prepare: (_db: Store) => undefined,
-    run: (db: Store) => migrate(db, { injectNode: { stableKey: 'SAMPLE-null-hub', kind: 'hub', position: null } }),
+    run: (db: Store) => migrateForTest(db, { injectNode: { stableKey: 'SAMPLE-null-hub', kind: 'hub', position: null } }),
     message: /CHECK constraint failed/,
   },
   {
     name: 'a .l key with NULL position',
     prepare: (_db: Store) => undefined,
-    run: (db: Store) => migrate(db, { injectNode: { stableKey: 'SAMPLE-pair.l', kind: 'slot', position: null } }),
+    run: (db: Store) => migrateForTest(db, { injectNode: { stableKey: 'SAMPLE-pair.l', kind: 'slot', position: null } }),
     message: /CHECK constraint failed/,
   },
   {
