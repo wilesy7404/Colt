@@ -1,6 +1,6 @@
 # Test plan — Colton's Race Team Maintenance System
 
-This is the acceptance plan for the rebuild of the maintenance and inventory system for the team's 2004 Nissan 350Z (NASA and SCCA road racing).
+This is the acceptance plan for the rebuild of the maintenance and inventory system for the team's 2003 Nissan 350Z (NASA and SCCA road racing).
 
 The current `index.html` prototype is a throwaway. These tests are written against `PROJECT_HANDOFF.md`. They do not describe that prototype, and a pass on the prototype does not count.
 
@@ -52,7 +52,7 @@ Use this setup unless a case says otherwise. None of these names are real Nissan
 
 - The garage has no demo data in the real car's records.
 - Two accounts exist: one Admin, one Race-day user. No other roles.
-- The car is the team's 2004 Nissan 350Z. History starts empty.
+- The car is the team's 2003 Nissan 350Z. History starts empty.
 - Catalog item: `TEST-STUD-SET`, described as a test wheel-stud set, sealed, five studs.
 - Two kits on the shelf: `TEST-KIT-001` and `TEST-KIT-002`. Both sealed, five studs each, both the test catalog item.
 - One component for the wheel under test, ID `TEST-WHEEL-STUDS`. The wheel position is whichever position the tester selects and then keeps using.

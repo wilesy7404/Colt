@@ -3,6 +3,7 @@
 *.sqlite*
 backups/
 data/archive/
+data/local/
 data/pre-restore/
 *.backup.json
 node_modules/

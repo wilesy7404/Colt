@@ -2,7 +2,7 @@
 
 Status: documentation only. This is the stack-agnostic contract for race-team inventory and for the stock a completed maintenance transaction consumes.
 
-Vehicle and use: one-car team, 2004 Nissan 350Z, NASA and SCCA road-course events. The inventory covers consumables and spares. Wheel studs are one catalog item in that inventory, not the whole model. Snapped wheel studs remain a known safety-critical failure mode. Records start empty. Historical maintenance is not invented to fill the system.
+Vehicle and use: one-car team, 2003 Nissan 350Z, NASA and SCCA road-course events. The inventory covers consumables and spares. Wheel studs are one catalog item in that inventory, not the whole model. Snapped wheel studs remain a known safety-critical failure mode. Records start empty. Historical maintenance is not invented to fill the system.
 
 Sources: `PROJECT_HANDOFF.md` and `README.md`. Owner decisions dated 2026-10-25 are cited as Owner decision, 2026-10-25 (relayed by Sarg). Where a fact is still missing, the value is **UNKNOWN** or **admin-set**. UNKNOWN means the team must supply it from a verified source. It does not mean zero, and it does not mean healthy. Admin-set means the stored value exists only after an admin enters it. This spec does not ship a placeholder.
 
@@ -358,7 +358,7 @@ One policy per catalog item. Every quantity is null until an admin sets it, exce
 
 ### 7.8 `Vehicle`, `Location`, `ServiceBaseline`, `AuditEvent`
 
-`Vehicle` is one car: 2004 Nissan 350Z. VIN and competition number are UNKNOWN. Do not invent them.
+`Vehicle` is one car: 2003 Nissan 350Z. VIN and competition number are UNKNOWN. Do not invent them.
 
 `Location` has an admin-set name and a kind `shop`, `transport`, `event`, or `other`. Names are UNKNOWN until entered.
 
