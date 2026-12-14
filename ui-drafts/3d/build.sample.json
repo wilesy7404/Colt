@@ -1,0 +1,7 @@
+{
+  "parts": [
+    { "id": "suspension", "variant": "aftermarket", "label": "Coilover" },
+    { "id": "brakes", "variant": "aftermarket", "label": "Plain vented rotor" },
+    { "id": "pads", "variant": "aftermarket", "label": "Performance pad" }
+  ]
+}

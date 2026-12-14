@@ -1,6 +1,6 @@
 # 3D pre-race and telemetry draft
 
-A static prototype of two race-day screens for a stylized 2004 Nissan 350Z. There is no build step and no backend.
+A static prototype of two race-day screens for a stylized 2003 Nissan 350Z. There is no build step and no backend.
 
 ## Open it
 
@@ -36,7 +36,9 @@ Telemetry numbers are a short demo loop. Each card says SAMPLE, and the header s
 
 The page loads a GLB. `model-config.js` points at `models/local/car.glb` first. That folder is gitignored. A later Sketchfab file may live only there and must never be committed. If it is missing, the page loads `models/placeholder-350z.glb` and shows PLACEHOLDER MODEL. If that file also fails, it builds a coupe in code and shows a note.
 
-The placeholder is a processed copy of the vevalabs 350Z. The body is a silver ghost shell, about 30% opacity, with a dark `#111` fresnel rim so the silhouette reads on white. Red `#E10600` is reserved for the selected part. Inside are a tube cage, stock 18 in wheels and vented brakes, a longitudinal V6, three unlabeled fluid fills, and coilovers. The wheels use the confirmed stock sizes and are not shown as numbers in the UI. The engine, coilovers, arms, and cage are visual representations, not specs. A faint SAMPLE livery uses the DM Racing mark. See `LIVERY-NEEDED.md` for the real stickers.
+The placeholder is a processed copy of the vevalabs 350Z. The body is a silver ghost shell, about 30% opacity, with a dark `#111` fresnel rim so the silhouette reads on white. Red `#E10600` is reserved for the selected part. Inside are a tube cage, a stripped cockpit, stock 18 in wheels, plain-face vented brakes, a longitudinal V6, and three unlabeled fluid fills. The wheels use the confirmed stock sizes and are not shown as numbers in the UI. The engine, suspension, arms, and cage are visual representations, not specs. A faint SAMPLE livery uses the DM Racing mark. See `LIVERY-NEEDED.md` for the real stickers.
+
+`build.sample.json` is a fictional setup. Each optional part has `variant` of `factory` or `aftermarket` and an optional display label. The page tries `models/local/build.json` first (gitignored, same rule as the local livery) and falls back to the sample. `?build=sample` forces the sample file. Factory suspension is a strut and spring. Aftermarket suspension is a coilover: threaded body, adjustable perch, and a pillow-ball top mount. Arms, links, and sway bars stay the same shape either way. Both brake variants use a plain-face vented rotor, not drilled or slotted, and a factory-style caliper. An aftermarket pad is only a different compound color.
 
 On load the model is normalized: the configured forward axis is turned to +X, up is turned to +Y, the length is scaled to 4.3 m, the car is centered on x and z, and the lowest point is placed on y = 0. The placeholder faces +X. `model-config.js` holds a per-file name map for materials and anchors. Defaults match `Body`, `Glass`, `Tire`, `Rim`, `Wheel_*`, and `Brake_Caliper_*`, and tolerate extra prefixes. Facing the nose, +Z is on the viewer's left, which is the car's right. The car's left is -Z. `Wheel_0_1` is the left front.
 

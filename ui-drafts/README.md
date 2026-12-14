@@ -6,7 +6,7 @@
 
 That opens the preview in a browser from the file on disk. Nothing else needs to be installed, and no server is required.
 
-Static phone-first mockups for a one-car team (2004 Nissan 350Z, NASA/SCCA). These pages are drawings for review. They do not save data, and they do not calculate maintenance. Links and scripts use relative paths only.
+Static phone-first mockups for a one-car team (2003 Nissan 350Z, NASA/SCCA). These pages are drawings for review. They do not save data, and they do not calculate maintenance. Links and scripts use relative paths only.
 
 Display type is Bebas Neue and the text is Josefin Sans. Both are OFL and sit under `fonts/`, so the preview works from disk with no network. If a font file is missing, the pages fall back to a condensed system face and a geometric sans.
 
@@ -26,7 +26,7 @@ The old prototype lives under `archive/prototype/`. These drafts do not modify i
 
 The index and the bottom nav lead with these five:
 
-1. Car overview — `overview.html`. The 2004 Nissan 350Z is the top of the screen, with one overall status chip. Brakes expands to pads, rotors, and fluid. Fluids and oils, tires, suspension, engine and drivetrain, and wheels and studs are separate sections. One chip per item. Missing data is Unknown. The header shows the DM Racing wordmark.
+1. Car overview — `overview.html`. The 2003 Nissan 350Z is the top of the screen, with one overall status chip. Brakes expands to pads, rotors, and fluid. Fluids and oils, tires, suspension, engine and drivetrain, and wheels and studs are separate sections. One chip per item. Missing data is Unknown. The header shows the DM Racing wordmark.
 2. Event prep — `event-prep.html`. Checklist. A critical defect blocks the screen.
 3. Session — `session-log.html`. Laps and engine hours are separate fields. A blank is not zero.
 4. Defects — `defects.html`. Report, triage, resolve. Only an admin can close a critical defect. Resolve still needs linked work or an inspection.

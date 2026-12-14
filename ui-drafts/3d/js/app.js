@@ -85,10 +85,14 @@ function projectSpan(cam, vw, vh) {
 }
 
 function safeFrame(phone, open) {
+  document.body.classList.toggle('pin-layout', stage.clientWidth < 600 && mode === 'pre');
   const vw = Math.max(1, stage.clientWidth);
   const vh = Math.max(1, stage.clientHeight);
   const stageBox = stage.getBoundingClientRect();
-  const top = phone ? (open ? 96 : 108) : 48;
+  let top = phone ? 12 : 8;
+  const crumbBox = crumb.getBoundingClientRect();
+  const crumbBottom = crumbBox.bottom - stageBox.top;
+  if (crumbBottom > 0 && crumbBottom < vh * 0.45) top = Math.max(top, crumbBottom + 6);
   let bottom = vh - 12;
   let left = phone ? 8 : 16;
   let right = vw - (phone ? 8 : 16);
@@ -111,8 +115,9 @@ function fitOrbit(azimuth, elevation, phone, open) {
   const frame = safeFrame(phone, open);
   const fov = phone ? 30 : 26;
   const aspect = frame.vw / frame.vh;
-  const wide = phone ? 0.98 : 0.7;
-  let tall = phone && !open ? 0.98 : 0.94;
+  const narrow = frame.vw < 600;
+  const wide = narrow ? 0.84 : (phone ? 0.9 : 0.7);
+  let tall = narrow && !open && mode !== 'tel' ? 0.84 : (phone && !open ? 0.9 : 0.94);
   if (phone && !open && mode === 'tel') tall = 0.48;
   const maxW = Math.max(40, (frame.right - frame.left) * wide);
   const maxH = Math.max(40, (frame.bottom - frame.top) * tall);
@@ -203,6 +208,32 @@ for (const line of PANEL_FOOTER) {
 }
 
 const tags = PARTS.map((part) => makeTag(part));
+const pinHost = document.getElementById('pins');
+const chipHost = document.getElementById('chips');
+const pinMarks = PARTS.map((part, index) => {
+  const n = index + 1;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'pin';
+  btn.dataset.part = part.id;
+  const dot = document.createElement('i');
+  dot.className = `dot ${DOT[part.status].key}`;
+  btn.append(dot, document.createTextNode(String(n)));
+  btn.addEventListener('click', () => openPart(part.id));
+  pinHost.append(btn);
+  const chip = document.createElement('button');
+  chip.type = 'button';
+  chip.className = 'chip';
+  chip.dataset.part = part.id;
+  const chipDot = document.createElement('i');
+  chipDot.className = `dot ${DOT[part.status].key}`;
+  const num = document.createElement('b');
+  num.textContent = String(n);
+  chip.append(chipDot, num, document.createTextNode(` ${part.tag}`));
+  chip.addEventListener('click', () => openPart(part.id));
+  chipHost.append(chip);
+  return { partId: part.id, el: btn };
+});
 const readouts = PARTS.filter((part) => part.corner).map((part) => makeReadout(part));
 const leaderLines = new Map();
 const leaderRay = new THREE.Raycaster();
@@ -443,6 +474,16 @@ function closePart() {
   if (backTo && typeof backTo.focus === 'function') backTo.focus();
 }
 
+function buildCaption(partId) {
+  const parts = sceneBits && sceneBits.model && sceneBits.model.build && sceneBits.model.build.parts;
+  if (!parts) return '';
+  const ids = partId === 'suspension' ? ['suspension'] : ['lf', 'rf', 'lr', 'rr'].includes(partId) ? ['brakes', 'pads'] : [];
+  return ids.map((id) => {
+    const hit = parts.find((item) => item.id === id);
+    return hit && hit.label ? hit.label : '';
+  }).filter(Boolean).join(' · ');
+}
+
 function showPanel(part) {
   returnFocus = document.activeElement;
   panelTitle.textContent = part.title;
@@ -450,6 +491,12 @@ function showPanel(part) {
   panelCounts.textContent = `Checks ${part.counts.checks} · No data ${part.counts.noData} · Defects ${part.counts.defects}`;
   crumb.textContent = `Car › ${part.crumb}`;
   panelRows.replaceChildren();
+  const buildLine = buildCaption(part.id);
+  if (buildLine) {
+    const note = document.createElement('p');
+    note.textContent = buildLine;
+    panelRows.append(note);
+  }
   for (const group of part.groups) {
     if (group.label) {
       const heading = document.createElement('h3');
@@ -605,7 +652,8 @@ async function startWebGL() {
   const span = bounds.getSize(new THREE.Vector3());
   const reach = 0.5 * Math.hypot(span.x, span.y, span.z);
   controls.minDistance = Math.max(0.6, reach * 0.45);
-  controls.maxDistance = reach * 4.5;
+  // Phone fit pulls back past 4.5 radii so the whole car sits inside the free area.
+  controls.maxDistance = reach * 10;
 
   sceneBits = { camera, controls, rig, yaw, model, renderer, corners: model.corners, editAnchors, floor, shadow };
   applyPose(viewPose(isoView(stage.clientWidth < 800)));
@@ -689,6 +737,7 @@ async function startWebGL() {
     else clearLeaders();
     if (mode === 'tel') paintSamples(sampleT);
     frames += 1;
+    if (frames === 1) canvas.classList.add('is-shown');
     if (frames === 3) window.__ready = true;
     window.__eyeY = camera.position.y;
     placeModelNote();
@@ -706,6 +755,18 @@ async function startWebGL() {
   window.__pose = (azimuth, elevation, distance) => {
     const pose = orbitPose(distance || 7.2, azimuth, elevation, [0, 0.55, 0]);
     applyPose(viewPose(pose));
+    kick();
+  };
+  window.__look = (px, py, pz, tx, ty, tz) => {
+    glide = null;
+    viewName = 'custom';
+    camera.position.set(px, py, pz);
+    controls.target.set(tx, ty, tz);
+    camera.lookAt(controls.target);
+    const wanted = camera.position.distanceTo(controls.target);
+    controls.minDistance = Math.min(controls.minDistance, Math.max(0.35, wanted * 0.92));
+    controls.update();
+    kick();
   };
 }
 
@@ -820,10 +881,74 @@ const PHONE_TEL = {
 };
 const LEFT_PARTS = new Set(['lf', 'lr', 'suspension', 'fluids']);
 
+function pinLayout(rect) {
+  return rect.width < 600 && mode === 'pre';
+}
+
+const PIN_FACE = {
+  lf: new THREE.Vector3(0, 0, -1),
+  rf: new THREE.Vector3(0, 0, 1),
+  lr: new THREE.Vector3(0, 0, -1),
+  rr: new THREE.Vector3(0, 0, 1),
+  engine: new THREE.Vector3(0, 1, 0),
+  coolant: new THREE.Vector3(0, 1, 0),
+  'brake-fluid': new THREE.Vector3(0, 1, 0),
+  oil: new THREE.Vector3(0, 1, 0),
+  kill: new THREE.Vector3(0, 0, -1),
+  fire: new THREE.Vector3(0, 0, -1),
+  'tow-front': new THREE.Vector3(1, 0, 0),
+  'tow-rear': new THREE.Vector3(-1, 0, 0),
+};
+
+function pinFacesAway(partId, anchorWorld, camera) {
+  const face = PIN_FACE[partId];
+  if (!face || !sceneBits) return false;
+  const faceWorld = face.clone().transformDirection(sceneBits.model.group.matrixWorld);
+  return camera.position.clone().sub(anchorWorld).dot(faceWorld) < -0.05;
+}
+
+function pinBlocked(camera, anchorWorld, partId, dist) {
+  const direction = anchorWorld.clone().sub(camera.position);
+  if (direction.lengthSq() < 1e-6) return true;
+  leaderRay.set(camera.position, direction.normalize());
+  leaderRay.far = Math.max(0.05, dist - 0.06);
+  const hits = leaderRay.intersectObject(sceneBits.model.group, true);
+  return hits.some((hit) => hit.object.userData?.inner && hit.object.userData.part !== partId);
+}
+
+function layoutPins(camera, anchors, world, ndc, forward, rect) {
+  for (const item of tags) item.el.hidden = true;
+  for (const item of readouts) item.el.hidden = true;
+  for (const pin of pinMarks) {
+    const anchor = anchors[pin.partId];
+    if (!anchor) {
+      pin.el.hidden = true;
+      continue;
+    }
+    anchor.getWorldPosition(world);
+    const anchorWorld = world.clone();
+    const behind = anchorWorld.clone().sub(camera.position).dot(forward) <= 0.05;
+    ndc.copy(anchorWorld).project(camera);
+    const dist = anchorWorld.distanceTo(camera.position);
+    const show = !behind && ndc.z < 1 && ndc.z > -1 && !pinFacesAway(pin.partId, anchorWorld, camera) && !pinBlocked(camera, anchorWorld, pin.partId, dist);
+    pin.el.hidden = !show;
+    if (!show) continue;
+    pin.el.style.left = `${(ndc.x * 0.5 + 0.5) * rect.width}px`;
+    pin.el.style.top = `${(-ndc.y * 0.5 + 0.5) * rect.height}px`;
+  }
+}
+
 function layoutLabels(camera, anchors, world, ndc, forward) {
   const rect = stage.getBoundingClientRect();
   camera.getWorldDirection(forward);
   const phone = rect.width < 800;
+  const narrow = rect.width < 600;
+  document.body.classList.toggle('pin-layout', narrow && mode === 'pre');
+  if (narrow && mode === 'pre') {
+    layoutPins(camera, anchors, world, ndc, forward, rect);
+    clearLeaders();
+    return;
+  }
   const shown = mode === 'pre' ? tags : readouts;
   for (const item of tags) item.el.hidden = mode !== 'pre';
   for (const item of readouts) item.el.hidden = mode !== 'tel';
@@ -850,7 +975,8 @@ function layoutLabels(camera, anchors, world, ndc, forward) {
     item.el.style.left = `${item.x}px`;
     item.el.style.top = `${item.y}px`;
   }
-  drawLeaders(shown);
+  if (narrow) clearLeaders();
+  else drawLeaders(shown);
 }
 
 function placeModelNote() {

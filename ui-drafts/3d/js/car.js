@@ -1,4 +1,4 @@
-// Solid low-poly 2004 Nissan 350Z. No badges, no edge lines.
+// Solid low-poly 2003 Nissan 350Z. No badges, no edge lines.
 // Scene space: +X nose, +Y up, +Z left side. Right-handed.
 // Length 4.3 m, width about 1.81 m, height about 1.28 m.
 // Wheelbase 2.65 m. Front track 1.535 m, rear track 1.545 m.

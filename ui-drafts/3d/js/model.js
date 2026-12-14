@@ -1,7 +1,7 @@
 import { GLTFLoader } from '../vendor/addons/loaders/GLTFLoader.js';
 import { modelConfig, profileFor } from '../model-config.js';
 import { createCar } from './car.js';
-import { dressGhost, loadLiveryPack } from './ghost.js';
+import { dressGhost, loadBuild, loadLiveryPack } from './ghost.js';
 import { normalizeRoot } from './normalize.js';
 
 const BUDGET = modelConfig.triangleBudget || 150000;
@@ -154,6 +154,7 @@ export async function loadRaceCar(THREE, anchorDoc, edit) {
   normalizeRoot(THREE, group, { ...axes, targetLength: modelConfig.targetLength });
   const matte = typeof location !== 'undefined' && new URLSearchParams(location.search).get('matte') === '1';
   let bound;
+  let buildDoc = null;
   let focus = (partId) => setFocus(THREE, group, partId);
   if (!procedural && matte) {
     const gray = new THREE.MeshStandardMaterial({ color: 0xdedede, roughness: 0.7, metalness: 0 });
@@ -165,7 +166,8 @@ export async function loadRaceCar(THREE, anchorDoc, edit) {
     const params = typeof location !== 'undefined' ? new URLSearchParams(location.search) : new URLSearchParams();
     const shell = 'silver';
     const pack = await loadLiveryPack(params.get('livery'));
-    const dressed = dressGhost(THREE, group, anchorDoc, { shell, pack });
+    buildDoc = await loadBuild(params.get('build'));
+    const dressed = dressGhost(THREE, group, anchorDoc, { shell, pack, build: buildDoc });
     bound = dressed;
     focus = dressed.setFocus;
   } else {
@@ -189,6 +191,7 @@ export async function loadRaceCar(THREE, anchorDoc, edit) {
     procedural,
     triangles,
     corners: restCorners(THREE, group),
+    build: buildDoc,
     setFocus: focus,
   };
 }
