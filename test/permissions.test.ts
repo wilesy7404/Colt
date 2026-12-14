@@ -145,6 +145,93 @@ test('race-day users cannot export, create parts, kits, stock, events, vehicles,
   });
 });
 
+test('a crew 400 or 413 on an admin route is an audited 403 before the body is parsed', async () => {
+  await withServer(async ({ base }) => {
+    const adminToken = await login(base, 'admin');
+    const crewToken = await login(base, 'crew');
+    const vehiclesBefore = await api(base, adminToken, 'GET', '/api/vehicles');
+    const usersBefore = await api(base, adminToken, 'GET', '/api/users');
+
+    const malformedUser = await fetch(`${base}/api/users`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${crewToken}` },
+      body: '{',
+    });
+    const malformedUserBody = await malformedUser.json() as { error: string };
+    assert.equal(malformedUser.status, 403);
+    assert.equal(malformedUserBody.error, 'forbidden');
+
+    const emptyVehicle = await api(base, crewToken, 'POST', '/api/vehicles', {});
+    assert.equal(emptyVehicle.status, 403);
+    assert.equal(emptyVehicle.body.error, 'forbidden');
+
+    const malformedRule = await fetch(`${base}/api/maintenance-rules`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${crewToken}` },
+      body: '{',
+    });
+    assert.equal(malformedRule.status, 403);
+
+    const malformedCategory = await fetch(`${base}/api/component-categories`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${crewToken}` },
+      body: '{',
+    });
+    assert.equal(malformedCategory.status, 403);
+
+    const oversized = await fetch(`${base}/api/events`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${crewToken}` },
+      body: 'x'.repeat(1_000_001),
+    });
+    const oversizedBody = await oversized.json() as { error: string };
+    assert.equal(oversized.status, 403);
+    assert.equal(oversizedBody.error, 'forbidden');
+
+    const malformedRestore = await fetch(`${base}/api/admin/restore`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${crewToken}` },
+      body: '{',
+    });
+    assert.equal(malformedRestore.status, 403);
+
+    const adminMalformed = await fetch(`${base}/api/users`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${adminToken}` },
+      body: '{',
+    });
+    const adminMalformedBody = await adminMalformed.json() as { error: string };
+    assert.equal(adminMalformed.status, 400);
+    assert.equal(adminMalformedBody.error, 'json');
+
+    const adminOversized = await fetch(`${base}/api/events`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${adminToken}` },
+      body: 'x'.repeat(1_000_001),
+    });
+    const adminOversizedBody = await adminOversized.json() as { error: string };
+    assert.equal(adminOversized.status, 413);
+    assert.equal(adminOversizedBody.error, 'payload_too_large');
+
+    const usersAfter = await api(base, adminToken, 'GET', '/api/users');
+    const vehiclesAfter = await api(base, adminToken, 'GET', '/api/vehicles');
+    assert.equal(usersAfter.body.users.length, usersBefore.body.users.length);
+    assert.equal(vehiclesAfter.body.vehicles.length, vehiclesBefore.body.vehicles.length);
+    const audit = await api(base, adminToken, 'GET', '/api/audit-records');
+    const actions = audit.body.auditRecords.map((row: { action: string }) => row.action);
+    for (const action of [
+      'user_create_rejected',
+      'vehicle_create_rejected',
+      'rule_create_rejected',
+      'category_create_rejected',
+      'event_create_rejected',
+      'restore_rejected',
+    ]) {
+      assert.equal(actions.includes(action), true, action);
+    }
+  });
+});
+
 test('only an administrator can close a critical defect', async () => {
   await withServer(async ({ base }) => {
     const adminToken = await login(base, 'admin');

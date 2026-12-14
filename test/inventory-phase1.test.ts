@@ -462,7 +462,7 @@ test('serialized returns happen once per cycle as used, and a pending corner is 
     removalReasonDetail: 'Off again',
   });
   const secondConsume = db.one(
-    `SELECT id FROM stock_movements WHERE stock_unit_id = ? AND movement_type = 'consume' ORDER BY created_at DESC LIMIT 1`,
+    `SELECT id FROM stock_movements WHERE stock_unit_id = ? AND movement_type = 'consume' ORDER BY rowid DESC LIMIT 1`,
     [received.unit.id],
   ) as { id: string };
   assert.equal(codeOf(() => returnStock(db, admin, {
