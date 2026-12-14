@@ -62,7 +62,8 @@ export function linkPartCategory(
     throw new AppError(400, 'That tracking class does not match the category.', 'validation');
   }
   const trackingChanged = (part.tracking_class ?? null) !== trackingClass;
-  const resetApproval = trackingChanged && part.catalog_status === 'approved';
+  const categoryChanged = (part.category_id ?? null) !== category.id;
+  const resetApproval = (trackingChanged || categoryChanged) && part.catalog_status === 'approved';
   const nextStatus = resetApproval ? 'draft' : part.catalog_status;
   const updatedAt = nowIso();
   try {

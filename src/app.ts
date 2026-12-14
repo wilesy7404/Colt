@@ -85,7 +85,13 @@ type Handler = (ctx: {
   body: unknown;
 }) => Promise<void> | void;
 
-type Route = { method: string; pattern: RegExp; keys: string[]; handler: Handler };
+type Route = {
+  method: string;
+  pattern: RegExp;
+  keys: string[];
+  handler: Handler;
+  admin?: { action: string; entity: 'id' | 'stock' | 'catalog' };
+};
 
 export function createApp(db: Store): http.Server {
   const routes = buildRoutes();
@@ -96,10 +102,23 @@ export function createApp(db: Store): http.Server {
         serveStatic(url.pathname, res);
         return;
       }
-      const body = await readBody(req, url.pathname === '/api/admin/restore' ? 20_000_000 : 1_000_000);
-      const user = userFromToken(db, bearer(req));
       const match = matchRoute(routes, req.method ?? 'GET', url.pathname);
       if (!match) throw new AppError(404, 'That API route does not exist.', 'not_found');
+      const user = userFromToken(db, bearer(req));
+      const limit = url.pathname === '/api/admin/restore' ? 20_000_000 : 1_000_000;
+      if (match.route.admin && user && user.role !== 'administrator') {
+        await discardBody(req, limit);
+        const entityId = match.route.admin.entity === 'id' ? match.params.id : match.route.admin.entity;
+        audit(db, {
+          actorUserId: user.id,
+          action: match.route.admin.action,
+          entityType: 'part',
+          entityId,
+          after: { status: 403 },
+        });
+        throw new AppError(403, 'Only an administrator can change inventory.', 'forbidden');
+      }
+      const body = await readBody(req, limit);
       await match.route.handler({ db, req, res, url, params: match.params, user, body });
     } catch (error) {
       if (isAppError(error)) {
@@ -226,7 +245,7 @@ function buildRoutes(): Route[] {
           trackingClass: trackingClass || undefined,
         }),
       });
-    }),
+    }, { action: 'part_tracking_rejected', entity: 'id' }),
     route('POST', '/api/parts', ({ db, res, user, body }) => {
       const actor = requireInventoryAdmin(db, user, 'part_create_rejected', 'catalog');
       const obj = asObject(body);
@@ -248,12 +267,12 @@ function buildRoutes(): Route[] {
           kitKind,
         }),
       });
-    }),
+    }, { action: 'part_create_rejected', entity: 'catalog' }),
     route('POST', '/api/parts/:id/approve', ({ db, res, user, params, body }) => {
       const actor = requireInventoryAdmin(db, user, 'catalog_approve_rejected', params.id);
       const obj = asObject(body);
       send(res, 200, { part: approveCatalogItem(db, actor, params.id, reqString(obj, 'approvalSource')) });
-    }),
+    }, { action: 'catalog_approve_rejected', entity: 'id' }),
     route('GET', '/api/kits', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { kits: listKits(db) });
@@ -269,7 +288,7 @@ function buildRoutes(): Route[] {
           notes: optString(obj, 'notes'),
         }),
       });
-    }),
+    }, { action: 'kit_receive_rejected', entity: 'catalog' }),
     route('POST', '/api/kits/:id/open', ({ db, res, user, params }) => {
       const actor = requireUser(user);
       send(res, 200, { kit: openKit(db, actor, params.id) });
@@ -302,12 +321,12 @@ function buildRoutes(): Route[] {
           }),
         ),
       });
-    }),
+    }, { action: 'stock_movement_rejected', entity: 'stock' }),
     route('PATCH', '/api/parts/:id', ({ db, res, user, body, params }) => {
       const actor = requireInventoryAdmin(db, user, 'part_update_rejected', params.id);
       const obj = asObject(body);
       send(res, 200, { part: setPartCatalogNumber(db, actor, params.id, reqString(obj, 'catalogNumber')) });
-    }),
+    }, { action: 'part_update_rejected', entity: 'id' }),
     route('GET', '/api/components', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { components: camelize(listComponents(db)) });
@@ -324,7 +343,7 @@ function buildRoutes(): Route[] {
           }),
         ),
       });
-    }),
+    }, { action: 'component_create_rejected', entity: 'catalog' }),
     route('GET', '/api/installations', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { installations: camelize(listInstallations(db)) });
@@ -715,7 +734,12 @@ function requireInventoryAdmin(db: Store, user: User | null, action: string, ent
   return actor;
 }
 
-function route(method: string, pathname: string, handler: Handler): Route {
+function route(
+  method: string,
+  pathname: string,
+  handler: Handler,
+  admin?: { action: string; entity: 'id' | 'stock' | 'catalog' },
+): Route {
   const keys: string[] = [];
   const pattern = new RegExp(
     `^${pathname.replace(/:([A-Za-z]+)/g, (_, key) => {
@@ -723,7 +747,7 @@ function route(method: string, pathname: string, handler: Handler): Route {
       return '([^/]+)';
     })}$`,
   );
-  return { method, pattern, keys, handler };
+  return { method, pattern, keys, handler, admin };
 }
 
 function matchRoute(routes: Route[], method: string, pathname: string): { route: Route; params: Record<string, string> } | null {
@@ -747,8 +771,8 @@ function bearer(req: http.IncomingMessage): string | null {
   return match?.[1]?.trim() ?? null;
 }
 
-async function readBody(req: http.IncomingMessage, limit: number): Promise<unknown> {
-  if (req.method === 'GET' || req.method === 'DELETE') return {};
+async function collectBody(req: http.IncomingMessage, limit: number): Promise<string | null> {
+  if (req.method === 'GET' || req.method === 'DELETE') return null;
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
@@ -757,9 +781,19 @@ async function readBody(req: http.IncomingMessage, limit: number): Promise<unkno
     if (size > limit) throw new AppError(413, 'Request body is too large.', 'payload_too_large');
     chunks.push(buffer);
   }
-  if (size === 0) return {};
+  if (size === 0) return null;
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function discardBody(req: http.IncomingMessage, limit: number): Promise<void> {
+  await collectBody(req, limit);
+}
+
+async function readBody(req: http.IncomingMessage, limit: number): Promise<unknown> {
+  const text = await collectBody(req, limit);
+  if (text === null) return {};
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    return JSON.parse(text);
   } catch {
     throw new AppError(400, 'Request body must be JSON.', 'json');
   }
