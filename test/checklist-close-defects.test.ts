@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { assessVehicle } from '../src/assessment.ts';
+import { componentStatus } from '../src/component-status.ts';
 import {
   abandonChecklistRun,
   addChecklistItem,
@@ -16,6 +17,7 @@ import {
   createDraftTransaction,
   createEvent,
   createRule,
+  listDefects,
   recordSession,
   resolveDefect,
 } from '../src/maintenance.ts';
@@ -186,6 +188,12 @@ function proveClose(kind: 'complete' | 'abandon') {
   assert.equal(defects[0].checklist_run_item_id, safetyItem.id);
   assert.equal(defects[0].component_id, linked.id);
   assert.equal(defects[0].status, 'open');
+  const stored = db.prepare(`SELECT reported_by_user_id, system_generated FROM defects WHERE id = ?`).get(defects[0].id) as {
+    reported_by_user_id: string | null;
+    system_generated: number;
+  };
+  assert.equal(stored.reported_by_user_id, closer.id);
+  assert.equal(stored.system_generated, 0);
   assert.equal(
     (db.prepare(`SELECT COUNT(*) AS c FROM defects WHERE component_id = ?`).get(other.id) as { c: number }).c,
     0,
@@ -334,5 +342,47 @@ test('a lifecycle event with a null user and system_generated 0 is rejected', ()
     (db.prepare(`SELECT COUNT(*) AS c FROM checklist_run_events WHERE id IN ('evt-null', 'evt-both')`).get() as { c: number }).c,
     0,
   );
+  db.close();
+});
+
+test('a defect reporter is null only when the system flag is set, and reads show system', () => {
+  const db = tempDb();
+  const { admin, vehicleId, linked } = readyCar(db);
+  const { run } = failedGrid(db, admin, vehicleId, linked.id, 'defect-flag');
+  const now = new Date().toISOString();
+  assert.throws(
+    () =>
+      db.prepare(
+        `INSERT INTO defects (
+          id, vehicle_id, location_note, severity, notes, status, reported_by_user_id, system_generated, reported_at
+        ) VALUES ('def-null', ?, 'LF', 'critical', 'Missing reporter', 'open', NULL, 0, ?)`,
+      ).run(vehicleId, now),
+    /CHECK constraint failed/,
+  );
+  assert.throws(
+    () =>
+      db.prepare(
+        `INSERT INTO defects (
+          id, vehicle_id, location_note, severity, notes, status, reported_by_user_id, system_generated, reported_at
+        ) VALUES ('def-both', ?, 'LF', 'critical', 'Named system', 'open', ?, 1, ?)`,
+      ).run(vehicleId, admin.id, now),
+    /CHECK constraint failed/,
+  );
+  db.prepare(
+    `INSERT INTO defects (
+      id, vehicle_id, component_id, location_note, severity, notes, status, reported_by_user_id, system_generated, reported_at,
+      checklist_run_id
+    ) VALUES ('def-system', ?, ?, 'Pedal', 'critical', 'Opened by migration', 'open', NULL, 1, ?, ?)`,
+  ).run(vehicleId, linked.id, now, run.id);
+  const listed = listDefects(db).find((defect) => defect.id === 'def-system');
+  assert.ok(listed);
+  assert.equal(listed.reported_by_user_id, null);
+  assert.equal(listed.system_generated, 1);
+  assert.equal(listed.reporter, 'system');
+  assert.equal(JSON.stringify(listed).includes(admin.id), false);
+  const status = componentStatus(db, vehicleId);
+  const shown = status.areas.flatMap((area) => area.entries).flatMap((entry) => entry.defects).find((defect) => defect.id === 'def-system');
+  assert.ok(shown);
+  assert.equal(shown.reporter, 'system');
   db.close();
 });

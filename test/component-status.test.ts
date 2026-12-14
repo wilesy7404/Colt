@@ -192,7 +192,12 @@ test('component status is derived from installations, assessment, defects, and t
   const withReview = componentStatus(db, vehicleId);
   const reviewPad = withReview.areas.find((area) => area.corner === 'LF')?.entries.find((entry) => entry.id === component.id);
   assert.ok(reviewPad);
-  assert.equal(reviewPad.defects.some((defect) => defect.id === review.id && defect.text === 'Edge chip' && defect.severity === 'needs_review'), true);
+  assert.equal(
+    reviewPad.defects.some(
+      (defect) => defect.id === review.id && defect.text === 'Edge chip' && defect.severity === 'needs_review' && defect.reporter === admin.id,
+    ),
+    true,
+  );
 
   const unnamed = reportDefect(db, admin, {
     vehicleId,

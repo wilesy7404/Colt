@@ -405,20 +405,33 @@ test('a version 6 database keeps the newest in-progress run and opens defects fo
     assert.equal(audit.actor_user_id, null);
     assert.equal(JSON.parse(audit.after_json).reason, 'migration: duplicate active run');
   }
-  const failDefect = three.one(`SELECT id, notes, component_id, checklist_run_id, checklist_run_item_id, severity FROM defects WHERE checklist_run_id = 'run-a'`) as {
+  const failDefect = three.one(
+    `SELECT id, notes, component_id, checklist_run_id, checklist_run_item_id, severity, reported_by_user_id, system_generated
+     FROM defects WHERE checklist_run_id = 'run-a'`,
+  ) as {
     id: string;
     notes: string;
     component_id: string | null;
     checklist_run_id: string;
     checklist_run_item_id: string;
     severity: string;
+    reported_by_user_id: string | null;
+    system_generated: number;
   };
   assert.equal(failDefect.severity, 'critical');
   assert.equal(failDefect.notes, 'Safety-critical checklist item failed.');
   assert.equal(failDefect.component_id, null);
   assert.equal(failDefect.checklist_run_item_id, 'ri-run-a');
-  const pendingDefect = three.one(`SELECT id, notes FROM defects WHERE checklist_run_id = 'run-b'`) as { id: string; notes: string };
+  assert.equal(failDefect.reported_by_user_id, null);
+  assert.equal(failDefect.system_generated, 1);
+  assert.equal(JSON.stringify(failDefect).includes('user-6'), false);
+  const pendingDefect = three.one(
+    `SELECT id, notes, reported_by_user_id, system_generated FROM defects WHERE checklist_run_id = 'run-b'`,
+  ) as { id: string; notes: string; reported_by_user_id: string | null; system_generated: number };
   assert.equal(pendingDefect.notes, 'safety check not completed');
+  assert.equal(pendingDefect.reported_by_user_id, null);
+  assert.equal(pendingDefect.system_generated, 1);
+  assert.equal(JSON.stringify(pendingDefect).includes('user-6'), false);
   for (const defect of [failDefect, pendingDefect]) {
     const defectAudit = three.one(
       `SELECT actor_user_id, after_json FROM audit_records WHERE entity_id = ? AND action = 'defect_reported'`,

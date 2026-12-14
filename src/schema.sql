@@ -337,13 +337,16 @@ CREATE TABLE defects (
   severity TEXT NOT NULL CHECK (severity IN ('needs_review', 'critical', 'safety_critical')),
   notes TEXT NOT NULL,
   status TEXT NOT NULL CHECK (status IN ('open', 'resolved')) DEFAULT 'open',
-  reported_by_user_id TEXT NOT NULL REFERENCES users(id),
+  reported_by_user_id TEXT REFERENCES users(id),
+  system_generated INTEGER NOT NULL DEFAULT 0 CHECK (system_generated IN (0, 1)),
   reported_at TEXT NOT NULL,
   resolved_at TEXT,
   resolution_notes TEXT NOT NULL DEFAULT '',
   checklist_run_id TEXT,
   checklist_run_item_id TEXT,
-  idempotency_key TEXT
+  idempotency_key TEXT,
+  CHECK (reported_by_user_id IS NOT NULL OR system_generated = 1),
+  CHECK (system_generated = 0 OR reported_by_user_id IS NULL)
 );
 
 -- One revision per row. Editing a value inserts a new revision; old rows stay.

@@ -355,6 +355,7 @@ function closeChecklistRun(
       openChecklistCloseDefects(db, {
         actorUserId: actor.id,
         reportedByUserId: actor.id,
+        systemGenerated: false,
         runId,
         vehicleId: run.vehicle_id,
         closeKey,

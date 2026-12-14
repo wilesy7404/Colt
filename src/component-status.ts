@@ -23,6 +23,7 @@ type DefectRow = {
   severity: string;
   notes: string;
   location_note: string;
+  reported_by_user_id: string | null;
 };
 
 type InspectionRow = {
@@ -52,6 +53,7 @@ export type ComponentStatusDefect = {
   id: string;
   severity: string;
   text: string;
+  reporter: string;
 };
 
 export type ComponentStatusEntry = {
@@ -85,7 +87,7 @@ export function componentStatus(db: Store, vehicleId: string) {
   );
   const defects = many<DefectRow>(
     db,
-    `SELECT id, component_id, severity, notes, location_note
+    `SELECT id, component_id, severity, notes, location_note, reported_by_user_id
      FROM defects WHERE vehicle_id = ? AND status = 'open'`,
     [vehicleId],
   );
@@ -194,6 +196,7 @@ function entry(
       id: defect.id,
       severity: defect.severity,
       text: defect.notes.trim() || defect.location_note,
+      reporter: defect.reported_by_user_id ?? 'system',
     }))
     .sort((a, b) => a.id.localeCompare(b.id));
   const blocksReadiness =

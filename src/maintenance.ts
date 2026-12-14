@@ -1351,8 +1351,9 @@ export function reportDefect(
   withTransaction(db, () => {
     db.run(
       `INSERT INTO defects (
-        id, vehicle_id, component_id, category_id, location_note, severity, notes, status, reported_by_user_id, reported_at, resolved_at, resolution_notes
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, NULL, '')`,
+        id, vehicle_id, component_id, category_id, location_note, severity, notes, status,
+        reported_by_user_id, system_generated, reported_at, resolved_at, resolution_notes
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, 0, ?, NULL, '')`,
     [id, input.vehicleId, input.componentId, input.categoryId, input.locationNote.trim(), input.severity, input.notes.trim(), actor.id, reportedAt]);
     audit(db, {
       actorUserId: actor.id,
@@ -1362,7 +1363,12 @@ export function reportDefect(
       after: { severity: input.severity },
     });
   });
-  return one(db, 'SELECT * FROM defects WHERE id = ?', [id]);
+  return presentDefect(one(db, 'SELECT * FROM defects WHERE id = ?', [id]));
+}
+
+function presentDefect<T extends { reported_by_user_id: string | null } | undefined>(row: T): T extends undefined ? undefined : T & { reporter: string } {
+  if (!row) return undefined as T extends undefined ? undefined : T & { reporter: string };
+  return { ...row, reporter: row.reported_by_user_id ?? 'system' };
 }
 
 export function resolveDefect(db: Store, actor: User, id: string, resolutionNotes: string) {
@@ -1389,11 +1395,13 @@ export function resolveDefect(db: Store, actor: User, id: string, resolutionNote
       after: { severity: defect.severity, status: 'resolved' },
     });
   });
-  return one(db, 'SELECT * FROM defects WHERE id = ?', [id]);
+  return presentDefect(one(db, 'SELECT * FROM defects WHERE id = ?', [id]));
 }
 
 export function listDefects(db: Store) {
-  return many(db, 'SELECT * FROM defects ORDER BY reported_at DESC');
+  return many<{ reported_by_user_id: string | null }>(db, 'SELECT * FROM defects ORDER BY reported_at DESC').map((row) =>
+    presentDefect(row),
+  );
 }
 
 export function getVehicle(db: Store, id: string) {

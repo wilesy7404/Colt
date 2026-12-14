@@ -750,12 +750,7 @@ function upgradeFrom6(db: Store, options: MigrateOptions = {}): void {
       SELECT RAISE(ABORT, 'top-up history is append-only');
     END
   `);
-  const defectColumns = db.many<{ name: string }>('PRAGMA table_info(defects)');
-  if (!defectColumns.some((column) => column.name === 'checklist_run_id')) {
-    db.exec('ALTER TABLE defects ADD COLUMN checklist_run_id TEXT');
-    db.exec('ALTER TABLE defects ADD COLUMN checklist_run_item_id TEXT');
-    db.exec('ALTER TABLE defects ADD COLUMN idempotency_key TEXT');
-  }
+  rebuildDefectsForClose(db);
   abandonDuplicateActiveRuns(db);
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_checklist_one_active_per_template_vehicle
@@ -1056,7 +1051,8 @@ function abandonDuplicateActiveRuns(db: Store): void {
       );
       openChecklistCloseDefects(db, {
         actorUserId: null,
-        reportedByUserId: run.created_by_user_id,
+        reportedByUserId: null,
+        systemGenerated: true,
         runId: run.id,
         vehicleId: run.vehicle_id,
         closeKey,
@@ -1064,6 +1060,53 @@ function abandonDuplicateActiveRuns(db: Store): void {
       });
     }
   }
+}
+
+function rebuildDefectsForClose(db: Store): void {
+  db.exec('DROP TRIGGER IF EXISTS defects_no_delete');
+  db.exec(`
+    CREATE TABLE defects_v7 (
+      id TEXT PRIMARY KEY,
+      vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
+      component_id TEXT REFERENCES components(id),
+      category_id TEXT REFERENCES component_categories(id),
+      location_note TEXT NOT NULL,
+      severity TEXT NOT NULL CHECK (severity IN ('needs_review', 'critical', 'safety_critical')),
+      notes TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('open', 'resolved')) DEFAULT 'open',
+      reported_by_user_id TEXT REFERENCES users(id),
+      system_generated INTEGER NOT NULL DEFAULT 0 CHECK (system_generated IN (0, 1)),
+      reported_at TEXT NOT NULL,
+      resolved_at TEXT,
+      resolution_notes TEXT NOT NULL DEFAULT '',
+      checklist_run_id TEXT,
+      checklist_run_item_id TEXT,
+      idempotency_key TEXT,
+      CHECK (reported_by_user_id IS NOT NULL OR system_generated = 1),
+      CHECK (system_generated = 0 OR reported_by_user_id IS NULL)
+    )
+  `);
+  db.exec(`
+    INSERT INTO defects_v7 (
+      id, vehicle_id, component_id, category_id, location_note, severity, notes, status,
+      reported_by_user_id, system_generated, reported_at, resolved_at, resolution_notes,
+      checklist_run_id, checklist_run_item_id, idempotency_key
+    )
+    SELECT
+      id, vehicle_id, component_id, category_id, location_note, severity, notes, status,
+      reported_by_user_id, 0, reported_at, resolved_at, resolution_notes,
+      NULL, NULL, NULL
+    FROM defects
+  `);
+  db.exec('DROP TABLE defects');
+  db.exec('ALTER TABLE defects_v7 RENAME TO defects');
+  db.exec(`
+    CREATE TRIGGER defects_no_delete
+    BEFORE DELETE ON defects
+    BEGIN
+      SELECT RAISE(ABORT, 'defect history cannot be deleted');
+    END
+  `);
 }
 
 function rebuildSpecValues(db: Store): void {
