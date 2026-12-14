@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { assessVehicle } from '../src/assessment.ts';
 import { createApp } from '../src/app.ts';
 import { seedUsersAndVehicle } from '../src/auth.ts';
 import { prepareDatabase } from '../src/bootstrap.ts';
-import { SCHEMA_VERSION, migrate, newId, openDatabase, openUnmigrated, type Store } from '../src/db.ts';
+import { SCHEMA_VERSION, createTriggers, dropTriggers, migrate, newId, openDatabase, openUnmigrated, type Store } from '../src/db.ts';
 import { createPart, setPartCatalogNumber } from '../src/inventory.ts';
 import { createDraftTransaction, createRule, listRules, recordInspection, commitTransaction } from '../src/maintenance.ts';
 import {
@@ -52,12 +54,13 @@ type LugRow = {
   decision_label: string;
   supersedes_id: string | null;
   created_by_user_id: string;
+  created_at: string;
 };
 
 function lugRows(db: Store): LugRow[] {
   return db.many<LugRow>(
     `SELECT id, revision, value_text, unit, source_type, source, approved_by, approved_on,
-            decision_label, supersedes_id, created_by_user_id
+            decision_label, supersedes_id, created_by_user_id, created_at
      FROM spec_values WHERE value_key = 'lug_nut_torque' ORDER BY revision`,
   );
 }
@@ -91,6 +94,7 @@ function assertFreshLugLiterals(v1: LugRow, v2: LugRow): void {
   assert.equal(v2.unit, 'ft-lb');
   assert.equal(v2.source_type, 'owner manual');
   assert.equal(v2.supersedes_id, v1.id);
+  assert.equal(v2.created_at > v1.created_at, true);
   const v2Display = derivedDisplay(v2.value_text, v2.unit);
   assert.equal(v2Display?.valueText, '108');
   assert.equal(v2Display?.unit, 'N·m');
@@ -116,6 +120,20 @@ function insertHistoricalV1(db: Store): void {
       decision_label, supersedes_id, created_by_user_id, created_at
     ) VALUES (?, 'lug_nut_torque', 'v1', '80', 'ft-lb', 'owner manual', ?, 'Colton Wiles', '2026-10-25', 'Colton decision 2026-10-25', NULL, ?, ?)`,
     [newId(), V1_SOURCE, admin.id, createdAt],
+  );
+}
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+function wheelStudRuleIds(db: Store): string[] {
+  return (db.many(`SELECT id FROM maintenance_rules WHERE procedure_source = ? ORDER BY id`, [WHEEL_STUD_PROCEDURE_SOURCE]) as { id: string }[]).map(
+    (row) => row.id,
+  );
+}
+
+function auditSnapshot(db: Store): { id: string; action: string; entity_type: string; entity_id: string; after_json: string | null }[] {
+  return db.many(
+    `SELECT id, action, entity_type, entity_id, after_json FROM audit_records ORDER BY id`,
   );
 }
 
@@ -460,6 +478,154 @@ test('an omitted decisionLabel copies the previous one, and a non-string is a 40
     assert.equal(copiedRow?.decision_label, 'Colton decision 2026-10-25');
     assert.equal(copiedRow?.supersedes_id, lugRows(db).find((row) => row.revision === 'v1')?.id);
   });
+});
+
+test('seeding fills only the missing wheel-stud rule or the missing lug revisions, then stays put', () => {
+  const specOnly = tempDb();
+  const specBefore = lugRows(specOnly);
+  assert.equal(specBefore.length, 2);
+  specOnly.run(`DELETE FROM maintenance_rules WHERE procedure_source = ?`, [WHEEL_STUD_PROCEDURE_SOURCE]);
+  assert.equal(wheelStudRuleIds(specOnly).length, 0);
+  seedProvenance(specOnly);
+  assert.equal(wheelStudRuleIds(specOnly).length, 1);
+  assert.deepEqual(lugRows(specOnly), specBefore);
+  const rulesAfterSpec = wheelStudRuleIds(specOnly);
+  seedProvenance(specOnly);
+  assert.deepEqual(lugRows(specOnly), specBefore);
+  assert.deepEqual(wheelStudRuleIds(specOnly), rulesAfterSpec);
+  specOnly.close();
+
+  const ruleOnly = tempDb();
+  const ruleBefore = wheelStudRuleIds(ruleOnly);
+  assert.equal(ruleBefore.length, 1);
+  const specIds = lugRows(ruleOnly).map((row) => row.id);
+  dropTriggers(ruleOnly);
+  ruleOnly.run(`DELETE FROM spec_values WHERE value_key = 'lug_nut_torque'`);
+  ruleOnly.run(`DELETE FROM audit_records WHERE entity_id IN (${specIds.map(() => '?').join(', ')})`, specIds);
+  createTriggers(ruleOnly);
+  assert.equal(lugRows(ruleOnly).length, 0);
+  seedProvenance(ruleOnly);
+  const seeded = lugRows(ruleOnly);
+  assert.equal(seeded.length, 2);
+  const seededV1 = seeded.find((row) => row.revision === 'v1');
+  const seededV2 = seeded.find((row) => row.revision === 'v2');
+  assert.ok(seededV1);
+  assert.ok(seededV2);
+  assertFreshLugLiterals(seededV1, seededV2);
+  assert.deepEqual(wheelStudRuleIds(ruleOnly), ruleBefore);
+  const frozenSpecs = lugRows(ruleOnly);
+  const frozenRules = wheelStudRuleIds(ruleOnly);
+  const frozenAudits = auditSnapshot(ruleOnly);
+  seedProvenance(ruleOnly);
+  assert.deepEqual(lugRows(ruleOnly), frozenSpecs);
+  assert.deepEqual(wheelStudRuleIds(ruleOnly), frozenRules);
+  assert.deepEqual(auditSnapshot(ruleOnly), frozenAudits);
+  ruleOnly.close();
+});
+
+test('decisionLabel null, array, object, and boolean are refused without a revision or audit', async () => {
+  await withServer(async ({ db, base }) => {
+    const adminToken = await login(base, 'admin');
+    const beforeRows = lugRows(db);
+    const beforeAudits = (db.one(`SELECT COUNT(*) AS c FROM audit_records WHERE action = 'spec_value_revised'`) as { c: number }).c;
+    for (const decisionLabel of [null, [], {}, true]) {
+      const response = await api(base, adminToken, 'POST', '/api/spec-values/lug_nut_torque/revisions', {
+        revision: 'sample-bad-label',
+        valueText: '80',
+        unit: 'ft-lb',
+        sourceType: 'owner manual',
+        source: 'SAMPLE rejected decision label. Not a team citation.',
+        approvedBy: 'SAMPLE',
+        approvedOn: '2026-12-14',
+        decisionLabel,
+      });
+      assert.equal(response.status, 400, `decisionLabel ${JSON.stringify(decisionLabel)}`);
+      assert.equal(response.body.error, 'validation');
+      assert.deepEqual(lugRows(db), beforeRows);
+      assert.equal(
+        (db.one(`SELECT COUNT(*) AS c FROM audit_records WHERE action = 'spec_value_revised'`) as { c: number }).c,
+        beforeAudits,
+      );
+    }
+  });
+});
+
+test('a database seeded by ac00880 stays on the 2004 lug revision through startup', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'maint-master-seed-'));
+  const worktree = path.join(directory, 'tree');
+  const dbPath = path.join(directory, 'v1.sqlite');
+  execFileSync('git', ['worktree', 'add', '--detach', worktree, 'ac00880'], { cwd: repoRoot });
+  try {
+    const bootstrap = (await import(pathToFileURL(path.join(worktree, 'src/bootstrap.ts')).href)) as {
+      prepareDatabase(file: string): { db: Store };
+    };
+    const seeded = bootstrap.prepareDatabase(dbPath);
+    seeded.db.exec('PRAGMA wal_checkpoint(FULL)');
+    const masterRows = seeded.db.many<LugRow>(
+      `SELECT id, revision, value_text, unit, source_type, source, approved_by, approved_on,
+              decision_label, supersedes_id, created_by_user_id, created_at
+       FROM spec_values WHERE value_key = 'lug_nut_torque' ORDER BY revision`,
+    );
+    const masterAudits = auditSnapshot(seeded.db);
+    assert.equal(masterRows.length, 1);
+    assert.equal(masterRows[0].revision, 'v1');
+    assert.equal(masterRows[0].source.includes('2004'), true);
+    assert.equal(masterRows[0].source.includes('p. 6-6'), true);
+    assert.equal(masterRows[0].source.includes('2003'), false);
+    assert.equal(masterRows[0].approved_by, 'Colton Wiles');
+    assert.equal(masterRows[0].approved_on, '2026-10-25');
+    assert.equal(masterRows[0].decision_label, 'Colton decision 2026-10-25');
+    assert.equal(masterRows[0].value_text, '80');
+    assert.equal(masterRows[0].unit, 'ft-lb');
+    seeded.db.close();
+
+    const current = prepareDatabase(dbPath);
+    migrate(current.db);
+    assert.equal((current.db.one(`SELECT value FROM schema_meta WHERE key = 'schema_version'`) as { value: string }).value, '8');
+    assert.deepEqual(lugRows(current.db), masterRows);
+    assert.equal(lugRows(current.db).some((row) => row.revision === 'v2'), false);
+    assert.deepEqual(auditSnapshot(current.db), masterAudits);
+    seedProvenance(current.db);
+    assert.deepEqual(lugRows(current.db), masterRows);
+    assert.deepEqual(auditSnapshot(current.db), masterAudits);
+    current.db.close();
+  } finally {
+    execFileSync('git', ['worktree', 'remove', '--force', worktree], { cwd: repoRoot });
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('equal created_at still resolves the current lug revision through the supersedes link', () => {
+  const db = openDatabase(':memory:');
+  seedUsersAndVehicle(db);
+  const admin = actor(db, 'admin');
+  const createdAt = '2026-12-14T00:00:00.000Z';
+  const v1Id = newId();
+  const v2Id = newId();
+  db.run(
+    `INSERT INTO spec_values (
+      id, value_key, revision, value_text, unit, source_type, source, approved_by, approved_on,
+      decision_label, supersedes_id, created_by_user_id, created_at
+    ) VALUES (?, 'lug_nut_torque', 'v1', '80', 'ft-lb', 'owner manual', ?, 'Colton Wiles', '2026-10-25', 'Colton decision 2026-10-25', NULL, ?, ?)`,
+    [v1Id, V1_SOURCE, admin.id, createdAt],
+  );
+  db.run(
+    `INSERT INTO spec_values (
+      id, value_key, revision, value_text, unit, source_type, source, approved_by, approved_on,
+      decision_label, supersedes_id, created_by_user_id, created_at
+    ) VALUES (?, 'lug_nut_torque', 'v2', '80', 'ft-lb', 'owner manual', ?, 'Colton Wiles', '2026-12-14', 'Colton decision 2026-12-14', ?, ?, ?)`,
+    [v2Id, V2_SOURCE, v1Id, admin.id, createdAt],
+  );
+  const rows = lugRows(db);
+  assert.equal(rows.length, 2);
+  assert.equal(rows.find((row) => row.revision === 'v1')?.created_at, createdAt);
+  assert.equal(rows.find((row) => row.revision === 'v2')?.created_at, createdAt);
+  const current = currentSpec(db, 'lug_nut_torque');
+  assert.equal(current.revision, 'v2');
+  assert.equal(current.id, v2Id);
+  assert.equal(current.createdAt, createdAt);
+  assert.equal(current.supersedesId, v1Id);
+  db.close();
 });
 
 test('a new rule must name a source type, and unspecified cannot be saved again', () => {

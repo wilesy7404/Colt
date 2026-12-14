@@ -123,16 +123,15 @@ export function listCurrentSpecs(db: Store) {
     .map(mapSpec);
 }
 
-export function currentSpec(db: Store, valueKey: string) {
-  const row = one<SpecRow>(
-    db,
-    `SELECT * FROM spec_values s
+/** The current row is the one nothing supersedes. Time, revision, then id only break ties. */
+const CURRENT_SPEC_SQL = `SELECT * FROM spec_values s
      WHERE s.value_key = ?
        AND NOT EXISTS (SELECT 1 FROM spec_values newer WHERE newer.supersedes_id = s.id)
-     ORDER BY created_at DESC
-     LIMIT 1`,
-    [valueKey],
-  );
+     ORDER BY s.created_at DESC, s.revision DESC, s.id DESC
+     LIMIT 1`;
+
+export function currentSpec(db: Store, valueKey: string) {
+  const row = one<SpecRow>(db, CURRENT_SPEC_SQL, [valueKey]);
   if (!row) throw new AppError(404, 'Spec value was not found.', 'not_found');
   return mapSpec(row);
 }
@@ -168,15 +167,7 @@ export function reviseSpec(
     providedDecisionLabel = input.decisionLabel.trim();
     if (!providedDecisionLabel) throw new AppError(400, 'decisionLabel must not be empty.', 'validation');
   }
-  const previous = one<SpecRow>(
-    db,
-    `SELECT * FROM spec_values s
-     WHERE s.value_key = ?
-       AND NOT EXISTS (SELECT 1 FROM spec_values newer WHERE newer.supersedes_id = s.id)
-     ORDER BY created_at DESC
-     LIMIT 1`,
-    [valueKey],
-  );
+  const previous = one<SpecRow>(db, CURRENT_SPEC_SQL, [valueKey]);
   const id = newId();
   const createdAt = nowIso();
   try {
@@ -312,7 +303,7 @@ export function seedProvenance(db: Store): void {
           LUG_NUT_TORQUE_2003_DECISION,
           id,
           admin.id,
-          createdAt,
+          new Date(Date.parse(createdAt) + 1).toISOString(),
         ],
       );
       audit(db, {
