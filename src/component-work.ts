@@ -62,6 +62,7 @@ export function linkPartCategory(
     throw new AppError(400, 'That tracking class does not match the category.', 'validation');
   }
   const trackingChanged = (part.tracking_class ?? null) !== trackingClass;
+  const categoryChanged = (part.category_id ?? null) !== category.id;
   if (trackingChanged && partHasStockOrMovements(db, part.id)) {
     audit(db, {
       actorUserId: actor.id,
@@ -73,7 +74,7 @@ export function linkPartCategory(
     });
     throw new AppError(409, 'Tracking class cannot change once this part has stock or movements.', 'tracking_class_locked');
   }
-  const resetApproval = trackingChanged && part.catalog_status === 'approved';
+  const resetApproval = (trackingChanged || categoryChanged) && part.catalog_status === 'approved';
   const nextStatus = resetApproval ? 'draft' : part.catalog_status;
   const updatedAt = nowIso();
   try {

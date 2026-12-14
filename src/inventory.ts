@@ -297,10 +297,14 @@ export function setPartCatalogNumber(db: Store, actor: User, id: string, catalog
   return mapPart(db, getPart(db, id));
 }
 
+function catalogApproved(part: PartRow): boolean {
+  return part.catalog_status === 'approved' && Boolean(part.catalog_number?.trim()) && Boolean(part.approval_source?.trim());
+}
+
 /** Spec: only an approved catalog item may be received or consumed. Missing approval fails closed. */
 export function assertCatalogApproved(db: Store, partId: string, verb: 'consumed' | 'received'): void {
   const part = getPart(db, partId);
-  if (part.catalog_status !== 'approved' || !part.catalog_number?.trim() || !part.approval_source?.trim()) {
+  if (!catalogApproved(part)) {
     throw new AppError(409, `Only an approved catalog item can be ${verb}.`, 'catalog_not_approved');
   }
 }
@@ -385,6 +389,16 @@ export function recordStockMovement(
     throw new AppError(400, 'An adjust movement requires a reason.', 'validation');
   }
   if (input.movementType === 'receive') assertCatalogApproved(db, part.id, 'received');
+  if (input.movementType === 'adjust' && input.quantityDelta > 0 && !catalogApproved(part)) {
+    audit(db, {
+      actorUserId: actor.id,
+      action: 'stock_adjust_rejected',
+      entityType: 'part',
+      entityId: part.id,
+      after: { status: 409, quantityDelta: input.quantityDelta, catalogStatus: part.catalog_status },
+    });
+    throw new AppError(409, 'Only an approved catalog item can be increased.', 'catalog_not_approved');
+  }
   const id = newId();
   const createdAt = nowIso();
   try {
