@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { assessVehicle } from '../src/assessment.ts';
-import { ruleUsesSealedStudSet } from '../src/component-work.ts';
+import { AppError } from '../src/errors.ts';
 import { createPart } from '../src/inventory.ts';
-import { createRule, getRule, listRules, recordInspection } from '../src/maintenance.ts';
+import { createRule, listRules, recordInspection } from '../src/maintenance.ts';
 import { actor, api, login, tempDb, withServer } from './helpers.ts';
 
 function blankLife(extra: Record<string, unknown> = {}) {
@@ -130,22 +130,12 @@ test('an engine-oil rule keeps a Colton-decision source and stays one car-level 
     ...blankLife({ lapInterval: null }),
     name: 'Linked studs',
     partId: part.id,
-    ruleKind: 'vehicle',
-  });
-  const linkedItems = assessVehicle(db, vehicleId).items.filter((item) => item.ruleId === linked.id);
-  assert.equal(linkedItems.length, 1);
-  assert.equal(linkedItems[0].corner, null);
-  assert.equal(ruleUsesSealedStudSet(db, getRule(db, linked.id)), false);
-  const marked = createRule(db, admin, {
-    ...blankLife({ lapInterval: null }),
-    name: 'Corner set',
-    partId: part.id,
     ruleKind: 'sealed_stud_set',
   });
-  const markedItems = assessVehicle(db, vehicleId).items.filter((item) => item.ruleId === marked.id);
-  assert.equal(ruleUsesSealedStudSet(db, getRule(db, marked.id)), true);
-  assert.deepEqual(markedItems.map((item) => item.corner), ['LF', 'RF', 'LR', 'RR']);
-  assert.equal(markedItems.every((item) => item.status === 'unknown'), true);
+  db.run(`UPDATE maintenance_rules SET rule_kind = 'vehicle' WHERE id = ?`, [linked.id]);
+  const linkedItems = assessVehicle(db, vehicleId).items.filter((item) => item.ruleId === linked.id);
+  assert.deepEqual(linkedItems.map((item) => item.corner), ['LF', 'RF', 'LR', 'RR']);
+  assert.equal(linkedItems.every((item) => item.status === 'unknown'), true);
   db.close();
 
   await withServer(async ({ base }) => {
@@ -179,4 +169,39 @@ test('an engine-oil rule keeps a Colton-decision source and stays one car-level 
     assert.equal(changed.status, 200);
     assert.equal(changed.body.rule.ruleKind, 'sealed_stud_set');
   });
+});
+
+test('createRule refuses to link a stud part to a vehicle rule', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const part = createPart(db, admin, {
+    catalogNumber: null,
+    description: 'extended studs',
+    unitOfMeasure: 'sealed set of 5',
+    category: 'wheel-stud',
+    reorderThreshold: null,
+    minimumQuantity: null,
+    desiredQuantity: null,
+    supplierName: '',
+    purchasingNotes: '',
+    kitKind: 'sealed_stud_set',
+  });
+  assert.throws(() => createRule(db, admin, {
+    ...blankLife({ lapInterval: null }),
+    name: 'Vehicle linked to a stud bag',
+    partId: part.id,
+    ruleKind: 'vehicle',
+  }), (error: unknown) => {
+    assert.ok(error instanceof AppError);
+    assert.equal(error.status, 409);
+    return true;
+  });
+  assert.equal((db.one(`SELECT COUNT(*) AS c FROM maintenance_rules WHERE name = 'Vehicle linked to a stud bag'`) as { c: number }).c, 0);
+  const audit = db.one(
+    `SELECT action, entity_id FROM audit_records WHERE action = 'rule_create_rejected' AND entity_id = ?`,
+    [part.id],
+  ) as { action: string; entity_id: string };
+  assert.equal(audit.action, 'rule_create_rejected');
+  assert.equal(audit.entity_id, part.id);
+  db.close();
 });

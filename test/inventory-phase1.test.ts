@@ -1068,3 +1068,78 @@ test('an unapproved catalog item cannot be consumed', () => {
   assert.equal(counts(db).movements, before.movements);
   db.close();
 });
+
+test('an empty correction or return link is audited and writes no ledger row', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const before = counts(db);
+  assert.equal(codeOf(() => postConsumeCorrection(db, admin, {
+    idempotencyKey: 'empty-correction',
+    relatedMovementId: '   ',
+    reasonText: 'No consume named',
+  })), 'validation');
+  assert.equal(codeOf(() => returnStock(db, admin, {
+    idempotencyKey: 'empty-return',
+    quantityDelta: 1,
+    relatedMovementId: '',
+    reasonCode: 'fixture',
+    reasonText: 'No consume named',
+  })), 'validation');
+  assert.equal(counts(db).movements, before.movements);
+  assert.equal((db.one(`SELECT COUNT(*) AS c FROM audit_records WHERE action = 'consume_correction_rejected'`) as { c: number }).c, 1);
+  assert.equal((db.one(`SELECT COUNT(*) AS c FROM audit_records WHERE action = 'stock_return_rejected'`) as { c: number }).c, 1);
+  db.close();
+});
+
+test('a missing or bogus removal event link is audited and writes no return', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
+  const part = approvedCounted(db, 'FIXTURE-LINK');
+  const received = receiveSerializedUnit(db, admin, {
+    idempotencyKey: 'link-in',
+    partId: part.id,
+    condition: 'new',
+    reasonCode: 'fixture',
+    reasonText: 'One unit',
+  });
+  const mounted = consumeSerializedUnit(db, admin, {
+    idempotencyKey: 'link-on',
+    stockUnitId: received.unit.id,
+    vehicleId,
+    wheelCorner: 'LF',
+    reasonCode: 'fixture',
+    reasonText: 'Mounted',
+  });
+  const removed = removeSerializedUnit(db, admin, {
+    idempotencyKey: 'link-off',
+    stockUnitId: received.unit.id,
+    vehicleId,
+    wheelCorner: 'LF',
+    removalReasonCode: 'other',
+    removalReasonDetail: 'Off the car',
+  });
+  const before = counts(db);
+  assert.equal(codeOf(() => returnStock(db, admin, {
+    idempotencyKey: 'link-missing',
+    quantityDelta: 1,
+    relatedMovementId: mounted.id,
+    stockUnitId: received.unit.id,
+    reasonCode: 'fixture',
+    reasonText: 'No removal named',
+  })), 'return_reference');
+  assert.equal(codeOf(() => returnStock(db, admin, {
+    idempotencyKey: 'link-bogus',
+    quantityDelta: 1,
+    relatedMovementId: mounted.id,
+    relatedStockEventId: 'not-a-removal',
+    stockUnitId: received.unit.id,
+    reasonCode: 'fixture',
+    reasonText: 'Bogus removal',
+  })), 'cycle_mismatch');
+  assert.equal(counts(db).movements, before.movements);
+  assert.equal((db.one(`SELECT COUNT(*) AS c FROM audit_records WHERE action = 'stock_return_rejected'`) as { c: number }).c, 2);
+  assert.equal((db.one(`SELECT state FROM stock_units WHERE id = ?`, [received.unit.id]) as { state: string }).state, 'removed - pending disposition');
+  assert.ok(removed.eventId);
+  db.close();
+});

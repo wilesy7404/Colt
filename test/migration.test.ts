@@ -265,6 +265,12 @@ function triggerNames(db: ReturnType<typeof v2Database>): string[] {
   return (db.many(`SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name`) as { name: string }[]).map((row) => row.name);
 }
 
+function indexNames(db: ReturnType<typeof v2Database>): string[] {
+  return (db.many(
+    `SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%' ORDER BY name`,
+  ) as { name: string }[]).map((row) => row.name);
+}
+
 test('a version 6 database upgrades to version 7 and a fresh database has the same triggers', () => {
   const db = v6Database();
   assert.equal(schemaVersion(db), '6');
@@ -278,10 +284,13 @@ test('a version 6 database upgrades to version 7 and a fresh database has the sa
   assert.equal((db.one('PRAGMA integrity_check') as { integrity_check: string }).integrity_check, 'ok');
   assert.equal((db.many('PRAGMA foreign_key_check') as unknown[]).length, 0);
   const upgraded = triggerNames(db);
+  const upgradedIndexes = indexNames(db);
+  assert.equal(upgradedIndexes.includes('idx_installations_component'), true);
   db.close();
 
   const fresh = openDatabase(':memory:');
   assert.deepEqual(triggerNames(fresh), upgraded);
+  assert.deepEqual(indexNames(fresh), upgradedIndexes);
   fresh.close();
 });
 

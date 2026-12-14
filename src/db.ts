@@ -797,6 +797,7 @@ function upgradeInventory(db: Store, options: MigrateOptions = {}): void {
     ON installations(vehicle_id, position)
     WHERE status = 'active'
   `);
+  db.exec('CREATE INDEX IF NOT EXISTS idx_installations_component ON installations(component_id)');
   db.exec(`
     CREATE TABLE removals_v6 (
       id TEXT PRIMARY KEY,

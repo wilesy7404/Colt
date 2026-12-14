@@ -20,6 +20,7 @@ import { currentSpec, listCurrentSpecs, reviseSpec } from './provenance.ts';
 import { SCHEMA_VERSION } from './db.ts';
 import { AppError, isAppError } from './errors.ts';
 import {
+  approveCatalogItem,
   createKit,
   createPart,
   setPartCatalogNumber,
@@ -246,6 +247,11 @@ function buildRoutes(): Route[] {
           kitKind,
         }),
       });
+    }),
+    route('POST', '/api/parts/:id/approve', ({ db, res, user, params, body }) => {
+      const actor = requireUser(user);
+      const obj = asObject(body);
+      send(res, 200, { part: approveCatalogItem(db, actor, params.id, reqString(obj, 'approvalSource')) });
     }),
     route('GET', '/api/kits', ({ db, res, user }) => {
       requireUser(user);

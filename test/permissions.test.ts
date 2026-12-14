@@ -230,3 +230,77 @@ test('negative stock is refused and a stud part number can be filled in later', 
     assert.equal(filled.body.part.catalogNumber, 'filled-later');
   });
 });
+
+test('a stud install is refused until an administrator approves the catalog item', async () => {
+  await withServer(async ({ base }) => {
+    const adminToken = await login(base, 'admin');
+    const crewToken = await login(base, 'crew');
+    const vehicleId = (await api(base, adminToken, 'GET', '/api/vehicles')).body.vehicles[0].id as string;
+    const created = await api(base, adminToken, 'POST', '/api/parts', {
+      catalogNumber: 'FIXTURE-HTTP',
+      description: 'Wheel stud, test catalog item',
+      unitOfMeasure: 'sealed set of 5',
+      kitKind: 'sealed_stud_set',
+    });
+    assert.equal(created.status, 201);
+    const partId = created.body.part.id as string;
+    const listed = await api(base, adminToken, 'GET', '/api/parts');
+    const listedPart = listed.body.parts.find((part: { id: string }) => part.id === partId);
+    assert.equal(listedPart.catalogStatus, 'draft');
+    const kit = await api(base, adminToken, 'POST', '/api/kits', { partId, humanLabel: 'BAG-HTTP' });
+    assert.equal(kit.status, 201);
+    const rule = await api(base, adminToken, 'POST', '/api/maintenance-rules', {
+      name: 'HTTP stud bag',
+      action: 'replace',
+      partId,
+      ruleKind: 'sealed_stud_set',
+      lifeRequirement: 'none required',
+      ruleStatus: 'active',
+      procedureSource: 'Test fixture only. Not an approved service interval.',
+      procedureRevision: 'test',
+      sourceType: 'team policy',
+      requiredSignoffs: ['work_completed'],
+      safetyCritical: true,
+    });
+    assert.equal(rule.status, 201);
+    const draft = await api(base, adminToken, 'POST', '/api/maintenance-transactions', {
+      idempotencyKey: 'http-stud-install',
+      vehicleId,
+      ruleId: rule.body.rule.id,
+      kind: 'initial_installation',
+      payload: {
+        kitId: kit.body.kit.id,
+        wheel: 'LF',
+        lapReading: null,
+        engineHoursReading: null,
+        performedAt: new Date().toISOString(),
+        measurements: {},
+        signoffs: ['work_completed'],
+        notes: '',
+      },
+    });
+    assert.equal(draft.status, 201);
+    const blocked = await api(base, adminToken, 'POST', `/api/maintenance-transactions/${draft.body.transaction.id}/commit`);
+    assert.equal(blocked.status, 409);
+    assert.equal(blocked.body.error, 'catalog_not_approved');
+    const crew = await api(base, crewToken, 'POST', `/api/parts/${partId}/approve`, {
+      approvalSource: 'Test fixture approval. Not a real source.',
+    });
+    assert.equal(crew.status, 403);
+    const crewAudit = await api(base, adminToken, 'GET', '/api/audit-records');
+    assert.equal(
+      crewAudit.body.auditRecords.some(
+        (row: { action: string; entityId: string }) => row.action === 'catalog_approve_rejected' && row.entityId === partId,
+      ),
+      true,
+    );
+    const approved = await api(base, adminToken, 'POST', `/api/parts/${partId}/approve`, {
+      approvalSource: 'Test fixture approval. Not a real source.',
+    });
+    assert.equal(approved.status, 200);
+    assert.equal(approved.body.part.catalogStatus, 'approved');
+    const committed = await api(base, adminToken, 'POST', `/api/maintenance-transactions/${draft.body.transaction.id}/commit`);
+    assert.equal(committed.status, 200);
+    assert.equal(committed.body.transaction.status, 'committed');
+  });
+});

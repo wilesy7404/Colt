@@ -381,7 +381,10 @@ export function postConsumeCorrection(
   requireAdministrator(db, actor, 'consume_correction_rejected', input.relatedMovementId ?? 'stock', 'Only an administrator can post a consume correction.');
   const key = requireText(input.idempotencyKey, 'idempotencyKey');
   const reasonText = requireText(input.reasonText, 'reasonText');
-  const relatedId = requireText(input.relatedMovementId, 'relatedMovementId');
+  const relatedId = input.relatedMovementId?.trim() ?? '';
+  if (!relatedId) {
+    refuse(db, actor, 'consume_correction_rejected', 'stock', 400, 'relatedMovementId is required.', 'validation');
+  }
   const hash = requestHash({
     op: 'consume_correction',
     idempotencyKey: key,
@@ -598,7 +601,10 @@ export function returnStock(
   const key = requireText(input.idempotencyKey, 'idempotencyKey');
   const reasonCode = requireText(input.reasonCode, 'reasonCode');
   const reasonText = requireText(input.reasonText, 'reasonText');
-  const relatedId = requireText(input.relatedMovementId, 'relatedMovementId');
+  const relatedId = input.relatedMovementId?.trim() ?? '';
+  if (!relatedId) {
+    refuse(db, actor, 'stock_return_rejected', 'stock', 400, 'relatedMovementId is required.', 'validation');
+  }
   if (reasonCode === 'consume_correction') {
     throw new AppError(400, 'A sealed kit is not returned. Use a consume correction.', 'sealed_kit_return');
   }
@@ -626,6 +632,20 @@ export function returnStock(
   const part = getPart(db, consume.part_id);
   if (part.kit_kind === 'sealed_stud_set' || consume.kit_id) {
     throw new AppError(409, 'A sealed kit cannot be returned.', 'sealed_kit_return');
+  }
+  if (consume.stock_unit_id || input.stockUnitId) {
+    const namedUnit = input.stockUnitId ?? consume.stock_unit_id;
+    if (!namedUnit || namedUnit !== consume.stock_unit_id) {
+      refuse(db, actor, 'stock_return_rejected', relatedId, 400, 'A serialized return must name the unit on that consume.', 'cycle_mismatch');
+    }
+    const relatedEventId = input.relatedStockEventId?.trim() ?? '';
+    if (!relatedEventId) {
+      refuse(db, actor, 'stock_return_rejected', relatedId, 400, 'A serialized return must name the removal from its current cycle.', 'return_reference');
+    }
+    const removal = one<StockEventRow>(db, 'SELECT * FROM stock_events WHERE id = ?', [relatedEventId]);
+    if (!removal || removal.event_kind !== 'removal' || removal.stock_unit_id !== namedUnit) {
+      refuse(db, actor, 'stock_return_rejected', relatedEventId, 400, 'That removal is not the removal for this unit.', 'cycle_mismatch');
+    }
   }
   let id = '';
   withTransaction(db, () => {

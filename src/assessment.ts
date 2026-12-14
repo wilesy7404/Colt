@@ -1,4 +1,5 @@
 import { checklistReadinessSignals } from './checklists.ts';
+import { ruleUsesSealedStudSet } from './stud-rules.ts';
 import type { Store } from './db.ts';
 import { many, one } from './db.ts';
 import { assessGenericRule } from './generic-assessment.ts';
@@ -57,8 +58,8 @@ export function assessVehicle(db: Store, vehicleId: string, now = new Date()) {
   };
 }
 
-function isSealedStudRule(_db: Store, rule: RuleRow): boolean {
-  return rule.rule_kind === 'sealed_stud_set';
+function isSealedStudRule(db: Store, rule: RuleRow): boolean {
+  return ruleUsesSealedStudSet(db, rule);
 }
 
 function evaluateCorner(

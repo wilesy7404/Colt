@@ -93,6 +93,8 @@ export function mapPart(db: Store, part: PartRow) {
     sealedSetSize: part.sealed_set_size,
     categoryId: part.category_id,
     trackingClass: part.tracking_class,
+    catalogStatus: part.catalog_status,
+    approvalSource: part.approval_source,
     quantityOnHand: onHand(db, part.id),
     sealedSetCount: part.kit_kind === 'sealed_stud_set' ? sealedCount(db, part.id) : null,
     sealedSetTarget: part.kit_kind === 'sealed_stud_set' ? WHEEL_STUD_SEALED_TARGET : null,
@@ -289,6 +291,16 @@ export function assertCatalogApprovedForConsume(db: Store, partId: string): void
 }
 
 export function approveCatalogItem(db: Store, actor: User, id: string, approvalSource: string) {
+  if (actor.role !== 'administrator') {
+    audit(db, {
+      actorUserId: actor.id,
+      action: 'catalog_approve_rejected',
+      entityType: 'part',
+      entityId: id,
+      after: { status: 403 },
+    });
+    throw new AppError(403, 'Only an administrator can approve a catalog item.', 'forbidden');
+  }
   assertAdmin(actor, 'Only an administrator can approve a catalog item.');
   const source = approvalSource.trim();
   if (!source) throw new AppError(400, 'approvalSource is required.', 'validation');

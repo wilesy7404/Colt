@@ -6,6 +6,9 @@ import type { Store } from './db.ts';
 import { newId, nowIso, one, rethrowSqlite, withTransaction } from './db.ts';
 import { AppError } from './errors.ts';
 import { assertCatalogApprovedForConsume, getPart, mapPart, onHand } from './inventory.ts';
+import { ruleUsesSealedStudSet } from './stud-rules.ts';
+
+export { ruleUsesSealedStudSet };
 
 const DISPOSITIONS = new Set(['reused', 'failed', 'scrapped', 'inspected', 'retained_as_evidence', 'unknown']);
 const DISPOSITION_STATUS: Record<string, string> = {
@@ -38,10 +41,6 @@ type RuleLike = {
   procedure_source: string;
   procedure_revision: string;
 };
-
-export function ruleUsesSealedStudSet(_db: Store, rule: { rule_kind?: string }): boolean {
-  return rule.rule_kind === 'sealed_stud_set';
-}
 
 export function linkPartCategory(
   db: Store,
