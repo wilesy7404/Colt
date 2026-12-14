@@ -122,7 +122,7 @@ function fitOrbit(azimuth, elevation, phone, open) {
   const aspect = frame.vw / frame.vh;
   const narrow = frame.vw < 600;
   const wide = narrow ? 0.92 : (phone ? 0.9 : 0.7);
-  let tall = narrow && !open && mode !== 'tel' ? 0.56 : (phone && !open ? 0.9 : 0.94);
+  let tall = narrow && !open && mode !== 'tel' ? 0.68 : (phone && !open ? 0.9 : 0.94);
   if (phone && !open && mode === 'tel') tall = 0.48;
   const maxW = Math.max(40, (frame.right - frame.left) * wide);
   const maxH = Math.max(40, (frame.bottom - frame.top) * tall);

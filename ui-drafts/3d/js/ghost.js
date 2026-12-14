@@ -110,7 +110,7 @@ function tireProfile(THREE, overallRadius, sectionWidth) {
     [rimR + 0.012, y1 - 0.003],
     [rimR + 0.006, y1],
   );
-  const geo = new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y)), 24);
+  const geo = new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y)), 64);
   geo.rotateX(Math.PI / 2);
   return geo;
 }
@@ -127,6 +127,20 @@ function partVariant(build, id) {
   return hit && hit.variant === 'aftermarket' ? 'aftermarket' : 'factory';
 }
 
+function castSpoke(THREE) {
+  const shape = new THREE.Shape();
+  const inner = 0.05;
+  const outer = 0.198;
+  shape.moveTo(inner, -0.006);
+  shape.lineTo(outer, -0.016);
+  shape.lineTo(outer, 0.016);
+  shape.lineTo(inner, 0.006);
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.014, bevelEnabled: false, curveSegments: 1 });
+  geo.translate(0, 0, -0.007);
+  return geo;
+}
+
 function addWheel(THREE, parent, part, position, materials, build) {
   const rear = part === 'lr' || part === 'rr';
   const overallRadius = rear ? 0.339 : 0.33;
@@ -138,34 +152,32 @@ function addWheel(THREE, parent, part, position, materials, build) {
   const spin = new THREE.Group();
   spin.name = `wheel_${part}`;
   group.add(spin);
-  const tire = new THREE.Mesh(tireProfile(THREE, overallRadius, sectionWidth), materials.tire);
-  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, sectionWidth * 0.5, 20, 1, true), materials.wheel);
-  barrel.rotation.x = Math.PI / 2;
-  const lip = new THREE.Mesh(new THREE.TorusGeometry(0.214, 0.012, 6, 24), materials.gloss);
-  lip.rotation.x = Math.PI / 2;
   const face = position.z >= 0 ? 1 : -1;
-  lip.position.z = face * sectionWidth * 0.2;
-  const spokeGeo = new THREE.BoxGeometry(0.09, 0.03, 0.02);
+  const tire = new THREE.Mesh(tireProfile(THREE, overallRadius, sectionWidth), materials.tire);
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.198, 0.198, sectionWidth * 0.42, 24, 1, true), materials.wheel);
+  barrel.rotation.x = Math.PI / 2;
+  // TorusGeometry already lies in XY, so the ring is the wheel face. Do not tip it onto XZ.
+  const lip = new THREE.Mesh(new THREE.TorusGeometry(0.206, 0.007, 6, 28), materials.wheel);
+  lip.position.z = face * 0.02;
+  const spokeGeo = castSpoke(THREE);
   for (let i = 0; i < 10; i += 1) {
-    const holder = new THREE.Group();
-    holder.rotation.z = (i / 10) * Math.PI * 2;
-    const spoke = new THREE.Mesh(spokeGeo, materials.gloss);
-    spoke.position.set(0.092, 0, face * 0.045);
-    markPart(spoke, part, materials.gloss, materials.hot);
-    holder.add(spoke);
-    spin.add(holder);
+    const spoke = new THREE.Mesh(spokeGeo, materials.wheel);
+    spoke.rotation.z = (i / 10) * Math.PI * 2 + 0.04;
+    spoke.position.z = face * 0.028;
+    markPart(spoke, part, materials.wheel, materials.hot);
+    spin.add(spoke);
   }
-  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.022, 12), materials.gloss);
+  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.016, 16), materials.wheel);
   hub.rotation.x = Math.PI / 2;
-  hub.position.z = face * 0.05;
-  const lugGeo = new THREE.CylinderGeometry(0.007, 0.007, 0.01, 6);
+  hub.position.z = face * 0.034;
+  const holeGeo = new THREE.CylinderGeometry(0.0065, 0.0065, 0.008, 8);
   for (let i = 0; i < 5; i += 1) {
-    const lug = new THREE.Mesh(lugGeo, materials.gloss);
-    const angle = (i / 5) * Math.PI * 2;
-    lug.rotation.x = Math.PI / 2;
-    lug.position.set(Math.cos(angle) * 0.018, Math.sin(angle) * 0.018, face * 0.062);
-    markPart(lug, part, materials.gloss, materials.hot);
-    spin.add(lug);
+    const hole = new THREE.Mesh(holeGeo, materials.rim);
+    const angle = (i / 5) * Math.PI * 2 - Math.PI / 2;
+    hole.rotation.x = Math.PI / 2;
+    hole.position.set(Math.cos(angle) * 0.018, Math.sin(angle) * 0.018, face * 0.04);
+    markPart(hole, part, materials.rim, materials.hot);
+    spin.add(hole);
   }
   spin.add(tire, barrel, lip, hub);
   const aftermarketRotor = partVariant(build, 'brakes') === 'aftermarket';
@@ -184,13 +196,13 @@ function addWheel(THREE, parent, part, position, materials, build) {
     vane.rotation.z = angle;
     rotor.add(vane);
   }
-  rotor.position.z = face * 0.02;
+  rotor.position.z = face * 0.012;
   group.add(rotor);
-  const caliper = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.1, 0.048), materials.caliper);
-  caliper.position.set(0.1, 0.02, face * 0.028);
+  const caliper = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.038, 0.036), materials.caliper);
+  caliper.position.set(-rotorRadius * 0.55, rotorRadius * 0.45, face * 0.016);
   const padMat = partVariant(build, 'pads') === 'aftermarket' ? materials.pad : materials.brake;
   const pad = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.055, 0.012), padMat);
-  pad.position.set(0.1, 0.015, face * 0.018);
+  pad.position.set(-rotorRadius * 0.55, rotorRadius * 0.45, face * 0.01);
   group.add(caliper, pad);
   for (const mesh of [tire, barrel, lip, hub, caliper, pad, ...rotor.children]) {
     markPart(mesh, part, mesh.material, materials.hot);
@@ -299,9 +311,9 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
   });
   const materials = {
     tire: solidMaterial(THREE, 0x101010, 0.05, 0.92),
-    wheel: solidMaterial(THREE, 0x101010, 0.72, 0.22),
-    gloss: solidMaterial(THREE, 0x0c0c0c, 0.86, 0.14),
-    rim: solidMaterial(THREE, 0x141414, 0.8, 0.18),
+    wheel: solidMaterial(THREE, 0x1a1a1a, 0.28, 0.48),
+    gloss: solidMaterial(THREE, 0x141414, 0.22, 0.55),
+    rim: solidMaterial(THREE, 0x101010, 0.18, 0.62),
     brake: solidMaterial(THREE, 0x3c3c3c, 0.35, 0.45),
     caliper: solidMaterial(THREE, 0x6e7270, 0.4, 0.42),
     pad: solidMaterial(THREE, 0x6a4030, 0.05, 0.7),
