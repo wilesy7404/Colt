@@ -821,11 +821,49 @@ function placeByAnchorSide(list, rect, topL, topR, bot) {
     placePhoneTelemetry(list, rect, Math.max(topL, topR), bot, car);
     return;
   }
+  if (phone) {
+    placePhonePre(list, rect, Math.max(topL, topR), bot, car);
+    return;
+  }
   const left = [];
   const right = [];
   for (const item of list) (item.ax < car.cx ? left : right).push(item);
   seatColumn(left, false, topL, bot, car, rect);
   seatColumn(right, true, topR, bot, car, rect);
+}
+
+function placePhonePre(list, rect, top, bot, car) {
+  const left = [];
+  const right = [];
+  for (const item of list) (item.ax < car.cx ? left : right).push(item);
+  packPhoneColumn(left, false, rect, top, bot);
+  packPhoneColumn(right, true, rect, top, bot);
+}
+
+function packPhoneColumn(list, fromRight, rect, top, bot) {
+  list.sort((a, b) => a.ay - b.ay || a.partId.localeCompare(b.partId));
+  const gap = 10;
+  let cursor = top;
+  for (const item of list) {
+    item.w = item.el.offsetWidth || item.w;
+    item.h = item.el.offsetHeight || item.h;
+    const half = item.w / 2;
+    item.x = fromRight ? rect.width - 8 - half : 8 + half;
+    item.y = cursor + item.h / 2;
+    cursor = item.y + item.h / 2 + gap;
+  }
+  const last = list[list.length - 1];
+  if (last && last.y + last.h / 2 > bot) {
+    const overflow = last.y + last.h / 2 - bot;
+    const first = list[0];
+    const room = first ? first.y - first.h / 2 - top : 0;
+    const shift = Math.min(overflow, Math.max(0, room));
+    for (const item of list) item.y -= shift;
+  }
+  for (const item of list) {
+    item.x = clamp(item.x, 8 + item.w / 2, rect.width - 8 - item.w / 2);
+    item.y = clamp(item.y, top + item.h / 2, bot - item.h / 2);
+  }
 }
 
 function placePhoneTelemetry(list, rect, top, bot, car) {
@@ -981,17 +1019,45 @@ function clampTags(list, rect) {
     if (mid > rect.height * 0.55) bot = Math.min(bot, obs.y - 4);
   }
   if (bot < top + 40) bot = rect.height - 8;
-  for (let pass = 0; pass < 10; pass += 1) {
+  const phone = rect.width < 800;
+  for (let pass = 0; pass < 8; pass += 1) {
     for (const item of list) {
       if (!item.show) continue;
       item.x = clamp(item.x, 8 + item.w / 2, rect.width - 8 - item.w / 2);
       item.y = clamp(item.y, top + item.h / 2, bot - item.h / 2);
-      for (const obs of obstacles) nudgeOut(item, obs);
+      for (const obs of obstacles) (phone ? nudgeDown : nudgeOut)(item, obs);
       item.x = clamp(item.x, 8 + item.w / 2, rect.width - 8 - item.w / 2);
       item.y = clamp(item.y, top + item.h / 2, bot - item.h / 2);
     }
-    separateTags(list.filter((item) => item.show), top, bot, rect);
+    if (phone) keepColumnGap(list.filter((item) => item.show), top, bot, rect);
+    else separateTags(list.filter((item) => item.show), top, bot, rect);
   }
+}
+
+function keepColumnGap(list, top, bot, rect) {
+  const columns = [
+    list.filter((item) => item.x < rect.width / 2),
+    list.filter((item) => item.x >= rect.width / 2),
+  ];
+  for (const column of columns) {
+    column.sort((a, b) => a.y - b.y);
+    let cursor = top;
+    for (const item of column) {
+      item.y = Math.max(cursor + item.h / 2, item.y);
+      item.y = clamp(item.y, top + item.h / 2, bot - item.h / 2);
+      item.x = clamp(item.x, 8 + item.w / 2, rect.width - 8 - item.w / 2);
+      cursor = item.y + item.h / 2 + 10;
+    }
+  }
+}
+
+function nudgeDown(item, obs) {
+  const left = item.x - item.w / 2;
+  const top = item.y - item.h / 2;
+  const overlapX = Math.min(left + item.w, obs.x + obs.w) - Math.max(left, obs.x);
+  const overlapY = Math.min(top + item.h, obs.y + obs.h) - Math.max(top, obs.y);
+  if (overlapX <= 0 || overlapY <= 0) return;
+  item.y += overlapY;
 }
 
 function separateTags(list, top, bot, rect) {
@@ -1125,8 +1191,8 @@ function drawLeaders(items) {
     for (const node of [halo, line]) {
       node.setAttribute('x1', String(x));
       node.setAttribute('y1', String(y));
-      node.setAttribute('x2', String(bend.x));
-      node.setAttribute('y2', String(bend.y));
+      node.setAttribute('x2', String(end.x));
+      node.setAttribute('y2', String(end.y));
     }
     halo.setAttribute('opacity', '0.95');
     line.setAttribute('opacity', '0.9');
@@ -1136,9 +1202,9 @@ function drawLeaders(items) {
       node.setAttribute('x2', String(end.x));
       node.setAttribute('y2', String(end.y));
     }
-    const hiddenDash = bend === end ? '0' : '0.95';
-    dashHalo.setAttribute('opacity', bend === end ? '0' : '0.95');
-    dash.setAttribute('opacity', hiddenDash);
+    const occluded = bend !== end;
+    dashHalo.setAttribute('opacity', occluded ? '0.95' : '0');
+    dash.setAttribute('opacity', occluded ? '0.95' : '0');
     ring.setAttribute('cx', String(end.x));
     ring.setAttribute('cy', String(end.y));
     ring.setAttribute('opacity', '1');

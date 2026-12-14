@@ -431,9 +431,6 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
     });
     if (!object) return;
     const center = new THREE.Box3().setFromObject(object).getCenter(new THREE.Vector3());
-    // The far-rear hub projects onto the cage. A short step toward the
-    // outboard top of that tire lands the dot on the visible wheel.
-    if (part === 'lr') center.add(new THREE.Vector3(0.031, 0.041, -0.079));
     place(part, root.worldToLocal(center.clone()), radius, true);
   };
   anchorOn('lf', 0.45);
