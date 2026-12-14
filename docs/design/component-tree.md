@@ -106,7 +106,9 @@ Own status is the worst linked fact. Rollup is the worst of the node's own statu
 
 `failed_inspection`, `overdue`, and `due` map to `needs_action`. `unknown` maps to `no_data`. `approaching` maps to `watch`. `not_due` maps to `ok` only under the rule below. `no_data` is never shown as `ok`. A parent with any counted `no_data` child is at least `no_data`, even when another child is only `watch`.
 
-A node is `ok` only while every linked rule is `active` and that rule's interval result is `not_due`. Any other rule state is `no_data`. The payload copies `reasons` and `label` from the assessment item. An unapproved rule uses the same text as `src/assessment.ts:84-94`: reason "This rule is not approved. Proposed and other unapproved rules are unknown, not healthy.", and label `PROPOSED — not an approved interval` or `ILLUSTRATIVE DRAFT — not an approved interval`. No linked rule is `no_data`, with reason "No approved rule is linked."
+For a node whose `wear_type` is not `measured`, the word `ok` applies only while every linked rule is `active` and that rule's interval result is `not_due`. Any other rule state is `no_data`. The payload copies `reasons` and `label` from the assessment item. An unapproved rule uses the same text as `src/assessment.ts:84-94`: reason "This rule is not approved. Proposed and other unapproved rules are unknown, not healthy.", and label `PROPOSED — not an approved interval` or `ILLUSTRATIVE DRAFT — not an approved interval`. No linked rule is `no_data`, with reason "No approved rule is linked." A passing inspection does not by itself make the node `ok`.
+
+A `measured` node's wear word comes from its readings (section 13), not from maintenance rules. When a rule is also linked, the node's word is the worst of the wear word and the rule word. Green (`ok`) for a measured part requires all of: `new_value` and `min_usable_value` set, at least two fresh readings (not superseded, not stale, odometer span greater than 0), and no breach. Missing or stale wear is never `ok`.
 
 **Fitment and open defects.** A node is left out of the rollup and out of the tag and wear counts only when its fitment is `removed`, `replaced`, or `not_fitted`, or `retired_at` is set, **and** it has no open defect and no safety checklist item in `fail`, `pending`, or `not_checked` on an active run. Setting that fitment or retiring the node is refused with 409 while any of those are present. The refusal is audited and writes no change. If a defect or a failed safety item is recorded later, the node stays in the parent's worst-of walk until they are clear. `GET` still returns the node and its defects either way. A defect is never dropped by fitment. This matches the car lamp: `summarizeReadiness` already blocks on open critical defects and failed safety items (`src/status.ts:118-129`). Hiding those nodes would show a healthier tree than the car.
 
@@ -120,8 +122,7 @@ Recommended map from today's records. This map is a decision until it is confirm
 | `approaching` | `watch` |
 | Open defect `needs_review` | `watch` |
 | Active-run non-safety item `pending` or `not_checked` | `watch` |
-| `unknown`, no installation, no required inspection, life not stated | `no_data` |
-| `not_due` with a real baseline or a passing inspection, and no open defect | `ok` |
+| `unknown`, no installation, no required inspection, life not stated, rule not `active` | `no_data` |
 
 A stud corner with no set stays `no_data`, which is how a missing set is already unknown rather than healthy. Car readiness is still the assessment object. Rollup `ok` is not a ready lamp and not a certification.
 
@@ -129,13 +130,15 @@ A stud corner with no set stays `no_data`, which is how a missing set is already
 
 History is the existing append-only rows, filtered by `vehicle_node_id` or by the component, kit, or part already linked to the node. The tree does not copy the ledger into a second history table.
 
-The read model unions, in time order:
+The read model unions, in time order, ordered by each row's own `seq` when it has one and otherwise by its stored timestamp:
 
 - `installations` and `removals` (dates already on those rows)
 - `inspections`
 - `top_ups` for a fluid node
 - the `maintenance_transactions` row that committed them
 - `stock_events` and `stock_movements` for that transaction, kit, or stock unit
+- `measurement_readings`, including superseded rows, marked so a chart can keep them
+- `vehicle_node_events` for create, re-parent, fitment, retire, and `wear_type`
 
 Triggers already block delete on those tables, and block update on `stock_movements`, `stock_events`, `top_ups`, and `audit_records`. Installation status may still move from `active` to `superseded` inside a commit. That update stays. Node create, rename, re-parent, and retire write `audit_records` only.
 
@@ -153,15 +156,21 @@ Parity: the existing `assertMigratedMatchesFresh` comparison of table, trigger, 
 
 No data loss means those rows stay. The upgrade does not rerun the version 7 `LF-1`…`LF-5` collapse. It does not invent intervals, dates, quantities, or part numbers.
 
-**Unambiguous map of today's keys**, one node per vehicle:
+The version 9 seed is the section 13 tree, including the other side of every L row (`RF` and `RR`), one copy per vehicle. `fitment` is `unknown`. `wear_type` is `unset`. No OEM number, brand, limit, or threshold is inserted. Category rows such as `brake-pads` and `engine-oil` stay category rows. They are not tree nodes.
 
-| Flat key | Node | Parent |
+**Install position to node.** Every position string used by master's tests and seeds is listed. A string that is not in this table aborts the upgrade. The column is not left null.
+
+| Position | Node | Where master uses it |
 | --- | --- | --- |
-| `brake-pads`, `brake-rotors`, `brake-fluid` | same id as `stable_key` | `brakes` |
-| `engine-oil`, `transmission-fluid`, `differential-oil`, `coolant` | same id as `stable_key` | `fluids` |
-| `tires`, `suspension`, `engine-drivetrain` | that category id is the root | none |
+| `LF` | `front-hub.l.stud-set` | Stud install and baseline. `test/transactions.test.ts`, `test/migration.test.ts` (`position = 'LF'`), `src/maintenance.ts` wheel `LF`. |
+| `RF` | `front-hub.r.stud-set` | `test/backup.test.ts` baseline `position: 'RF'`. Corner constant `RF`. |
+| `LR` | `rear-hub.l.stud-set` | Corner constant `LR` in `src/assessment.ts` and `src/maintenance.ts`. |
+| `RR` | `rear-hub.r.stud-set` | Corner constant `RR`. |
+| `LF-pads` | `front-brakes.l.pads` | `test/car.test.ts`, `test/component-status.test.ts`, `test/lifecycle.test.ts`, `test/catalog-approval.test.ts`, `test/checklist-close-defects.test.ts`. |
+| `RF-pads` | `front-brakes.r.pads` | `test/car.test.ts` (`position: 'RF-pads'`). |
+| `engine` | `engine.oil` | Oil service and top-up. `test/lifecycle.test.ts`, `test/component-status.test.ts`, `test/backup.test.ts`, `test/catalog-approval.test.ts`. |
 
-`tires` and `suspension` are both the group and the category id, so they are one root each, not a parent plus a duplicate child. `engine_drivetrain` (underscore) is the group name; the node key is the category id `engine-drivetrain`.
+`LF-1` through `LF-5`, and the same slots on `RF`, `LR`, and `RR`, are the pre-version-7 stud pieces (`src/db.ts` matches `L[FR]-[1-5]` and `R[FR]-[1-5]`). They are not nodes. If any of those positions still exist, version 9 aborts. The set-level corner above is the stud node.
 
 Columns added, all nullable: `installations.vehicle_node_id`, and the same column on `removals`, `inspections`, `defects`, `checklist_template_items`, `checklist_run_items`, `top_ups`, and `stock_events`. New tables: `catalog_nodes`, `vehicle_nodes`, `node_identity_revisions`, `vehicle_node_events`, `tags`, `tag_events`, `tag_counters`, `measurement_readings`, `measurement_limits`, `measurement_thresholds`. Every new trigger name is added to `TRIGGER_NAMES` (`src/db.ts:11-55`) so `dropTriggers` (`src/db.ts:1905-1908`) and restore drop them.
 
@@ -171,7 +180,7 @@ The position map is data in the migration, not a guess. An active installation w
 
 Forced failure: copy the database file, throw from `failAt` inside the one transaction, and assert the file bytes equal the copy. Today's tests check version and rows (`test/migration.test.ts:547-550`), not bytes. The new test uses a rollback journal, not WAL (`openDatabase` sets WAL only for a normal file, `src/db.ts:63-65`). `openUnmigrated` does not. After the failed run the prior version is intact, then a clean migrate reaches version 9.
 
-**Open on this step:** whether the upgrade also inserts four `sealed_stud_set` nodes (`lf-stud-set` and the other corners) under a `wheel-studs` root. The app already assesses those four corners. The alternative is to wait until the sample tree below is approved. Either way, zero stud children, and no kit is attached unless an active installation already has that corner's `kit_id`.
+The four stud-set nodes are the hub children in section 13 (`front-hub.l.stud-set` and the other three corners). They are not a separate `wheel-studs` root. No per-stud child is inserted. A kit is attached only when an active installation at that corner already has a `kit_id`.
 
 The sample tree in section 6 is not inserted by the migration. Category nodes created here get `fitment = unknown`. The upgrade does not mark them `oem_fitted`. It does not read `data/local/`.
 
@@ -336,7 +345,7 @@ A tag is our id, printed as a code on a Brady M211. The QR payload is that id an
 
 **Format.** `DM-` plus six digits, for example `DM-000123`. SQLite has no regex in CHECK constraints here, so the check is `id GLOB 'DM-[0-9][0-9][0-9][0-9][0-9][0-9]' AND length(id) = 9`. `DM-000000` is never issued. **No check digit.** A scan is the lookup, and an unknown id is a 404.
 
-`tag_counters` is one row. `next_value` only increases. `DELETE` on that table is refused. Allocate and insert happen in one transaction. A rollback returns the counter. A committed id is never issued again. Restore loads tags while triggers are dropped (`src/backup.ts:148`), then sets `next_value` to one past the highest printed suffix so a later allocate cannot reuse a label that already exists.
+`tag_counters` is one row. `next_value` only increases. `DELETE` on that table is refused. Allocate and insert happen in one transaction. A rollback returns the counter. A committed id is never issued again. Restore loads tags while triggers are dropped (`src/backup.ts:148`). The counter never decreases. After the load it becomes the maximum of the counter already on that machine, the counter stored in the backup, and one past the highest tag id in the backup. On a fresh machine the stored counter and the file can both be empty, so tagging stays blocked until an administrator enters or confirms the last printed number. That confirmation is audited. Only then may allocate resume.
 
 `tags`: `id`, current subject (`component_id`, `kit_id`, or `stock_unit_id`, at most one), `retired_at`, `label_exported_at`. Unassigned tags have all three subjects null. Delete is refused. `id` cannot change.
 
@@ -351,7 +360,7 @@ The same partial unique index for `kit_id` and for `stock_unit_id`. A sealed stu
 
 `tag_events` is append-only: `assigned`, `moved`, `retired`. No update and no delete. `actor_user_id` is nullable and `system_generated` uses both CHECKs from `src/schema.sql:425-426`. `assigned` has one destination and no source. `moved` has a source and a different destination. `retired` has a source and no destination. `retired_at` is write-once. Retire is irreversible.
 
-One replace transaction, `BEGIN IMMEDIATE`: retire the tag on the subject and assign a different unassigned tag to that same subject. Both writes commit or neither does. A removal that keeps the part (`reused` or `retained_as_evidence`) leaves the tag on that component or kit. A scrap of the component or kit, in that same commit, retires the tag. The tag row is not deleted.
+One replace transaction, `BEGIN IMMEDIATE`: retire the tag on the subject and assign a different unassigned tag to that same subject. Both writes commit or neither does. Disposition on the removal (`src/schema.sql` allows `reused`, `failed`, `scrapped`, `inspected`, `retained_as_evidence`, `unknown`): `reused`, `inspected`, `failed`, `unknown`, and `retained_as_evidence` leave the tag on that component or kit. `scrapped` retires the tag in the same commit. The tag row is not deleted.
 
 **Brady CSV.** Generated from the database. It is not a file in git. Columns: `tag_id` (QR payload and the human line), `human_text` (the same id), `caption` (the node's display name, which may be blank). Default filter: `retired_at` is null and `label_exported_at` is null. `?reprint=1` includes tags already exported. Retired tags are omitted. Writing `label_exported_at` is an audit on the tag, not a fourth event kind. The admin confirms the export before that timestamp is set, so a failed download does not skip the tag next time.
 
@@ -453,7 +462,7 @@ The other side of each L row repeats with the matching position. Front side L is
 
 Engine oil and diff fluid are taggable nodes under Engine and Rear diff. Brake fluid and coolant are the Fluids nodes. Further routine engine items are added only when the owner names them. An oil cooler, if fitted, is an `added` child of Engine (section 8). It is not in the table.
 
-Intake and exhaust manifolds are not nodes. Work on them is recorded on Engine. There is no front axle node. Rear diff has no bushing nodes: solid-mount bushings are treated as never replaced. The coilover is one node (shock and spring), not a spring child and not a top mount. Exhaust is one assembly. What sits under it is open. The stud set on each hub stays one sealed set of five. It is not five stud nodes, and it is not a separate top-level system.
+Intake and exhaust manifolds are not nodes. Work on them is recorded on Engine. There is no front axle node. Rear diff has no bushing nodes. The owner stated that solid-mount bushings are never replaced. That is the owner's tree rule, not a factory spec. The coilover is one node (shock and spring), not a spring child and not a top mount. Exhaust is one assembly. What sits under it is open. The stud set on each hub stays one sealed set of five. It is not five stud nodes, and it is not a separate top-level system.
 
 **What this replaces.** Section 6’s single suspension tree, coilover-plus-spring-plus-top-mount, brake-pad assembly, fluids list, combined engine-and-drivetrain root, and `wheel-studs` root are an earlier sketch. Section 13 is the tree to build. Brake fluid’s parent is Fluids, not Brakes. Section 8’s strut, spring, and bushing rows show the fitment rules only. They are not serviceable nodes in this spec. Catalog categories that this list does not name, including transmission fluid and tires, stay category rows. They are not nodes here.
 
@@ -461,29 +470,39 @@ Intake and exhaust manifolds are not nodes. Work on them is recorded on Engine. 
 
 Each node has `wear_type`: `measured`, `mileage`, `inspection`, or `unset`. The default is `unset`. Only an administrator can change it. The change is one `vehicle_node_events` row and one audit row, with server time and the signed-in administrator. Race-day cannot set it.
 
-`measured` uses the measurement model below. `mileage` and `inspection` are reserved for parts that are not measured with a tool, such as hubs, wheel bearings, and axles. The schema has room for them: `replace_at_miles` is nullable, user-entered, stored with the administrator id and server time, audited, and never seeded. This design does not define routes, screens, or wear math for `mileage` or `inspection`. A node whose type is `unset`, `mileage`, or `inspection`, and which has no data for that type, shows collecting data or `no_data`. It does not show `ok` from the absence. Bearings are not a separate node in section 13. They sit on the hub until the owner adds one.
+`measured` uses the measurement model below. `mileage` and `inspection` are reserved for parts that are not measured with a tool, such as hubs, wheel bearings, and axles. The column `replace_at_miles` is nullable. An administrator may set it later, with server-stamped who and when, audited, and it is never seeded. This design does not define routes, screens, or wear math for `mileage` or `inspection`. A node whose type is `unset`, `mileage`, or `inspection`, and which has no data for that type, shows collecting data or `no_data`. It does not show `ok`. Bearings are not a separate node in section 13. They sit on the hub until the owner adds one. A `wear_type` change is a `vehicle_node_events` row of kind `wear_type`. Create is kind `create`. Retire is kind `retire`.
 
 ### Measurements
 
-There is no stored wear percentage. `measurement_readings` is append-only. A row is the node, a measurement kind (examples: pad thickness, tread depth, rotor thickness), `value`, `unit` (thickness and depth examples use `mm`), `odometer_miles`, `measured_at`, `recorded_by_user_id`, and an optional `session_id` or `event_id`. The server writes the time and the signed-in user. A client-supplied user or time is dropped. Update and delete are refused. A correction is a new row with `supersedes_reading_id`, the same odometer as the row it supersedes, and an audit record. The old row stays. `seq` orders the series. `created_at` does not.
+There is no stored wear percentage. `measurement_readings` is append-only. A row is the node, a measurement kind (examples: pad thickness, tread depth, rotor thickness), `value`, `unit` (thickness and depth examples use `mm`), `odometer_miles`, `measured_at`, `recorded_by_user_id`, and an optional `session_id` or `event_id`. The server writes the time and the signed-in user. A client-supplied user or time is dropped. Update and delete are refused. `seq` orders the series. `created_at` does not.
 
-`odometer_miles` on a new reading must be greater than or equal to the highest odometer already stored for that vehicle. A lower value is refused. The refusal writes an audit row and no reading, the same shape as `refuse` in `src/ledger.ts:71-87`. The check runs in the service and in a `BEFORE INSERT` trigger. Miles are not computed from laps or engine hours. Those stay separate columns on `sessions`.
+A reading whose `unit` does not match the unit stored for that node and kind is refused at write time. The refusal is audited and no row is written. The part's unit is the unit on its current limit revision. A first reading may store the unit only together with the first limit revision in that same administrator transaction. A later reading cannot switch units.
 
-`measurement_limits` holds `new_value` and `min_usable_value` per node and kind, with the administrator id and server time, audited. They are never seeded. If either is null, percent remaining is not computed.
+`odometer_miles` on a new reading must be greater than or equal to the latest **non-superseded** reading on that vehicle. A lower value is refused. The refusal writes an audit row and no reading, the same shape as `refuse` in `src/ledger.ts:71-87`. The check runs in the service and in a `BEFORE INSERT` trigger. Miles are not computed from laps or engine hours.
 
-**Collecting data.** A series is the readings since the current install or replacement. The old series stays. Recommended **N = 2**: one reading is a level, and a rate needs two readings whose odometers differ. Until the current series has at least two readings and the odometer span is greater than 0, the part shows "collecting data". That state is `no_data` in the rollup. It is not `ok`. No readings at all is "NO DATA", also `no_data`, never 100 and never `ok`.
+An administrator can correct a mistyped reading. The correction is a new row with `supersedes_reading_id`, a required reason, and an audit record. Race-day cannot post it. The old row stays and is excluded from the math. It stays in history. The correction may carry a different odometer. Later readings are checked against the latest non-superseded odometer, not against a superseded one. Nothing is deleted or edited in place.
 
-After that gate, show the inputs beside the results:
+`measurement_limits` and `measurement_thresholds` are append-only revisions, same rule as identity: a change inserts a row, and update and delete are refused. Limits hold `new_value` and `min_usable_value` per node and kind, with the administrator id and server time. Thresholds are per part (that node and kind), not a shared number for a kind. Both are never seeded. If either limit is null, percent remaining is not computed. Each threshold revision stores who and when. Null thresholds stay null.
 
-- Percent remaining = `(current − min_usable) / (new − min_usable)`, where current is the latest value in the series. If `new` equals `min_usable`, the percent is not computed.
-- Wear rate per mile = `(first value − latest value) / (latest miles − first miles)`.
-- Projected miles left = `(current − min_usable) / rate` when the rate is greater than 0. Otherwise the projection is not computed.
+**Stale.** An administrator may set a max age in miles, in days, or both, per part, on the threshold revision. Null until set. Never seeded. The latest non-superseded reading is stale when miles since it exceed the mile max, or days since `measured_at` exceed the day max, for each bound that is set. A stale part is `no_data` with label `stale`. If no max age is set, a measured part cannot be `ok`.
 
-A replacement or install starts a new series inside the committed maintenance transaction. Older readings remain available for a later chart.
+**Breach.** Any single non-superseded reading in the current series at or below `min_usable_value` is `needs_action` immediately, including while the part is still collecting data. The rate is used only for miles left. It is not required to call the failure. A computed percent at or below 0 is `needs_action` whenever `min_usable_value` is set.
 
-**Entry.** `POST /api/cars/:id/measurements/pit` takes an idempotency key, one odometer, an optional session or event, and 1 to 3 readings. `POST /api/cars/:id/measurements/check` takes the same shape with the full set the caller is recording. Both are one `BEGIN IMMEDIATE` transaction. Any refused reading rolls the whole batch back. The same idempotency key and the same payload return the original rows. A different payload for that key is 409. `GET /api/cars/:id/components/:nodeId/measurements` returns every series. Limits are `POST /api/cars/:id/components/:nodeId/measurement-limits` (administrator).
+**Collecting data.** A series is the readings since the current install or replacement. The old series stays. Recommended **N = 2**: one reading is a level, and a rate needs two readings whose odometers differ. Until the current series has at least two fresh readings and the odometer span is greater than 0, the part shows "collecting data", except a breach, which is already `needs_action`. Collecting data is `no_data` in the rollup. It is not `ok`. No readings at all is "NO DATA", also `no_data`.
 
-**Rollup.** For `wear_type = measured`, the system percent is the average of included parts that have a computed percent, shown as "N of M". M counts included serviceable parts whose type is `measured`. N counts those with a computed percent. Collecting data and no data are inside M and outside the average, and both are `no_data`, never `ok`. Parts with `mileage`, `inspection`, or `unset` are not averaged. With no data they still contribute `no_data` to the worst-part flag. The flag is that worst part, not the average. Red and amber compare to administrator-set thresholds on the computed percent, per kind, null until set, audited. No threshold number is seeded. A computed percent with null thresholds stays `no_data`. The node's word is the worst of that result and the section 2 word. A defect does not write a reading and a reading does not close a defect.
+After that gate, and only when both limits are set, show the inputs beside the results:
+
+- Percent remaining = `(current − min_usable) / (new − min_usable)`, where current is the latest fresh value. If `new` equals `min_usable`, the percent is not computed.
+- Wear rate per mile = `(first fresh value − latest fresh value) / (latest fresh miles − first fresh miles)`.
+- Miles left, labeled **estimate from your readings**, = `(current − min_usable) / rate` when the rate is greater than 0. Otherwise the estimate is not computed.
+
+Fresh means not superseded and not stale. A replacement or install starts a new series inside the committed maintenance transaction. Older readings remain available for a later chart.
+
+**Entry.** `POST /api/cars/:id/measurements/pit` takes an idempotency key, one odometer, an optional session or event, and 1 to 3 readings. It does not have to cover every kind. `POST /api/cars/:id/measurements/check` is the full set: exactly one fresh reading for every kind that already has a limit revision on each node in the request. A missing kind rolls the check back. A node with no limit revision cannot be in a full check. Both are one `BEGIN IMMEDIATE` transaction. Any refused reading rolls the whole batch back. The same idempotency key and the same payload return the original rows. A different payload for that key is 409. `GET /api/cars/:id/components/:nodeId/measurements` returns every series, including superseded rows. Limit and threshold revisions are administrator POSTs.
+
+**Rollup.** For `wear_type = measured`, the system percent is the average of included parts that have a computed percent, shown as "N of M". That average is informational. It cannot raise or lower a status. M counts included serviceable parts whose type is `measured`. N counts those with a computed percent. Collecting data, no data, and stale are inside M and outside the average, and they are `no_data`, never `ok`. Parts with `mileage`, `inspection`, or `unset` are not averaged. With no data they still contribute `no_data` to the flag. The flag is the worst child. Red and amber are the per-part thresholds on that child's computed percent. A computed percent with null thresholds stays `no_data`. The node's word is the worst of the wear word and a linked rule, per section 2. A defect does not write a reading and a reading does not close a defect.
+
+**Choices.** A fixture or a doc sample uses a `SAMPLE-` prefix on tag ids and part numbers so a real value cannot be committed as a sample. `data/local/` is the real sheet and is not under that prefix. The only green word is `ok`. Stale is `no_data` with label `stale`. The column name `oem_retrieved_at` stays: it is the server time of the save, not the catalog's edition date. Section 3's history list includes readings and node events.
 
 ## 14. Review constraints
 
@@ -493,23 +512,26 @@ A replacement or install starts a new series inside the committed maintenance tr
 
 **Routes.** `route()` stores `admin.action`, `entityType`, and `entity` (`src/app.ts:840-853`). A crew call on an admin route is audited by `auditCrewForbidden` (`src/app.ts:856-866`). Today's gate still reads the body before that handler (`src/app.ts:113-128`). Every new POST checks the role before the body is read and before any id is loaded. The label file is `GET /api/admin/tags/label-export.csv`.
 
-| Method and path | action | entityType | entity |
-| --- | --- | --- | --- |
-| `POST /api/cars/:id/components` | `node_create_rejected` | `vehicle_node` | `components` |
-| `POST /api/cars/:id/components/:nodeId/reparent` | `node_reparent_rejected` | `vehicle_node` | `id` |
-| `POST /api/cars/:id/components/:nodeId/retire` | `node_retire_rejected` | `vehicle_node` | `id` |
-| `POST /api/cars/:id/components/:nodeId/identity` | `node_identity_rejected` | `vehicle_node` | `id` |
-| `POST /api/cars/:id/components/:nodeId/fitment` | `node_fitment_rejected` | `vehicle_node` | `id` |
-| `POST /api/cars/:id/components/:nodeId/wear-type` | `node_wear_type_rejected` | `vehicle_node` | `id` |
-| `POST /api/tags` | `tag_create_rejected` | `tag` | `tags` |
-| `POST /api/tags/:tagId/assign` | `tag_assign_rejected` | `tag` | `id` |
-| `POST /api/tags/:tagId/move` | `tag_move_rejected` | `tag` | `id` |
-| `POST /api/tags/:tagId/retire` | `tag_retire_rejected` | `tag` | `id` |
-| `POST /api/tags/:tagId/replace` | `tag_replace_rejected` | `tag` | `id` |
-| `GET /api/admin/tags/label-export.csv` | `tag_export_rejected` | `tag` | `tags` |
-| `POST /api/cars/:id/measurements/pit` | race-day allowed, same as inspections | | |
-| `POST /api/cars/:id/measurements/check` | race-day allowed | | |
-| `POST /api/cars/:id/components/:nodeId/measurement-limits` | `measurement_limit_rejected` | `vehicle_node` | `id` |
+`auditCrewForbidden` writes `entityId` from `params.id` only when `admin.entity` is `'id'` (`src/app.ts:856-866`). These routes have `:nodeId` or `:tagId`, not `:id`. The `entity` value is the param name, and the audited id is that param. A route must not fall through to `params.id`.
+
+| Method and path | action | entityType | entity param | audited id |
+| --- | --- | --- | --- | --- |
+| `POST /api/cars/:id/components` | `node_create_rejected` | `vehicle_node` | `components` | the literal `components` (no node yet) |
+| `POST /api/cars/:id/components/:nodeId/reparent` | `node_reparent_rejected` | `vehicle_node` | `nodeId` | `params.nodeId` |
+| `POST /api/cars/:id/components/:nodeId/retire` | `node_retire_rejected` | `vehicle_node` | `nodeId` | `params.nodeId` |
+| `POST /api/cars/:id/components/:nodeId/identity` | `node_identity_rejected` | `vehicle_node` | `nodeId` | `params.nodeId` |
+| `POST /api/cars/:id/components/:nodeId/fitment` | `node_fitment_rejected` | `vehicle_node` | `nodeId` | `params.nodeId` |
+| `POST /api/cars/:id/components/:nodeId/wear-type` | `node_wear_type_rejected` | `vehicle_node` | `nodeId` | `params.nodeId` |
+| `POST /api/cars/:id/components/:nodeId/measurement-limits` | `measurement_limit_rejected` | `vehicle_node` | `nodeId` | `params.nodeId` |
+| `POST /api/cars/:id/components/:nodeId/measurements/:readingId/corrections` | `measurement_correct_rejected` | `measurement_reading` | `readingId` | `params.readingId` |
+| `POST /api/tags` | `tag_create_rejected` | `tag` | `tags` | the literal `tags` |
+| `POST /api/tags/:tagId/assign` | `tag_assign_rejected` | `tag` | `tagId` | `params.tagId` |
+| `POST /api/tags/:tagId/move` | `tag_move_rejected` | `tag` | `tagId` | `params.tagId` |
+| `POST /api/tags/:tagId/retire` | `tag_retire_rejected` | `tag` | `tagId` | `params.tagId` |
+| `POST /api/tags/:tagId/replace` | `tag_replace_rejected` | `tag` | `tagId` | `params.tagId` |
+| `GET /api/admin/tags/label-export.csv` | `tag_export_rejected` | `tag` | `tags` | the literal `tags` |
+| `POST /api/cars/:id/measurements/pit` | race-day allowed | | | |
+| `POST /api/cars/:id/measurements/check` | race-day allowed | | | |
 
 Pit and check still require a signed-in user before the body is parsed. A missing session is 401 and does not look up the node.
 
@@ -543,7 +565,7 @@ Pit and check still require a signed-in user before the body is parsed. A missin
 22. **Exhaust model.** Section 13 is one assembly node. What belongs under it is pending.
 23. **Measurement kinds.** Pad thickness, tread depth, and rotor thickness are examples, not a seeded list. Which kind belongs on which node is pending.
 24. **Wear thresholds.** Red and amber apply to a computed percent for `wear_type = measured`. They are administrator-set and audited. No number is seeded.
-25. **Torque citation, closed 2026-12-14.** Verified in the browser that the 2003 Nissan 350Z (Z33) Owner's Manual p. 6-5 ("In case of emergency", Installing the spare tire; third-party copy on carmanualsonline.info, not Nissan-hosted) reads "Wheel nut tightening torque: 80 ft-lb (108 N·m)". The value 80 ft-lb, approved by Colton Wiles on 2026-10-25, stands for the 2003 car. The stored source string in the README and in `src/provenance.ts` is still the 2004 p. 6-6 label. Replacing that citation is a separate code change: a new source revision, with the 2004 p. 6-6 label kept in history. This design does not change the torque value.
+25. **Torque citation.** Value unchanged at 80 ft-lb (108 N·m). The 2003 Owner's Manual p. 6-5 is corroborated in two third-party copies (carmanualsonline.info and andysautosport.com). Neither copy is Nissan-hosted. Colton's 2026-10-25 approval was given against the 2004 p. 6-6 citation. The stored source string in the README and in `src/provenance.ts` remains that 2004 label. A later code change can add a new source revision and keep the 2004 p. 6-6 label in history. This branch does not edit that string.
 26. **Collecting-data count.** N = 2 is the proposal. Confirm it.
 27. **Mileage and inspection wear.** `wear_type` may be `mileage` or `inspection`. Replace-at miles and inspection checks for those types are future work. No routes or screens are specified for them. Which nodes leave `unset` is an administrator choice, not a seed.
 
@@ -569,6 +591,6 @@ Pit and check still require a signed-in user before the body is parsed. A missin
 - The part page's extra fields are not chosen. Section 12 is the minimum that already works. Section 13 adds wear and the measured count on top of that minimum.
 - Section 13 is a serviceable list, not the whole car. It omits manifolds, front axles, and diff bushings on purpose. It has no brands and no fitment for the real car.
 - No wear percentage and no red or amber number appear in this doc. A measurement with no threshold stays `no_data`. The average cannot hide a worse child. `mileage` and `inspection` are placeholders. They are not calculated here.
-- The car in this design is a 2003 Nissan 350Z. Code, tests, the handoff, UI drafts, and the archived prototype still say 2004. Research citations of the 2004 manual and the 2004 Nissan schedule are unchanged on purpose. Question 25 is closed: 80 ft-lb stands, and the p. 6-5 citation is a later source revision, not an edit in this branch.
+- The car in this design is a 2003 Nissan 350Z. Code, tests, the handoff, UI drafts, and the archived prototype still say 2004. Research citations of the 2004 manual and the 2004 Nissan schedule are unchanged on purpose. Value unchanged at 80 ft-lb (108 N·m). The 2003 Owner's Manual p. 6-5 is corroborated in two third-party copies (carmanualsonline.info and andysautosport.com). Neither copy is Nissan-hosted. Colton's 2026-10-25 approval was given against the 2004 p. 6-6 citation. Updating the stored citation is a separate code change.
 - A version 8 backup does not restore onto version 9. Export a new backup after the upgrade. The `data/local/` ignore line is not in this commit. Do not add a real build file.
 - Section 6 and the bushing rows in section 8 are earlier sketches. Where they disagree with section 13, section 13 is the tree.
