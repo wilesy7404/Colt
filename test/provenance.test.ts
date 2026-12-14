@@ -1,19 +1,14 @@
 import assert from 'node:assert/strict';
-import type { AddressInfo } from 'node:net';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { assessVehicle } from '../src/assessment.ts';
-import { createApp } from '../src/app.ts';
-import { hashPassword, LOCAL_DEV_ADMIN_PASSWORD } from '../src/auth.ts';
-import { SCHEMA_VERSION, migrate, openDatabase, openUnmigrated } from '../src/db.ts';
+import { SCHEMA_VERSION, migrate, openUnmigrated } from '../src/db.ts';
 import { createPart, setPartCatalogNumber } from '../src/inventory.ts';
 import { createDraftTransaction, createRule, listRules, recordInspection, commitTransaction } from '../src/maintenance.ts';
 import {
   LUG_NUT_TORQUE_SOURCE,
-  LUG_NUT_TORQUE_SOURCE_PRIOR,
-  LUG_NUT_TORQUE_SOURCE_REVISION,
   WHEEL_STUD_POLICY_TEXT,
   WHEEL_STUD_PROCEDURE_SOURCE,
 } from '../src/provenance.ts';
@@ -130,77 +125,6 @@ test('torque carries its own provenance and an admin edit is a new revision', as
     assert.equal(typeof audit.actor_user_id, 'string');
     assert.throws(() => db.run(`UPDATE spec_values SET value_text = '90' WHERE revision = 'v1'`), /immutable/);
   });
-});
-
-test('an administrator applies the 2003 lug citation over the stored 2004 label', async () => {
-  const db = openDatabase(':memory:');
-  const now = '2026-01-01T00:00:00.000Z';
-  const adminId = 'user-admin';
-  db.run(
-    `INSERT INTO users (id, username, display_name, role, password_hash, active, created_at, updated_at)
-     VALUES (?, 'admin', 'Administrator', 'administrator', ?, 1, ?, ?)`,
-    [adminId, hashPassword(LOCAL_DEV_ADMIN_PASSWORD), now, now],
-  );
-  db.run(
-    `INSERT INTO spec_values (
-      id, value_key, revision, value_text, unit, source_type, source, approved_by, approved_on,
-      decision_label, supersedes_id, created_by_user_id, created_at
-    ) VALUES ('spec-2004', 'lug_nut_torque', 'v1', '80', 'ft-lb', 'owner manual', ?, 'Colton Wiles', '2026-10-25', 'Colton decision 2026-10-25', NULL, ?, ?)`,
-    [LUG_NUT_TORQUE_SOURCE_PRIOR, adminId, now],
-  );
-  const server = createApp(db);
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
-  const address = server.address() as AddressInfo;
-  const base = `http://127.0.0.1:${address.port}`;
-  try {
-    const token = await login(base, 'admin');
-    const revised = await api(base, token, 'POST', '/api/spec-values/lug_nut_torque/revisions', {
-      revision: LUG_NUT_TORQUE_SOURCE_REVISION,
-      valueText: '80',
-      unit: 'ft-lb',
-      sourceType: 'owner manual',
-      source: LUG_NUT_TORQUE_SOURCE,
-      approvedBy: 'Colton Wiles',
-      approvedOn: '2026-10-25',
-    });
-    assert.equal(revised.status, 201);
-    assert.equal(revised.body.specValue.valueText, '80');
-    assert.equal(revised.body.specValue.unit, 'ft-lb');
-    assert.equal(revised.body.specValue.derived.valueText, '108');
-    assert.equal(revised.body.specValue.source, LUG_NUT_TORQUE_SOURCE);
-    assert.equal(revised.body.specValue.revision, LUG_NUT_TORQUE_SOURCE_REVISION);
-    assert.equal(revised.body.specValue.createdByUserId, adminId);
-    const rows = db.many(
-      `SELECT id, revision, source, value_text, supersedes_id, created_by_user_id
-       FROM spec_values WHERE value_key = 'lug_nut_torque'`,
-    ) as {
-      id: string;
-      revision: string;
-      source: string;
-      value_text: string;
-      supersedes_id: string | null;
-      created_by_user_id: string;
-    }[];
-    const prior = rows.find((row) => row.revision === 'v1');
-    const current = rows.find((row) => row.revision === LUG_NUT_TORQUE_SOURCE_REVISION);
-    assert.ok(prior);
-    assert.ok(current);
-    assert.equal(prior.source, LUG_NUT_TORQUE_SOURCE_PRIOR);
-    assert.equal(prior.value_text, '80');
-    assert.equal(prior.supersedes_id, null);
-    assert.equal(current.source, LUG_NUT_TORQUE_SOURCE);
-    assert.equal(current.value_text, '80');
-    assert.equal(current.supersedes_id, prior.id);
-    assert.equal(current.created_by_user_id, adminId);
-    const audit = db.one(
-      `SELECT actor_user_id FROM audit_records WHERE action = 'spec_value_revised' AND entity_id = ?`,
-      [current.id],
-    ) as { actor_user_id: string };
-    assert.equal(audit.actor_user_id, adminId);
-  } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    db.close();
-  }
 });
 
 test('a new rule must name a source type, and unspecified cannot be saved again', () => {

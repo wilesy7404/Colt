@@ -28,16 +28,11 @@ export const WHEEL_STUD_LIFE_REQUIREMENT = 'none required' as const;
 
 export const LUG_NUT_TORQUE_KEY = 'lug_nut_torque';
 export const LUG_NUT_TORQUE_REVISION = 'v1';
-/** Revision id for an administrator replacing a stored 2004 page label. Not seeded. */
-export const LUG_NUT_TORQUE_SOURCE_REVISION = '2003-manual-p6-5';
 export const LUG_NUT_TORQUE_VALUE = '80';
 export const LUG_NUT_TORQUE_UNIT = 'ft-lb';
 export const LUG_NUT_TORQUE_SOURCE_TYPE = 'owner manual' as const;
-/** Previous citation. The seed does not write this. An existing row keeps it until an administrator posts a revision. */
-export const LUG_NUT_TORQUE_SOURCE_PRIOR =
-  "2004 Nissan 350Z owner's manual p. 6-6 (third-party copy on carmanualsonline.info, not Nissan-hosted), 80 ft-lb (108 N·m); value approved by Colton Wiles on 2026-10-25";
 export const LUG_NUT_TORQUE_SOURCE =
-  "2003 Nissan 350Z Owner's Manual p. 6-5 (In case of emergency, Installing the spare tire), 80 ft-lb (108 N·m), value unchanged; corroborated in two third-party copies (carmanualsonline.info, andysautosport.com), neither Nissan-hosted; Colton Wiles's 2026-10-25 approval was given against the 2004 p. 6-6 citation.";
+  "2004 Nissan 350Z owner's manual p. 6-6 (third-party copy on carmanualsonline.info, not Nissan-hosted), 80 ft-lb (108 N·m); value approved by Colton Wiles on 2026-10-25";
 export const LUG_NUT_TORQUE_APPROVED_BY = 'Colton Wiles';
 export const LUG_NUT_TORQUE_APPROVED_ON = '2026-10-25';
 export const LUG_NUT_TORQUE_DECISION = 'Colton decision 2026-10-25';
