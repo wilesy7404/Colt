@@ -420,7 +420,7 @@ Which systems appear first, and which extra fields the page shows, wait on the o
 
 This is the serviceable tree, not a full catalog. Generic names only. No brand, no part number, and no statement of what is fitted on the car. Section 8 stays a fictional fitment drill. It is not this tree.
 
-The other side of each L row repeats with the matching position. Front side L is `LF` and front side R is `RF`. Rear side L is `LR` and rear side R is `RR`, the same corner codes as hubs and stud sets. Fuel pumps are not wheel corners: a pump node carries `L` or `R`, and a second in-tank pump is another node. The position check gains `L` and `R` for that case. Listing the position pattern does not mean both pumps are on the car.
+The other side of each L row repeats with the matching position. Front side L is `LF` and front side R is `RF`. Rear side L is `LR` and rear side R is `RR`, the same corner codes as hubs and stud sets. A SAMPLE paired non-corner item carries `L` or `R`. The position check gains `L` and `R` for that case. Listing the pattern does not mean both are on the car.
 
 | Stable key | Parent | Position | Kind | Name |
 | --- | --- | --- | --- | --- |
@@ -431,7 +431,7 @@ The other side of each L row repeats with the matching position. Front side L is
 | `engine.pulleys` | `engine` | | slot | Pulleys |
 | `fuel` | | | system | Fuel |
 | `fuel.tank` | `fuel` | | slot | Fuel tank |
-| `fuel.pump` | `fuel` | `L` | slot | Fuel pump |
+| `fuel.pump` | `fuel` | | slot | Fuel pump |
 | `exhaust` | | | assembly | Exhaust |
 | `driveshaft` | | | slot | Driveshaft |
 | `rear-diff` | | | system | Rear diff |
