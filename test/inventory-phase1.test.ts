@@ -137,6 +137,29 @@ test('the in-transaction sealed check consumes a bag that is still sealed', () =
   db.close();
 });
 
+test('a kit consumed at BEGIN IMMEDIATE conflicts and writes no consume movement', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const vehicleId = (db.one('SELECT id FROM vehicles') as { id: string }).id;
+  const part = sealedPart(db, 'SAMPLE-BAG-RACE');
+  approveCatalogItem(db, admin, part.id, 'Test fixture approval. Not a real source.');
+  const bag = createKit(db, admin, { partId: part.id, humanLabel: 'SAMPLE-RACE', location: '', notes: '' });
+  const exec = db.exec.bind(db);
+  db.exec = (sql: string) => {
+    if (sql === 'BEGIN IMMEDIATE') db.run(`UPDATE kits SET status = 'consumed' WHERE id = ?`, [bag.id]);
+    exec(sql);
+  };
+  try {
+    assert.equal(codeOf(() => consumeSealedKit(db, admin, {
+      idempotencyKey: 'sample-race', kitId: bag.id, vehicleId, reasonCode: 'fixture', reasonText: 'SAMPLE concurrent consume',
+    })), 'conflict');
+    assert.equal((db.one(`SELECT COUNT(*) AS c FROM stock_movements WHERE kit_id = ? AND movement_type = 'consume'`, [bag.id]) as { c: number }).c, 0);
+  } finally {
+    db.exec = exec;
+    db.close();
+  }
+});
+
 test('a consume correction is refused unless the bag is consumed', () => {
   const db = tempDb();
   const admin = actor(db, 'admin');
