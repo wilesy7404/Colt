@@ -6,7 +6,7 @@ import { openSqlite, type Store } from './data/sqlite-store.ts';
 
 export type { Store } from './data/sqlite-store.ts';
 
-export const SCHEMA_VERSION = '8';
+export const SCHEMA_VERSION = '9';
 
 export const TRIGGER_NAMES = [
   'components_no_delete',
@@ -120,6 +120,15 @@ export function migrate(db: Store, options: MigrateOptions = {}): void {
     withForeignKeysOff(db, () =>
       withTransaction(db, () => {
         upgradeFrom7(db, options);
+        finishMigration(db);
+      }),
+    );
+    return;
+  }
+  if (version?.value === '8') {
+    withForeignKeysOff(db, () =>
+      withTransaction(db, () => {
+        rebuildSpecValues(db);
         finishMigration(db);
       }),
     );
@@ -1238,13 +1247,19 @@ function rebuildDefectsForClose(db: Store): void {
 function rebuildSpecValues(db: Store): void {
   const existing = db.one<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'spec_values'");
   if (!existing) return;
-  if (existing.sql.includes('length(trim(source))') && existing.sql.includes('length(trim(approved_by))') && existing.sql.includes('length(trim(approved_on))') && existing.sql.includes('source_type IN')) {
+  if (
+    existing.sql.includes('system_generated') &&
+    existing.sql.includes('length(trim(source))') &&
+    existing.sql.includes('length(trim(approved_by))') &&
+    existing.sql.includes('length(trim(approved_on))') &&
+    existing.sql.includes('source_type IN')
+  ) {
     return;
   }
   db.exec('DROP TRIGGER IF EXISTS spec_values_no_delete');
   db.exec('DROP TRIGGER IF EXISTS spec_values_no_update');
   db.exec(`
-    CREATE TABLE spec_values_v7 (
+    CREATE TABLE spec_values_v9 (
       id TEXT PRIMARY KEY,
       value_key TEXT NOT NULL,
       revision TEXT NOT NULL,
@@ -1263,25 +1278,28 @@ function rebuildSpecValues(db: Store): void {
       approved_on TEXT NOT NULL CHECK (length(trim(approved_on)) > 0),
       decision_label TEXT NOT NULL DEFAULT '',
       supersedes_id TEXT REFERENCES spec_values(id),
-      created_by_user_id TEXT NOT NULL REFERENCES users(id),
+      created_by_user_id TEXT REFERENCES users(id),
+      system_generated INTEGER NOT NULL DEFAULT 0 CHECK (system_generated IN (0, 1)),
       created_at TEXT NOT NULL,
-      UNIQUE (value_key, revision)
+      UNIQUE (value_key, revision),
+      CHECK (created_by_user_id IS NOT NULL OR system_generated = 1),
+      CHECK (system_generated = 0 OR created_by_user_id IS NULL)
     )
   `);
   const columns = db.many<{ name: string }>('PRAGMA table_info(spec_values)');
   const hasDecision = columns.some((column) => column.name === 'decision_label');
   db.exec(`
-    INSERT INTO spec_values_v7 (
+    INSERT INTO spec_values_v9 (
       id, value_key, revision, value_text, unit, source_type, source, approved_by, approved_on,
-      decision_label, supersedes_id, created_by_user_id, created_at
+      decision_label, supersedes_id, created_by_user_id, system_generated, created_at
     )
     SELECT
       id, value_key, revision, value_text, unit, source_type, source, approved_by, approved_on,
-      ${hasDecision ? 'decision_label' : "''"}, supersedes_id, created_by_user_id, created_at
+      ${hasDecision ? 'decision_label' : "''"}, supersedes_id, created_by_user_id, 0, created_at
     FROM spec_values
   `);
   db.exec('DROP TABLE spec_values');
-  db.exec('ALTER TABLE spec_values_v7 RENAME TO spec_values');
+  db.exec('ALTER TABLE spec_values_v9 RENAME TO spec_values');
   db.exec(`
     CREATE TRIGGER spec_values_no_delete
     BEFORE DELETE ON spec_values

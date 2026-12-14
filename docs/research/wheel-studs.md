@@ -1,4 +1,6 @@
-# Wheel studs on a 2004 Nissan 350Z
+# Wheel studs on a 2003 Nissan 350Z
+
+This car is a 2003 Nissan 350Z (owner correction 2026-12-14). Nissan maintenance-schedule pages cited below are the 2004 model-year pages as previously fetched.
 
 Research date: 2026-10-25. On that date every URL in the source table was requested again. A plain client got HTTP 403 from `members.drivenasa.com` (the CCR PDF), `www.arp-bolts.com`, `community.drivenasa.com`, `carmanualsonline.info`, and `z1motorsports.com`. Each of those pages was then read from a successful page fetch the same day. The CCR file header is **2026.3 EDITION** (`https://members.drivenasa.com/rules/ccr.pdf`), and sections 11.4.2, 11.4.3, 15.18, and 16.3 were read in that file. Every other source-table URL returned HTTP 200. The old 2025.4 S3 URL (`https://nasa-assets.s3.amazonaws.com/document/document/282/2025.4_NASACCR.pdf`) returned HTTP 403 on this pass and is not cited.
 
@@ -13,7 +15,7 @@ The proposed starting policy is only in [Proposed team starting point](#proposed
 | Manufacturer spec | Page published by the part or fluid maker, or by Nissan on nissanusa.com / Nissan’s maintenance-schedule host. |
 | Sanctioning-body rule | NASA or SCCA rule text. |
 | Vendor guidance | Retailer or specialty-shop page (Z1, Core4, and similar). |
-| Anecdotal | Forum post, product review, or a blog. The 80 ft-lb figure is from the 2004 owner's manual, page 6-6, on a third-party site. It is not a verified factory service-manual spec. Team label: '2004 Nissan 350Z owner's manual p. 6-6 (third-party copy on carmanualsonline.info, not Nissan-hosted), 80 ft-lb (108 N·m); value approved by Colton Wiles on 2026-10-25'. |
+| Anecdotal | Forum post, product review, or a blog. The 80 ft-lb figure is an owner's-manual wheel-nut torque. It is not a verified factory service-manual spec. Current team label: '2003 Nissan 350Z Owner's Manual p. 6-5 (In case of emergency, Installing the spare tire), 80 ft-lb (108 N·m), value unchanged; corroborated in two third-party copies (carmanualsonline.info, andysautosport.com), neither Nissan-hosted; Colton Wiles's 2026-10-25 approval was given against the 2004 p. 6-6 citation.' Superseded prior label, kept in history: '2004 Nissan 350Z owner's manual p. 6-6 (third-party copy on carmanualsonline.info, not Nissan-hosted), 80 ft-lb (108 N·m); value approved by Colton Wiles on 2026-10-25'. |
 
 ## What sources say
 
@@ -27,6 +29,16 @@ The axle-and-suspension line is an inspection interval for axles and suspension,
 
 ### Lug-nut torque: one reproduced owner’s-manual figure, and several unofficial track figures
 
+Current team label, exact: '2003 Nissan 350Z Owner's Manual p. 6-5 (In case of emergency, Installing the spare tire), 80 ft-lb (108 N·m), value unchanged; corroborated in two third-party copies (carmanualsonline.info, andysautosport.com), neither Nissan-hosted; Colton Wiles's 2026-10-25 approval was given against the 2004 p. 6-6 citation.'
+
+Checked 2026-12-14 in a browser against a third-party copy of the 2003 Nissan 350Z (Z33) Owner's Manual, “In case of emergency”, Installing the spare tire. That page’s own footer is **6-5**, and it reads “Wheel nut tightening torque: 80 ft-lb (108 N·m)”. The copy is page 148 of 227 at [carmanualsonline.info, 2003 Z33, jack-points search](https://www.carmanualsonline.info/nissan-350z-2003-z33-owners-manual/?srch=jack+points). The same figure was also found in a third-party copy on andysautosport.com. Neither copy is hosted by Nissan. This label is not a factory service-manual spec.
+
+The stored torque value is still **80 ft-lb (108 N·m)**. Colton Wiles's 2026-10-25 approval was given against the 2004 p. 6-6 citation. The 2003 page is the current citation for that same value.
+
+A factory service manual section WT range of 73–93 ft-lb (98.1–127 N·m) was reported by Sarg and has not been independently verified. It is not a spec value and it is not stored.
+
+Superseded prior label, kept in history, exact: '2004 Nissan 350Z owner's manual p. 6-6 (third-party copy on carmanualsonline.info, not Nissan-hosted), 80 ft-lb (108 N·m); value approved by Colton Wiles on 2026-10-25'.
+
 A third-party site reproduces a page from a 2004 Z33 owner’s manual, “In case of emergency,” dated in the footer `04.1.22/Z33-D/V5.0`. The reproduced warning says:
 
 - Incorrect or improperly tightened wheel nuts can let the wheel come off.
@@ -37,9 +49,9 @@ A third-party site reproduces a page from a 2004 Z33 owner’s manual, “In cas
 - Keep the nuts at that specification. The reproduction also says it is recommended to tighten them to specification at each lubrication interval.
 - The procedure on that page is: clean the wheel-to-hub face, start the nuts finger tight, tighten alternately in the illustrated 1–5 sequence, lower until the tire touches, then tighten securely in that sequence.
 
-- Anecdotal. Team label, exact: '2004 Nissan 350Z owner's manual p. 6-6 (third-party copy on carmanualsonline.info, not Nissan-hosted), 80 ft-lb (108 N·m); value approved by Colton Wiles on 2026-10-25'. Page: [carmanualsonline.info, 2004 Z33, wheel-torque search](https://www.carmanualsonline.info/nissan-350z-2004-z33-owners-manual/?srch=wheel+torque). The site's copy is PDF page 175 of 262; the manual's own footer on that page is **6-6**.
+- Anecdotal. Superseded prior team label, exact: '2004 Nissan 350Z owner's manual p. 6-6 (third-party copy on carmanualsonline.info, not Nissan-hosted), 80 ft-lb (108 N·m); value approved by Colton Wiles on 2026-10-25'. Page: [carmanualsonline.info, 2004 Z33, wheel-torque search](https://www.carmanualsonline.info/nissan-350z-2004-z33-owners-manual/?srch=wheel+torque). The site's copy is PDF page 175 of 262; the manual's own footer on that page is **6-6**.
 
-This is an owner's-manual value Colton Wiles approved for team use on 2026-10-25. It is not a verified factory service-manual spec. No Nissan-hosted PDF of the page was found. The same page says retighten the wheel nuts after 600 miles (1,000 km), do not use oil or grease on the studs or nuts, and tighten in the illustrated 1–5 sequence.
+That 2004 page is the citation Colton Wiles approved for team use on 2026-10-25. It is not a verified factory service-manual spec. No Nissan-hosted PDF of the page was found. The same page says retighten the wheel nuts after 600 miles (1,000 km), do not use oil or grease on the studs or nuts, and tighten in the illustrated 1–5 sequence.
 
 Other torque figures found in this pass are not Nissan figures and do not agree with each other:
 
@@ -202,7 +214,7 @@ No fetched SCCA page sets a stud replacement interval in miles, hours, events, o
 
 ### Where the sources disagree
 
-1. **Torque.** Reproduced 2004 manual: 80 ft-lb (108 N·m), no oil or grease. RallyWays: about 100 ft-lb on track is common, and the author also says 20 ft-lb or more over OEM is acceptable. A 350Z owner: 90–100 ft-lb to seat the stud in the hub. Core4: do not keep using 70–75 ft-lb on coated 12 mm MSI nuts after the coating wears, and consider 10 percent less torque if an endurance race will heat the stud. ARP: no 350Z lug torque on the pages fetched. These are not interchangeable.
+1. **Torque.** Current citation, 2003 owner's manual p. 6-5: 80 ft-lb (108 N·m). Superseded prior citation, 2004 owner's manual p. 6-6: the same 80 ft-lb (108 N·m), no oil or grease. RallyWays: about 100 ft-lb on track is common, and the author also says 20 ft-lb or more over OEM is acceptable. A 350Z owner: 90–100 ft-lb to seat the stud in the hub. Core4: do not keep using 70–75 ft-lb on coated 12 mm MSI nuts after the coating wears, and consider 10 percent less torque if an endurance race will heat the stud. ARP: no 350Z lug torque on the pages fetched. These are not interchangeable.
 2. **Lubricant on the fastener.** Reproduced Nissan text: no oil or grease on studs or nuts. ARP: Ultra-Torque on the threads and nut bearing face for the torques ARP publishes, and not mixed with Loctite. Core4: a small amount of anti-seize on a galled aluminum nut seat. Different surfaces, different sources.
 3. **Impact tools.** RallyWays says not to impact lug nuts. my350z write-ups use an impact to draw a stud into the hub, and a reply says cheap nuts used that way ruined ARP threads. Another reply says to use a torque wrench on the wheel nuts. Seating a stud and clamping a wheel are different steps.
 4. **How many studs to replace.** Fetched 350Z write-ups often replace the one broken stud. ARP sells the extended part as a five-pack in the catalog row for 100-7716. Z1 sells the extended stud in quantities of 5, 10, 15, or 20. Neither ARP nor the forum posts say “replace the other four on that hub because one broke.”
@@ -230,7 +242,7 @@ Two items below are **Colton decision, 2026-10-25 (relayed by Sarg)**: the 80 ft
 
 ### Torque method
 
-- **Colton decision, 2026-10-25 (relayed by Sarg).** Lug-nut torque: **80 ft-lb (108 N·m)**. Admin-editable. It stays the owner's manual p. 6-6 value, approved by Colton. Source label, exact: '2004 Nissan 350Z owner's manual p. 6-6 (third-party copy on carmanualsonline.info, not Nissan-hosted), 80 ft-lb (108 N·m); value approved by Colton Wiles on 2026-10-25'. This is an owner's-manual value approved for team use, not a verified factory service-manual spec. The same page says retighten after 600 miles (1,000 km), keep the threads dry (no oil or grease on the studs or nuts), and use the illustrated 1–5 sequence. Forum figures are **not adopted**: 90–100 ft-lb, and “20 over” / “20 ft-lb or more over OEM.”
+- **Colton decision, 2026-10-25 (relayed by Sarg).** Lug-nut torque: **80 ft-lb (108 N·m)**. Admin-editable. The value is unchanged. Current source label, exact: '2003 Nissan 350Z Owner's Manual p. 6-5 (In case of emergency, Installing the spare tire), 80 ft-lb (108 N·m), value unchanged; corroborated in two third-party copies (carmanualsonline.info, andysautosport.com), neither Nissan-hosted; Colton Wiles's 2026-10-25 approval was given against the 2004 p. 6-6 citation.' Superseded prior label, kept in history: '2004 Nissan 350Z owner's manual p. 6-6 (third-party copy on carmanualsonline.info, not Nissan-hosted), 80 ft-lb (108 N·m); value approved by Colton Wiles on 2026-10-25'. This is an owner's-manual value, not a verified factory service-manual spec. The 2004 page says retighten after 600 miles (1,000 km), keep the threads dry (no oil or grease on the studs or nuts), and use the illustrated 1–5 sequence. Forum figures are **not adopted**: 90–100 ft-lb, and “20 over” / “20 ft-lb or more over OEM.” A factory service manual section WT range of 73–93 ft-lb (98.1–127 N·m) was reported by Sarg and has not been independently verified. It is not a spec value.
 - **PROPOSED - not approved.** Clamp the wheel with a torque wrench. Do not use an impact gun for the torque that holds the wheel on.
 - **PROPOSED - not approved.** Pull a new press-in stud in until the head is seated, using washers and a nut that will be thrown away. Do not reuse that nut on the car. Do not treat 90–100 ft-lb as the specification for that pull. That seating figure is one of the forum numbers above and is **not adopted**.
 - **PROPOSED - not approved.** Set lug torque cold, before the session. After a session, recheck only once the corner has cooled, and write down that the check was cold. Do not add torque on a hot stud as the way to “make sure.” No source is cited for the cooled-corner recheck.
@@ -280,7 +292,8 @@ Re-fetched 2026-10-25. See the note under the title for which hosts returned HTT
 | Source | Label | URL |
 | --- | --- | --- |
 | Nissan 2004 350Z component list | Manufacturer spec | https://maintenance-schedules.nissanusa.com/maintenance-schedules/2004/350z/components/?LocaleID=en_US&RegionID=1 |
-| 2004 Nissan 350Z owner's manual p. 6-6 (third-party copy on carmanualsonline.info, not Nissan-hosted), 80 ft-lb (108 N·m); value approved by Colton Wiles on 2026-10-25 | Anecdotal | https://www.carmanualsonline.info/nissan-350z-2004-z33-owners-manual/?srch=wheel+torque |
+| 2003 Nissan 350Z Owner's Manual p. 6-5 (In case of emergency, Installing the spare tire), 80 ft-lb (108 N·m), value unchanged; corroborated in two third-party copies (carmanualsonline.info, andysautosport.com), neither Nissan-hosted; Colton Wiles's 2026-10-25 approval was given against the 2004 p. 6-6 citation. | Anecdotal | https://www.carmanualsonline.info/nissan-350z-2003-z33-owners-manual/?srch=jack+points |
+| Superseded prior revision: 2004 Nissan 350Z owner's manual p. 6-6 (third-party copy on carmanualsonline.info, not Nissan-hosted), 80 ft-lb (108 N·m); value approved by Colton Wiles on 2026-10-25 | Anecdotal | https://www.carmanualsonline.info/nissan-350z-2004-z33-owners-manual/?srch=wheel+torque |
 | ARP fastener installation FAQ | Manufacturer spec | https://www.arp-bolts.com/tech/fastener-installation-faq |
 | ARP 2026 catalog, page 131 | Manufacturer spec | https://arpcatalog.com/131/ |
 | Z1 ARP extended wheel studs | Vendor guidance | https://www.z1motorsports.com/wheel-spacers-and-studs/arp/arp-extended-wheel-studs-p-5410.html |

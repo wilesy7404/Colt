@@ -6,7 +6,7 @@ The disposable localStorage prototype has been moved to `archive/prototype/` and
 Build a dependable maintenance and inventory application for a one-car road-racing team. Prevent failures before race weekends, track component life, document completed work, and ensure parts are available before events.
 
 ## Vehicle and use
-- Vehicle: 2004 Nissan 350Z.
+- Vehicle: 2003 Nissan 350Z.
 - Competition: NASA and SCCA road-course events.
 - Start with fresh records; never invent historical maintenance.
 - Track usage in both laps and engine hours.

@@ -1,4 +1,6 @@
-# Track wear items on a 2004 Nissan 350Z
+# Track wear items on a 2003 Nissan 350Z
+
+This car is a 2003 Nissan 350Z (owner correction 2026-12-14). Nissan maintenance-schedule pages cited below are the 2004 model-year pages as previously fetched.
 
 Research date: 2026-10-25. On that date every URL in the source table was requested again. A plain client got HTTP 403 from `members.drivenasa.com` (the CCR PDF) and `z1motorsports.com`. Both were then read from a successful page fetch the same day. The CCR file header is **2026.3 EDITION** (`https://members.drivenasa.com/rules/ccr.pdf`), and sections 11.4.2, 11.4.3, 11.4.5, 15.18, and 16.3 were read in that file. Nissan schedule pages are cited on `maintenance-schedules.nissanusa.com`, which returned HTTP 200. Every other source-table URL returned HTTP 200. The old 2025.4 S3 URL (`https://nasa-assets.s3.amazonaws.com/document/document/282/2025.4_NASACCR.pdf`) returned HTTP 403 on this pass and is not cited.
 
@@ -255,7 +257,7 @@ NASA CCR 2026.3 section 11.4.3 and the SCCA Time Trials safety rules say bearing
 - **PROPOSED - not approved.** No mile, lap, or hour life. Unknown.
 - **PROPOSED - not approved.** At every wheel change, the nut must match the wheel seat. Do not put Z1’s 60 degree open nuts on a factory shank-style wheel. Z1 says they are not compatible.
 - **PROPOSED - not approved.** Replace a nut that is galled, rounded, cross-threaded, or that was used to draw a stud into the hub. Core4’s galling note and the my350z thread damage are the reasons.
-- **Colton decision, 2026-10-25 (relayed by Sarg).** Lug-nut torque is the stud value in `wheel-studs.md`: 80 ft-lb (108 N·m), admin-editable. It stays the owner's manual p. 6-6 value, approved by Colton. Source label, exact: '2004 Nissan 350Z owner's manual p. 6-6 (third-party copy on carmanualsonline.info, not Nissan-hosted), 80 ft-lb (108 N·m); value approved by Colton Wiles on 2026-10-25'. This is an owner's-manual value approved for team use, not a verified factory service-manual spec. Forum figures of 90–100 ft-lb and “20 over” are not adopted. The same manual page says retighten after 600 miles (1,000 km), keep the threads dry, and use the 1–5 sequence.
+- **Colton decision, 2026-10-25 (relayed by Sarg).** Lug-nut torque is the stud value in `wheel-studs.md`: 80 ft-lb (108 N·m), admin-editable. The value is unchanged. Current source label, exact: '2003 Nissan 350Z Owner's Manual p. 6-5 (In case of emergency, Installing the spare tire), 80 ft-lb (108 N·m), value unchanged; corroborated in two third-party copies (carmanualsonline.info, andysautosport.com), neither Nissan-hosted; Colton Wiles's 2026-10-25 approval was given against the 2004 p. 6-6 citation.' Superseded prior label, kept in history: '2004 Nissan 350Z owner's manual p. 6-6 (third-party copy on carmanualsonline.info, not Nissan-hosted), 80 ft-lb (108 N·m); value approved by Colton Wiles on 2026-10-25'. This is an owner's-manual value, not a verified factory service-manual spec. Forum figures of 90–100 ft-lb and “20 over” are not adopted. The 2004 manual page says retighten after 600 miles (1,000 km), keep the threads dry, and use the 1–5 sequence. A factory service manual section WT range of 73–93 ft-lb (98.1–127 N·m) was reported by Sarg and has not been independently verified. It is not a spec value.
 
 ### Brake pads and rotors
 

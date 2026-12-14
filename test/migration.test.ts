@@ -145,7 +145,7 @@ function v5Database() {
   db.run(
     `INSERT INTO vehicles (
       id, name, year, make, model, notes, laps_total, engine_hours_total, usage_tracking_started_at, created_at, updated_at
-    ) VALUES ('veh-5', '350Z', 2004, 'Nissan', '350Z', 'kept', NULL, NULL, NULL, ?, ?)`,
+    ) VALUES ('veh-5', '350Z', 2003, 'Nissan', '350Z', 'kept', NULL, NULL, NULL, ?, ?)`,
     [now, now],
   );
   db.run(
@@ -206,9 +206,18 @@ test('a version 5 database upgrades to version 7 and keeps its rows', () => {
   assert.equal(session.laps_completed, 12);
   assert.equal(session.client_request_id, 'sess-5');
   assert.equal((db.one(`SELECT notes, category_id FROM defects WHERE id = 'def-5'`) as { notes: string; category_id: string | null }).notes, 'Kept defect');
+  assert.equal((db.one(`SELECT year FROM vehicles WHERE id = 'veh-5'`) as { year: number }).year, 2003);
   assert.equal((db.one(`SELECT COUNT(*) AS c FROM component_categories`) as { c: number }).c >= 10, true);
   assert.equal((db.one(`SELECT COUNT(*) AS c FROM checklist_runs`) as { c: number }).c, 0);
   assertMigratedMatchesFresh(db);
+  db.close();
+});
+
+test('a migration does not rewrite a vehicle year that is already stored', () => {
+  const db = v5Database();
+  db.run(`UPDATE vehicles SET year = 2004 WHERE id = 'veh-5'`);
+  migrate(db);
+  assert.equal((db.one(`SELECT year FROM vehicles WHERE id = 'veh-5'`) as { year: number }).year, 2004);
   db.close();
 });
 
@@ -230,7 +239,7 @@ test('a forced failure during the version 6 upgrade leaves the database at versi
   db.close();
 });
 
-test('a fresh database reaches schema version 8', () => {
+test('a fresh database reaches schema version 9', () => {
   const db = openDatabase(':memory:');
   assert.equal(schemaVersion(db), SCHEMA_VERSION);
   assert.equal(userVersion(db), Number(SCHEMA_VERSION));
@@ -320,7 +329,7 @@ function seedPerStudCorner(db: ReturnType<typeof v6Database>, mode: 'one' | 'spl
   db.run(
     `INSERT INTO vehicles (
       id, name, year, make, model, notes, laps_total, engine_hours_total, usage_tracking_started_at, created_at, updated_at
-    ) VALUES ('veh-slot', '350Z', 2004, 'Nissan', '350Z', '', NULL, NULL, NULL, ?, ?)`,
+    ) VALUES ('veh-slot', '350Z', 2003, 'Nissan', '350Z', '', NULL, NULL, NULL, ?, ?)`,
     [now, now],
   );
   db.run(
