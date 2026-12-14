@@ -4,7 +4,7 @@ import type { User } from './auth.ts';
 import { assertAdmin, findUserById } from './auth.ts';
 import { many, newId, nowIso, one, rethrowSqlite, withTransaction } from './db.ts';
 import { AppError } from './errors.ts';
-import { applyGenericWork, ruleUsesSealedStudSet, validateGenericPayload } from './component-work.ts';
+import { applyGenericWork, applyTopUp, ruleUsesSealedStudSet, validateGenericPayload, validateTopUpPayload } from './component-work.ts';
 import { getKit, getPart } from './inventory.ts';
 import type { RuleAction } from './status.ts';
 import { findUsageByClientRequestId, usageMatches } from './usage.ts';
@@ -314,8 +314,8 @@ export function createDraftTransaction(
   actor: User,
   input: { idempotencyKey: string; vehicleId: string; ruleId: string; kind: string; payload: unknown },
 ) {
-  if (!['initial_installation', 'replacement', 'inspection_only'].includes(input.kind)) {
-    throw new AppError(400, 'kind must be initial_installation, replacement, or inspection_only.', 'validation');
+  if (!['initial_installation', 'replacement', 'inspection_only', 'top_up'].includes(input.kind)) {
+    throw new AppError(400, 'kind must be initial_installation, replacement, inspection_only, or top_up.', 'validation');
   }
   getVehicle(db, input.vehicleId);
   getRule(db, input.ruleId);
@@ -367,6 +367,24 @@ export function getTransaction(db: DatabaseSync, id: string) {
     createdAt: String(row.created_at),
     committedAt: row.committed_at ? String(row.committed_at) : null,
     committedByUserId: row.committed_by_user_id ? String(row.committed_by_user_id) : null,
+    topUp: mapTopUp(one<Record<string, unknown>>(db, 'SELECT * FROM top_ups WHERE maintenance_transaction_id = ?', [id])),
+  };
+}
+
+function mapTopUp(row: Record<string, unknown> | undefined) {
+  if (!row) return null;
+  return {
+    id: String(row.id),
+    maintenanceTransactionId: String(row.maintenance_transaction_id),
+    partId: String(row.part_id),
+    vehicleId: String(row.vehicle_id),
+    position: String(row.position),
+    quantity: row.quantity as number,
+    unit: String(row.unit),
+    notes: String(row.notes ?? ''),
+    recordedByUserId: String(row.recorded_by_user_id),
+    performedAt: String(row.performed_at),
+    createdAt: String(row.created_at),
   };
 }
 
@@ -417,6 +435,8 @@ export function commitTransaction(db: DatabaseSync, actor: User, id: string) {
       ).run(committedAt, actor.id, JSON.stringify(signoffs), id);
       if (fresh.kind === 'inspection_only') {
         insertInspection(db, actor, inspectionFromPayload(payload, fresh.vehicle_id, String(fresh.rule_id), id));
+      } else if (fresh.kind === 'top_up') {
+        applyTopUp(db, actor, id, payload, fresh.vehicle_id);
       } else if (ruleUsesSealedStudSet(db, rule)) {
         applyStudWork(db, actor, id, fresh.kind, payload as StudWorkPayload, rule, fresh.vehicle_id);
       } else {
@@ -431,10 +451,12 @@ export function commitTransaction(db: DatabaseSync, actor: User, id: string) {
               technicianUserId: actor.id,
               partId: typeof body.partId === 'string' ? body.partId : null,
               quantity: typeof body.quantity === 'number' ? body.quantity : null,
+              unit: fresh.kind === 'top_up' && typeof body.unit === 'string' ? body.unit : null,
               position: typeof body.position === 'string' ? body.position : null,
               componentId: typeof body.componentId === 'string' ? body.componentId : null,
               lapReading: typeof body.lapReading === 'number' ? body.lapReading : null,
               engineHoursReading: typeof body.engineHoursReading === 'number' ? body.engineHoursReading : null,
+              ...(fresh.kind === 'top_up' ? { record: 'top_up', resetsInterval: false, installationRecorded: false } : {}),
             }
           : undefined;
       audit(db, {
@@ -513,6 +535,11 @@ function validateCommit(
   }
   if (rule.illustrative_draft === 1) return 'Illustrative draft rules cannot be used for maintenance transactions.';
   if (kind === 'inspection_only') return validateInspectionPayload(payload);
+  if (kind === 'top_up') {
+    const topUpError = validateTopUpPayload(db, payload, rule);
+    if (topUpError) return topUpError;
+    return validateTopUpCloseout(db, payload, rule, actor);
+  }
   if (ruleUsesSealedStudSet(db, rule)) {
     if (rule.lap_interval === null && rule.engine_hour_interval === null && rule.calendar_interval_days === null) {
       return 'The rule has no lap, engine-hour, or calendar interval. Refusing to invent one.';
@@ -546,6 +573,20 @@ function validateGenericCloseout(db: DatabaseSync, payload: unknown, rule: RuleR
   }
   if (body.engineHoursReading !== null && body.engineHoursReading !== undefined && !isNonNegativeNumber(body.engineHoursReading)) {
     return 'engineHoursReading must be a number or null.';
+  }
+  return measurementProblems(rule, asRecord(body.measurements) ?? {});
+}
+
+function validateTopUpCloseout(db: DatabaseSync, payload: unknown, rule: RuleRow, actor: User): string | null {
+  const body = asRecord(payload);
+  if (!body) return 'Transaction payload must be an object.';
+  if (!isTimestamp(body.performedAt)) return 'performedAt is required and cannot be in the future.';
+  const signoffError = signoffProblems(db, body.signoffs, rule, actor);
+  if (signoffError) return signoffError;
+  if (body.technicianUserId !== undefined && body.technicianUserId !== null && body.technicianUserId !== '') {
+    if (typeof body.technicianUserId !== 'string' || body.technicianUserId !== actor.id) {
+      return 'The technician is the signed-in user. A client-supplied technician is not accepted.';
+    }
   }
   return measurementProblems(rule, asRecord(body.measurements) ?? {});
 }

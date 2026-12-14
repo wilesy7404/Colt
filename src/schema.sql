@@ -147,7 +147,7 @@ CREATE TABLE maintenance_transactions (
   idempotency_key TEXT NOT NULL UNIQUE,
   vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
   rule_id TEXT REFERENCES maintenance_rules(id),
-  kind TEXT NOT NULL CHECK (kind IN ('initial_installation', 'replacement', 'inspection_only')),
+  kind TEXT NOT NULL CHECK (kind IN ('initial_installation', 'replacement', 'inspection_only', 'top_up')),
   status TEXT NOT NULL CHECK (status IN ('draft', 'committed', 'aborted')),
   payload_json TEXT NOT NULL,
   recorded_signoffs_json TEXT NOT NULL DEFAULT '[]',
@@ -328,6 +328,22 @@ CREATE TABLE audit_records (
   created_at TEXT NOT NULL
 );
 
+-- A fluid top-up is not an installation and does not establish a service baseline.
+-- The row is written only inside the committed maintenance transaction that consumes the volume.
+CREATE TABLE top_ups (
+  id TEXT PRIMARY KEY,
+  maintenance_transaction_id TEXT NOT NULL UNIQUE REFERENCES maintenance_transactions(id),
+  part_id TEXT NOT NULL REFERENCES parts(id),
+  vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
+  position TEXT NOT NULL,
+  quantity REAL NOT NULL CHECK (quantity > 0),
+  unit TEXT NOT NULL CHECK (length(trim(unit)) > 0),
+  notes TEXT NOT NULL DEFAULT '',
+  recorded_by_user_id TEXT NOT NULL REFERENCES users(id),
+  performed_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
 -- Admin-defined event prep. The signer on a run item is the authenticated user.
 CREATE TABLE checklist_templates (
   id TEXT PRIMARY KEY,
@@ -354,11 +370,29 @@ CREATE TABLE checklist_runs (
   template_id TEXT NOT NULL REFERENCES checklist_templates(id),
   event_id TEXT NOT NULL REFERENCES events(id),
   vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
-  status TEXT NOT NULL CHECK (status IN ('in_progress', 'completed')),
+  status TEXT NOT NULL CHECK (status IN ('in_progress', 'completed', 'abandoned')),
   client_request_id TEXT NOT NULL UNIQUE,
   created_by_user_id TEXT NOT NULL REFERENCES users(id),
   created_at TEXT NOT NULL,
-  completed_at TEXT
+  completed_at TEXT,
+  completed_by_user_id TEXT REFERENCES users(id),
+  abandoned_at TEXT,
+  abandoned_by_user_id TEXT REFERENCES users(id)
+);
+
+-- One active run per checklist template and car. Completed and abandoned runs stay as history.
+CREATE UNIQUE INDEX idx_checklist_one_active_per_template_vehicle
+ON checklist_runs(template_id, vehicle_id)
+WHERE status = 'in_progress';
+
+-- Append-only lifecycle history. Rows are not updated or deleted.
+CREATE TABLE checklist_run_events (
+  id TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL REFERENCES checklist_runs(id),
+  event_type TEXT NOT NULL CHECK (event_type IN ('started', 'completed', 'abandoned')),
+  actor_user_id TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  notes TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE checklist_run_items (
@@ -378,5 +412,7 @@ CREATE INDEX idx_installations_component ON installations(component_id);
 CREATE INDEX idx_baselines_rule_vehicle ON service_baselines(rule_id, vehicle_id);
 CREATE INDEX idx_audit_entity ON audit_records(entity_type, entity_id);
 CREATE INDEX idx_inspections_rule ON inspections(rule_id, vehicle_id);
+CREATE INDEX idx_top_ups_part ON top_ups(part_id);
+CREATE INDEX idx_checklist_run_events_run ON checklist_run_events(run_id);
 
-INSERT INTO schema_meta (key, value) VALUES ('schema_version', '3');
+INSERT INTO schema_meta (key, value) VALUES ('schema_version', '4');

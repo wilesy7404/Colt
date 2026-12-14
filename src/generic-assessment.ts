@@ -129,6 +129,7 @@ function unknownMetrics(rule: RuleRow): AssessmentItem['metrics'] {
 
 type ServicePoint = { laps: number | null; hours: number | null; performedAt: string | null };
 
+// A committed top_up is not a service point. It must not move the interval.
 function latestServicePoint(db: DatabaseSync, vehicleId: string, ruleId: string, position: string | null): ServicePoint | undefined {
   const rows = many<{ payload_json: string }>(
     db,

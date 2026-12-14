@@ -91,6 +91,30 @@ BEGIN
   SELECT RAISE(ABORT, 'checklist results cannot be deleted');
 END;
 
+CREATE TRIGGER checklist_run_events_no_delete
+BEFORE DELETE ON checklist_run_events
+BEGIN
+  SELECT RAISE(ABORT, 'checklist run history cannot be deleted');
+END;
+
+CREATE TRIGGER checklist_run_events_append_only
+BEFORE UPDATE ON checklist_run_events
+BEGIN
+  SELECT RAISE(ABORT, 'checklist run history is append-only');
+END;
+
+CREATE TRIGGER top_ups_no_delete
+BEFORE DELETE ON top_ups
+BEGIN
+  SELECT RAISE(ABORT, 'top-up history cannot be deleted');
+END;
+
+CREATE TRIGGER top_ups_append_only
+BEFORE UPDATE ON top_ups
+BEGIN
+  SELECT RAISE(ABORT, 'top-up history is append-only');
+END;
+
 -- New categories cannot relabel a sealed stud set. Stud bags keep kit_kind.
 CREATE TRIGGER parts_tracking_matches_category
 BEFORE UPDATE OF category_id, tracking_class ON parts

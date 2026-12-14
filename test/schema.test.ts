@@ -57,7 +57,9 @@ test('every domain table uses a stable text id', () => {
     'checklist_templates',
     'checklist_template_items',
     'checklist_runs',
+    'checklist_run_events',
     'checklist_run_items',
+    'top_ups',
   ];
   for (const table of tables) {
     const columns = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string; pk: number; type: string }[];

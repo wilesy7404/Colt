@@ -4,18 +4,21 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { DatabaseSync } from 'node:sqlite';
 import { assessVehicle } from './assessment.ts';
+import { componentStatus } from './component-status.ts';
 import { changePassword, createUser, listUsers, login, logout, requireUser, userFromToken, type User } from './auth.ts';
 import { exportSnapshot, restoreSnapshot, type Snapshot } from './backup.ts';
 import { createCategory, listCategories } from './categories.ts';
 import {
+  abandonChecklistRun,
   addChecklistItem,
+  completeChecklistRun,
   createChecklistTemplate,
   listChecklistRuns,
   listChecklistTemplates,
   recordChecklistResult,
   startChecklistRun,
 } from './checklists.ts';
-import { createLooseComponent, linkPartCategory } from './component-work.ts';
+import { createLooseComponent, linkPartCategory, listTopUps } from './component-work.ts';
 import { SCHEMA_VERSION } from './db.ts';
 import { AppError, isAppError } from './errors.ts';
 import {
@@ -164,6 +167,10 @@ function buildRoutes(): Route[] {
     route('GET', '/api/vehicles/:id/assessment', ({ db, res, user, params }) => {
       requireUser(user);
       send(res, 200, assessVehicle(db, params.id));
+    }),
+    route('GET', '/api/cars/:id/component-status', ({ db, res, user, params }) => {
+      requireUser(user);
+      send(res, 200, componentStatus(db, params.id));
     }),
     route('GET', '/api/users', ({ db, res, user }) => {
       const actor = requireUser(user);
@@ -477,6 +484,18 @@ function buildRoutes(): Route[] {
           }),
         ),
       });
+    }),
+    route('POST', '/api/checklist-runs/:id/complete', ({ db, res, user, params }) => {
+      const actor = requireUser(user);
+      send(res, 200, { run: camelize(completeChecklistRun(db, actor, params.id)) });
+    }),
+    route('POST', '/api/checklist-runs/:id/abandon', ({ db, res, user, params }) => {
+      const actor = requireUser(user);
+      send(res, 200, { run: camelize(abandonChecklistRun(db, actor, params.id)) });
+    }),
+    route('GET', '/api/top-ups', ({ db, res, user }) => {
+      requireUser(user);
+      send(res, 200, { topUps: camelize(listTopUps(db)) });
     }),
     route('POST', '/api/checklist-runs/:id/items/:itemId', ({ db, res, user, body, params }) => {
       const actor = requireUser(user);

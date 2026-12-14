@@ -92,7 +92,20 @@ export function startChecklistRun(
   if (items.length === 0) throw new AppError(400, 'The checklist template has no items.', 'validation');
   const id = newId();
   const createdAt = nowIso();
-  withTransaction(db, () => {
+  try {
+    withTransaction(db, () => {
+    const active = one<{ id: string }>(
+      db,
+      `SELECT id FROM checklist_runs WHERE template_id = ? AND vehicle_id = ? AND status = 'in_progress'`,
+      [template.id, event.vehicle_id],
+    );
+    if (active) {
+      throw new AppError(
+        409,
+        'This checklist already has an active run for this car. Complete or abandon it before starting another.',
+        'conflict',
+      );
+    }
     db.prepare(
       `INSERT INTO checklist_runs (
         id, template_id, event_id, vehicle_id, status, client_request_id, created_by_user_id, created_at, completed_at
@@ -103,14 +116,27 @@ export function startChecklistRun(
        VALUES (?, ?, ?, 'pending', '', NULL, NULL)`,
     );
     for (const item of items) insertItem.run(newId(), id, item.id);
+    insertRunEvent(db, id, 'started', actor.id, createdAt);
     audit(db, {
       actorUserId: actor.id,
       action: 'checklist_run_started',
       entityType: 'checklist_run',
       entityId: id,
-      after: { eventId: event.id, templateId: template.id },
+      after: { eventId: event.id, templateId: template.id, status: 'in_progress' },
     });
   });
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    if (/UNIQUE constraint failed: checklist_runs\.template_id, checklist_runs\.vehicle_id/i.test(message)) {
+      throw new AppError(
+        409,
+        'This checklist already has an active run for this car. Complete or abandon it before starting another.',
+        'conflict',
+      );
+    }
+    throw error;
+  }
   return getRun(db, id);
 }
 
@@ -124,7 +150,7 @@ export function recordChecklistResult(
   if (!RESULTS.has(input.result)) throw new AppError(400, 'result must be pass, fail, or not_checked.', 'validation');
   const run = one<{ id: string; status: string }>(db, 'SELECT id, status FROM checklist_runs WHERE id = ?', [runId]);
   if (!run) throw new AppError(404, 'Checklist run was not found.', 'not_found');
-  if (run.status !== 'in_progress') throw new AppError(409, 'That checklist run is already completed.', 'conflict');
+  if (run.status !== 'in_progress') throw new AppError(409, 'That checklist run is not in progress.', 'conflict');
   const item = one<{ id: string; result: string; safety_critical: number }>(
     db,
     `SELECT i.id AS id, i.result AS result, t.safety_critical AS safety_critical
@@ -146,6 +172,7 @@ export function recordChecklistResult(
     throw new AppError(403, 'Only an administrator can clear a safety-critical checklist failure.', 'forbidden');
   }
   const signedAt = nowIso();
+  const clearingSafetyFail = item.safety_critical === 1 && item.result === 'fail' && input.result !== 'fail';
   withTransaction(db, () => {
     db.prepare(
       `UPDATE checklist_run_items
@@ -157,10 +184,109 @@ export function recordChecklistResult(
       action: 'checklist_item_signed',
       entityType: 'checklist_run_item',
       entityId: item.id,
+      before: clearingSafetyFail ? { result: 'fail' } : undefined,
       after: { result: input.result, signedByUserId: actor.id, certifiesSafety: false },
     });
   });
   return one(db, 'SELECT * FROM checklist_run_items WHERE id = ?', [item.id]);
+}
+
+export function completeChecklistRun(db: DatabaseSync, actor: User, runId: string) {
+  const run = one<{ id: string; status: string }>(db, 'SELECT id, status FROM checklist_runs WHERE id = ?', [runId]);
+  if (!run) throw new AppError(404, 'Checklist run was not found.', 'not_found');
+  if (run.status === 'completed') return getRun(db, runId);
+  if (run.status !== 'in_progress') throw new AppError(409, 'That checklist run is not in progress.', 'conflict');
+  const unresolved = safetyUnresolved(db, runId);
+  if (unresolved.pending > 0 || unresolved.notChecked > 0) {
+    audit(db, {
+      actorUserId: actor.id,
+      action: 'checklist_run_complete_rejected',
+      entityType: 'checklist_run',
+      entityId: runId,
+      before: { status: 'in_progress' },
+      after: {
+        refused: true,
+        pendingSafety: unresolved.pending,
+        notCheckedSafety: unresolved.notChecked,
+        reason: 'safety_critical_pending_or_not_checked',
+      },
+    });
+    throw new AppError(
+      409,
+      'Cannot complete this run while a safety-critical item is pending or not checked. The run stays active and the car stays blocked.',
+      'checklist_incomplete',
+    );
+  }
+  const completedAt = nowIso();
+  withTransaction(db, () => {
+    const fresh = one<{ status: string }>(db, 'SELECT status FROM checklist_runs WHERE id = ?', [runId]);
+    if (!fresh) throw new AppError(404, 'Checklist run was not found.', 'not_found');
+    if (fresh.status === 'completed') return;
+    if (fresh.status !== 'in_progress') throw new AppError(409, 'That checklist run is not in progress.', 'conflict');
+    const again = safetyUnresolved(db, runId);
+    if (again.pending > 0 || again.notChecked > 0) {
+      throw new AppError(
+        409,
+        'Cannot complete this run while a safety-critical item is pending or not checked. The run stays active and the car stays blocked.',
+        'checklist_incomplete',
+      );
+    }
+    db.prepare(
+      `UPDATE checklist_runs
+       SET status = 'completed', completed_at = ?, completed_by_user_id = ?
+       WHERE id = ? AND status = 'in_progress'`,
+    ).run(completedAt, actor.id, runId);
+    insertRunEvent(db, runId, 'completed', actor.id, completedAt);
+    audit(db, {
+      actorUserId: actor.id,
+      action: 'checklist_run_completed',
+      entityType: 'checklist_run',
+      entityId: runId,
+      before: { status: 'in_progress' },
+      after: { status: 'completed', completedByUserId: actor.id, certifiesSafety: false },
+    });
+  });
+  return getRun(db, runId);
+}
+
+export function abandonChecklistRun(db: DatabaseSync, actor: User, runId: string) {
+  const run = one<{ id: string; status: string }>(db, 'SELECT id, status FROM checklist_runs WHERE id = ?', [runId]);
+  if (!run) throw new AppError(404, 'Checklist run was not found.', 'not_found');
+  if (actor.role !== 'administrator') {
+    audit(db, {
+      actorUserId: actor.id,
+      action: 'checklist_run_abandon_rejected',
+      entityType: 'checklist_run',
+      entityId: runId,
+      before: { status: run.status },
+      after: { refused: true },
+    });
+    throw new AppError(403, 'Only an administrator can abandon a checklist run.', 'forbidden');
+  }
+  if (run.status === 'abandoned') return getRun(db, runId);
+  if (run.status !== 'in_progress') throw new AppError(409, 'That checklist run is not in progress.', 'conflict');
+  const abandonedAt = nowIso();
+  withTransaction(db, () => {
+    const fresh = one<{ status: string }>(db, 'SELECT status FROM checklist_runs WHERE id = ?', [runId]);
+    if (!fresh) throw new AppError(404, 'Checklist run was not found.', 'not_found');
+    if (fresh.status === 'abandoned') return;
+    if (fresh.status !== 'in_progress') throw new AppError(409, 'That checklist run is not in progress.', 'conflict');
+    db.prepare(
+      `UPDATE checklist_runs
+       SET status = 'abandoned', abandoned_at = ?, abandoned_by_user_id = ?
+       WHERE id = ? AND status = 'in_progress'`,
+    ).run(abandonedAt, actor.id, runId);
+    insertRunEvent(db, runId, 'abandoned', actor.id, abandonedAt);
+    audit(db, {
+      actorUserId: actor.id,
+      action: 'checklist_run_abandoned',
+      entityType: 'checklist_run',
+      entityId: runId,
+      before: { status: 'in_progress' },
+      after: { status: 'abandoned', abandonedByUserId: actor.id },
+    });
+  });
+  return getRun(db, runId);
 }
 
 export function listChecklistRuns(db: DatabaseSync) {
@@ -184,7 +310,12 @@ export function getRun(db: DatabaseSync, id: string) {
      ORDER BY t.sort_order, i.id`,
     [id],
   );
-  return { ...run, items, certifiesSafety: false };
+  const events = many(
+    db,
+    'SELECT * FROM checklist_run_events WHERE run_id = ? ORDER BY created_at, id',
+    [id],
+  );
+  return { ...run, items, events, certifiesSafety: false };
 }
 
 export function checklistReadinessSignals(db: DatabaseSync, vehicleId: string): {
@@ -211,7 +342,7 @@ export function checklistReadinessSignals(db: DatabaseSync, vehicleId: string): 
      FROM checklist_run_items i
      JOIN checklist_template_items t ON t.id = i.template_item_id
      JOIN checklist_runs r ON r.id = i.run_id
-     WHERE r.vehicle_id = ?`,
+     WHERE r.vehicle_id = ? AND r.status = 'in_progress'`,
     [vehicleId],
   );
   return {
@@ -221,4 +352,31 @@ export function checklistReadinessSignals(db: DatabaseSync, vehicleId: string): 
     notCheckedSafety: row?.not_checked_safety ?? 0,
     notCheckedNonCritical: row?.not_checked_other ?? 0,
   };
+}
+
+function safetyUnresolved(db: DatabaseSync, runId: string): { pending: number; notChecked: number } {
+  const row = one<{ pending: number; not_checked: number }>(
+    db,
+    `SELECT
+       COALESCE(SUM(CASE WHEN t.safety_critical = 1 AND i.result = 'pending' THEN 1 ELSE 0 END), 0) AS pending,
+       COALESCE(SUM(CASE WHEN t.safety_critical = 1 AND i.result = 'not_checked' THEN 1 ELSE 0 END), 0) AS not_checked
+     FROM checklist_run_items i
+     JOIN checklist_template_items t ON t.id = i.template_item_id
+     WHERE i.run_id = ?`,
+    [runId],
+  );
+  return { pending: row?.pending ?? 0, notChecked: row?.not_checked ?? 0 };
+}
+
+function insertRunEvent(
+  db: DatabaseSync,
+  runId: string,
+  eventType: 'started' | 'completed' | 'abandoned',
+  actorUserId: string,
+  createdAt: string,
+): void {
+  db.prepare(
+    `INSERT INTO checklist_run_events (id, run_id, event_type, actor_user_id, created_at, notes)
+     VALUES (?, ?, ?, ?, ?, '')`,
+  ).run(newId(), runId, eventType, actorUserId, createdAt);
 }
