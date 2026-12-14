@@ -1493,6 +1493,9 @@ export function correctVehicleYear(db: Store, actor: User, vehicleId: string, ye
   const nextYear = requiredVehicleYear(year);
   return withTransaction(db, () => {
     const vehicle = getVehicle(db, vehicleId);
+    if (vehicle.year === nextYear) {
+      throw new AppError(409, 'That vehicle already has this year.', 'conflict');
+    }
     const updatedAt = nowIso();
     db.run(`UPDATE vehicles SET year = ?, updated_at = ? WHERE id = ?`, [nextYear, updatedAt, vehicleId]);
     audit(db, {

@@ -512,6 +512,201 @@ test('a vehicle year must be an integer from 1900 through next year', async () =
   });
 });
 
+test('a same-year correction returns 409 with no update, no audit, and no updated_at change', async () => {
+  await withServer(async ({ db, base }) => {
+    const adminToken = await login(base, 'admin');
+    const created = await api(base, adminToken, 'POST', '/api/vehicles', sampleVehicle());
+    assert.equal(created.status, 201);
+    const vehicleId = created.body.vehicle.id as string;
+    const sentinel = '1991-06-15T00:00:00.000Z';
+    db.run(`UPDATE vehicles SET updated_at = ? WHERE id = ?`, [sentinel, vehicleId]);
+    const auditsBefore = (
+      db.one(`SELECT COUNT(*) AS c FROM audit_records`) as { c: number }
+    ).c;
+    db.exec(`
+      CREATE TEMP TRIGGER qa_forbid_same_year_update
+      BEFORE UPDATE ON vehicles
+      BEGIN
+        SELECT RAISE(ABORT, 'qa same year update');
+      END;
+    `);
+    try {
+      const same = await api(base, adminToken, 'PATCH', `/api/vehicles/${vehicleId}`, { year: 1998 });
+      assert.equal(same.status, 409);
+      assert.equal(same.body.error, 'conflict');
+      const row = db.one(`SELECT year, updated_at FROM vehicles WHERE id = ?`, [vehicleId]) as { year: number; updated_at: string };
+      assert.equal(row.year, 1998);
+      assert.equal(row.updated_at, sentinel);
+      const auditsAfter = (
+        db.one(`SELECT COUNT(*) AS c FROM audit_records`) as { c: number }
+      ).c;
+      assert.equal(auditsAfter, auditsBefore);
+      assert.equal(
+        (db.one(
+          `SELECT COUNT(*) AS c FROM audit_records WHERE action = 'vehicle_year_corrected' AND entity_id = ?`,
+          [vehicleId],
+        ) as { c: number }).c,
+        0,
+      );
+    } finally {
+      db.exec('DROP TRIGGER IF EXISTS qa_forbid_same_year_update');
+    }
+  });
+});
+
+test('a year correction rolls back when the audit insert fails', async () => {
+  await withServer(async ({ db, base }) => {
+    const adminToken = await login(base, 'admin');
+    const created = await api(base, adminToken, 'POST', '/api/vehicles', sampleVehicle());
+    assert.equal(created.status, 201);
+    const vehicleId = created.body.vehicle.id as string;
+    const sentinel = '1991-06-15T00:00:00.000Z';
+    db.run(`UPDATE vehicles SET updated_at = ? WHERE id = ?`, [sentinel, vehicleId]);
+    db.exec(`
+      CREATE TEMP TRIGGER qa_fail_vehicle_year_audit
+      BEFORE INSERT ON audit_records
+      WHEN NEW.action = 'vehicle_year_corrected'
+      BEGIN
+        SELECT RAISE(ABORT, 'qa year audit abort');
+      END;
+    `);
+    try {
+      const response = await api(base, adminToken, 'PATCH', `/api/vehicles/${vehicleId}`, { year: 2001 });
+      assert.equal(response.status, 500);
+      assert.deepEqual(response.body, { error: 'server_error', message: 'The server could not complete that request.' });
+      assert.equal(JSON.stringify(response.body).includes('qa year audit abort'), false);
+      const row = db.one(`SELECT year, updated_at FROM vehicles WHERE id = ?`, [vehicleId]) as { year: number; updated_at: string };
+      assert.equal(row.year, 1998);
+      assert.equal(row.updated_at, sentinel);
+      assert.equal(
+        (db.one(
+          `SELECT COUNT(*) AS c FROM audit_records WHERE action = 'vehicle_year_corrected' AND entity_id = ?`,
+          [vehicleId],
+        ) as { c: number }).c,
+        0,
+      );
+    } finally {
+      db.exec('DROP TRIGGER IF EXISTS qa_fail_vehicle_year_audit');
+    }
+  });
+});
+
+test('a year correction rolls back when the vehicle update fails', async () => {
+  await withServer(async ({ db, base }) => {
+    const adminToken = await login(base, 'admin');
+    const created = await api(base, adminToken, 'POST', '/api/vehicles', sampleVehicle());
+    assert.equal(created.status, 201);
+    const vehicleId = created.body.vehicle.id as string;
+    const sentinel = '1991-06-15T00:00:00.000Z';
+    db.run(`UPDATE vehicles SET updated_at = ? WHERE id = ?`, [sentinel, vehicleId]);
+    db.exec(`
+      CREATE TEMP TRIGGER qa_fail_vehicle_year_update
+      BEFORE UPDATE ON vehicles
+      BEGIN
+        SELECT RAISE(ABORT, 'qa year update abort');
+      END;
+    `);
+    try {
+      const response = await api(base, adminToken, 'PATCH', `/api/vehicles/${vehicleId}`, { year: 2001 });
+      assert.equal(response.status, 500);
+      assert.deepEqual(response.body, { error: 'server_error', message: 'The server could not complete that request.' });
+      assert.equal(JSON.stringify(response.body).includes('qa year update abort'), false);
+      const row = db.one(`SELECT year, updated_at FROM vehicles WHERE id = ?`, [vehicleId]) as { year: number; updated_at: string };
+      assert.equal(row.year, 1998);
+      assert.equal(row.updated_at, sentinel);
+      assert.equal(
+        (db.one(
+          `SELECT COUNT(*) AS c FROM audit_records WHERE action = 'vehicle_year_corrected' AND entity_id = ?`,
+          [vehicleId],
+        ) as { c: number }).c,
+        0,
+      );
+    } finally {
+      db.exec('DROP TRIGGER IF EXISTS qa_fail_vehicle_year_update');
+    }
+  });
+});
+
+test('correcting one vehicle leaves another vehicle year and updated_at unchanged', async () => {
+  await withServer(async ({ db, base }) => {
+    const adminToken = await login(base, 'admin');
+    const first = await api(base, adminToken, 'POST', '/api/vehicles', sampleVehicle());
+    const second = await api(base, adminToken, 'POST', '/api/vehicles', {
+      name: 'Sample Wagon',
+      year: 1972,
+      make: 'Sample',
+      model: 'Wagon',
+      notes: 'Second fictional sample vehicle',
+    });
+    assert.equal(first.status, 201);
+    assert.equal(second.status, 201);
+    const firstId = first.body.vehicle.id as string;
+    const secondId = second.body.vehicle.id as string;
+    const sentinel = '1990-05-05T00:00:00.000Z';
+    db.run(`UPDATE vehicles SET updated_at = ? WHERE id = ?`, [sentinel, secondId]);
+    const corrected = await api(base, adminToken, 'PATCH', `/api/vehicles/${firstId}`, { year: 2001 });
+    assert.equal(corrected.status, 200);
+    assert.equal(corrected.body.vehicle.id, firstId);
+    assert.equal(corrected.body.vehicle.year, 2001);
+    const firstRow = db.one(`SELECT year FROM vehicles WHERE id = ?`, [firstId]) as { year: number };
+    const secondRow = db.one(`SELECT year, updated_at FROM vehicles WHERE id = ?`, [secondId]) as { year: number; updated_at: string };
+    assert.equal(firstRow.year, 2001);
+    assert.equal(secondRow.year, 1972);
+    assert.equal(secondRow.updated_at, sentinel);
+  });
+});
+
+test('a crew year correction is refused before the body is validated', async () => {
+  await withServer(async ({ base }) => {
+    const adminToken = await login(base, 'admin');
+    const crewToken = await login(base, 'crew');
+    const created = await api(base, adminToken, 'POST', '/api/vehicles', sampleVehicle());
+    assert.equal(created.status, 201);
+    const vehicleId = created.body.vehicle.id as string;
+
+    const extra = await api(base, crewToken, 'PATCH', `/api/vehicles/${vehicleId}`, { make: 'x' });
+    assert.equal(extra.status, 403);
+    assert.equal(extra.body.error, 'forbidden');
+    const array = await api(base, crewToken, 'PATCH', `/api/vehicles/${vehicleId}`, [1]);
+    assert.equal(array.status, 403);
+    assert.equal(array.body.error, 'forbidden');
+
+    const listed = await api(base, adminToken, 'GET', '/api/vehicles');
+    const saved = listed.body.vehicles.find((vehicle: { id: string; year: number; make: string }) => vehicle.id === vehicleId);
+    assert.equal(saved.year, 1998);
+    assert.equal(saved.make, 'Sample');
+    const audit = await api(base, adminToken, 'GET', '/api/audit-records');
+    const rejected = audit.body.auditRecords.filter(
+      (record: { action: string; entityId: string; entityType: string }) =>
+        record.action === 'vehicle_year_correction_rejected' && record.entityId === vehicleId,
+    );
+    assert.equal(rejected.length, 2);
+    for (const record of rejected) assert.equal(record.entityType, 'vehicle');
+  });
+});
+
+test('a crew year correction for an unknown vehicle is an audited 403', async () => {
+  await withServer(async ({ base }) => {
+    const adminToken = await login(base, 'admin');
+    const crewToken = await login(base, 'crew');
+    const missingId = 'sample-missing-vehicle';
+    const denied = await api(base, crewToken, 'PATCH', `/api/vehicles/${missingId}`, { year: 2001 });
+    assert.equal(denied.status, 403);
+    assert.equal(denied.body.error, 'forbidden');
+    const audit = await api(base, adminToken, 'GET', '/api/audit-records');
+    const record = audit.body.auditRecords.find(
+      (row: { action: string; entityId: string; entityType: string }) =>
+        row.action === 'vehicle_year_correction_rejected' && row.entityId === missingId,
+    );
+    assert.ok(record);
+    assert.equal(record.entityType, 'vehicle');
+    assert.equal(
+      audit.body.auditRecords.some((row: { action: string; entityId: string }) => row.action === 'vehicle_year_corrected' && row.entityId === missingId),
+      false,
+    );
+  });
+});
+
 test('an unknown vehicle year correction is 404', async () => {
   await withServer(async ({ base }) => {
     const adminToken = await login(base, 'admin');
