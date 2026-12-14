@@ -82,6 +82,7 @@ test('torque carries its own provenance and an admin edit is a new revision', as
     assert.equal(current.body.specValue.revision, 'v1');
     assert.equal(current.body.specValue.sourceType, 'owner manual');
     assert.equal(current.body.specValue.source, LUG_NUT_TORQUE_SOURCE);
+    assert.equal(typeof current.body.specValue.createdByUserId, 'string');
     assert.equal(current.body.specValue.approvedBy, 'Colton Wiles');
     assert.equal(current.body.specValue.approvedOn, '2026-10-25');
     assert.equal(current.body.specValue.decisionLabel, 'Colton decision 2026-10-25');
@@ -112,10 +113,12 @@ test('torque carries its own provenance and an admin edit is a new revision', as
     assert.equal(revised.status, 201);
     assert.equal(revised.body.specValue.revision, 'v2');
     assert.equal(revised.body.specValue.approvedOn, '2026-10-26');
-    const rows = db.many(`SELECT revision FROM spec_values WHERE value_key = 'lug_nut_torque' ORDER BY revision`) as {
-      revision: string;
-    }[];
-    assert.deepEqual(rows.map((row) => row.revision), ['v1', 'v2']);
+    const rows = db.many(
+      `SELECT id, revision, supersedes_id FROM spec_values WHERE value_key = 'lug_nut_torque'`,
+    ) as { id: string; revision: string; supersedes_id: string | null }[];
+    const byRevision = new Map(rows.map((row) => [row.revision, row]));
+    assert.equal(byRevision.get('v1')?.supersedes_id, null);
+    assert.equal(byRevision.get('v2')?.supersedes_id, byRevision.get('v1')?.id);
     const audit = db.one(
       `SELECT actor_user_id FROM audit_records WHERE action = 'spec_value_revised' AND after_json LIKE '%"revision":"v2"%'`,
     ) as { actor_user_id: string };

@@ -100,7 +100,7 @@ export function seedUsersAndVehicle(db: Store): SeedResult {
       ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)`,
     [newId(),
       '350Z',
-      2004,
+      2003,
       'Nissan',
       '350Z',
       'Team vehicle identity only. No maintenance history is stored. Lap and engine-hour totals stay unknown until a session is recorded.',
