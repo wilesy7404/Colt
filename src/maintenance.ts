@@ -274,7 +274,9 @@ export function updateRule(db: Store, actor: User, id: string, input: RuleWrite)
     const part = before.part_id
       ? one<{ kit_kind: string }>(db, 'SELECT kit_kind FROM parts WHERE id = ?', [before.part_id])
       : undefined;
-    if (before.part_id && (part?.kit_kind === 'sealed_stud_set' || !part)) {
+    const seededStudSource = before.procedure_source === 'docs/research/wheel-studs.md';
+    const linkedStud = Boolean(before.part_id) && (part?.kit_kind === 'sealed_stud_set' || !part);
+    if (seededStudSource || linkedStud) {
       audit(db, {
         actorUserId: actor.id,
         action: 'rule_kind_change_rejected',

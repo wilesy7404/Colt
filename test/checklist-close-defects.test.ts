@@ -7,7 +7,6 @@ import {
   completeChecklistRun,
   createChecklistTemplate,
   recordChecklistResult,
-  setChecklistCloseTestHook,
   startChecklistRun,
 } from '../src/checklists.ts';
 import { createLooseComponent, linkPartCategory } from '../src/component-work.ts';
@@ -169,14 +168,11 @@ function proveClose(kind: 'complete' | 'abandon') {
   const { admin, crew, vehicleId, linked, other } = readyCar(db);
   const { run, safetyItem } = failedGrid(db, admin, vehicleId, linked.id, kind);
   const closer = kind === 'complete' ? crew : admin;
-  const close = (key: string) =>
+  const close = (key: string, options?: { failAfterEffects?: boolean }) =>
     kind === 'complete'
-      ? completeChecklistRun(db, closer, run.id, key)
-      : abandonChecklistRun(db, closer, run.id, key);
-  setChecklistCloseTestHook(run.id, () => {
-    throw new Error('close boom');
-  });
-  assert.throws(() => close('close-once'), /close boom/);
+      ? completeChecklistRun(db, closer, run.id, key, options)
+      : abandonChecklistRun(db, closer, run.id, key, options);
+  assert.throws(() => close('close-once', { failAfterEffects: true }), /close boom/);
   assert.equal((db.prepare('SELECT status FROM checklist_runs WHERE id = ?').get(run.id) as { status: string }).status, 'in_progress');
   assert.equal(criticalDefects(db).length, 0);
   assert.equal(assessVehicle(db, vehicleId).readiness.reasons.some((reason) => /failed safety-critical checklist/i.test(reason)), true);
@@ -231,4 +227,59 @@ test('completing a run opens one critical defect per safety fail and rolls back 
 
 test('abandoning a run opens one critical defect per safety fail and rolls back on failure', () => {
   proveClose('abandon');
+});
+
+test('abandoning a run opens a critical defect for a safety item left pending', () => {
+  const db = tempDb();
+  const { admin, vehicleId, linked } = readyCar(db);
+  const event = createEvent(db, admin, {
+    vehicleId,
+    name: 'Pending close',
+    series: '',
+    location: '',
+    startsOn: null,
+    endsOn: null,
+    expectedLaps: null,
+    expectedEngineHours: null,
+    notes: '',
+  }) as { id: string };
+  const template = createChecklistTemplate(db, admin, { name: 'Pending close', notes: '' }) as { id: string };
+  const safety = addChecklistItem(db, admin, template.id, {
+    prompt: 'Pedal firm',
+    safetyCritical: true,
+    categoryId: 'brake-pads',
+    componentId: linked.id,
+  }) as { id: string };
+  const run = startChecklistRun(db, admin, {
+    eventId: event.id,
+    templateId: template.id,
+    clientRequestId: 'pending-close',
+  }) as { id: string; items: { id: string; template_item_id: string }[] };
+  const safetyItem = run.items.find((item) => item.template_item_id === safety.id);
+  if (!safetyItem) throw new Error('missing safety item');
+  abandonChecklistRun(db, admin, run.id, 'pending-key');
+  const defect = db.prepare(
+    `SELECT notes, severity, status, component_id, checklist_run_id, checklist_run_item_id FROM defects WHERE checklist_run_item_id = ?`,
+  ).get(safetyItem.id) as {
+    notes: string;
+    severity: string;
+    status: string;
+    component_id: string;
+    checklist_run_id: string;
+    checklist_run_item_id: string;
+  };
+  assert.equal(defect.notes, 'safety check not completed');
+  assert.equal(defect.severity, 'critical');
+  assert.equal(defect.status, 'open');
+  assert.equal(defect.component_id, linked.id);
+  assert.equal(defect.checklist_run_id, run.id);
+  const audit = db.prepare(`SELECT actor_user_id, after_json FROM audit_records WHERE entity_id = ? AND action = 'defect_reported'`).get(
+    (db.prepare('SELECT id FROM defects WHERE checklist_run_item_id = ?').get(safetyItem.id) as { id: string }).id,
+  ) as { actor_user_id: string; after_json: string };
+  assert.equal(audit.actor_user_id, admin.id);
+  assert.equal(JSON.parse(audit.after_json).notes, 'safety check not completed');
+  const view = assessVehicle(db, vehicleId);
+  assert.equal(view.readiness.blocksReady, true);
+  assert.equal(view.readiness.reasons.some((reason) => /critical defect/i.test(reason)), true);
+  db.close();
 });

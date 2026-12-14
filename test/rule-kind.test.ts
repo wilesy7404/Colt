@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { assessVehicle } from '../src/assessment.ts';
+import { ruleUsesSealedStudSet as fromWork } from '../src/component-work.ts';
 import { createPart } from '../src/inventory.ts';
-import { createRule, listRules, recordInspection } from '../src/maintenance.ts';
+import { createRule, listRules, recordInspection, updateRule } from '../src/maintenance.ts';
+import { WHEEL_STUD_PROCEDURE_SOURCE } from '../src/provenance.ts';
+import { ruleUsesSealedStudSet as fromShared } from '../src/stud-rules.ts';
 import { actor, api, login, tempDb, withServer } from './helpers.ts';
 
 function blankLife(extra: Record<string, unknown> = {}) {
@@ -32,6 +35,30 @@ function blankLife(extra: Record<string, unknown> = {}) {
     ...extra,
   };
 }
+
+test('component-work uses the shared sealed-stud helper', () => {
+  assert.equal(fromWork, fromShared);
+});
+
+test('the seeded wheel-stud rule cannot leave sealed_stud_set', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const rule = listRules(db).find((item) => item.procedureSource === WHEEL_STUD_PROCEDURE_SOURCE);
+  if (!rule) throw new Error('missing seeded stud rule');
+  assert.equal(rule.partId, null);
+  assert.throws(() => updateRule(db, admin, rule.id, { ...blankLife({ lapInterval: null, lifeRequirement: 'none required' }), name: rule.name, ruleKind: 'vehicle', procedureSource: rule.procedureSource, procedureRevision: rule.procedureRevision, sourceType: rule.sourceType, policyText: rule.policyText }), (error: unknown) => {
+    assert.equal((error as { status: number }).status, 409);
+    return true;
+  });
+  const audit = db.one(
+    `SELECT actor_user_id, after_json FROM audit_records WHERE entity_id = ? AND action = 'rule_kind_change_rejected'`,
+    [rule.id],
+  ) as { actor_user_id: string; after_json: string };
+  assert.equal(audit.actor_user_id, admin.id);
+  assert.equal(JSON.parse(audit.after_json).refused, true);
+  assert.equal(listRules(db).find((item) => item.id === rule.id)?.ruleKind, 'sealed_stud_set');
+  db.close();
+});
 
 test('a generic rule with a pass that names no component reads not_due', () => {
   const db = tempDb();

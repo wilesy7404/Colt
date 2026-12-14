@@ -4,15 +4,12 @@ import { assertAdmin } from './auth.ts';
 import { getCategory } from './categories.ts';
 import type { Store } from './db.ts';
 import { many, newId, nowIso, one, withTransaction } from './db.ts';
+import { openChecklistCloseDefects } from './checklist-close.ts';
 import { AppError } from './errors.ts';
 
 const RESULTS = new Set(['pass', 'fail', 'not_checked']);
-const checklistCloseHooks = new Map<string, (db: Store) => void>();
 
-export function setChecklistCloseTestHook(runId: string, hook: ((db: Store) => void) | null): void {
-  if (hook) checklistCloseHooks.set(runId, hook);
-  else checklistCloseHooks.delete(runId);
-}
+export type ChecklistCloseOptions = { failAfterEffects?: boolean };
 
 export function createChecklistTemplate(db: Store, actor: User, input: { name: string; notes: string }) {
   assertAdmin(actor, 'Only an administrator can define checklist templates.');
@@ -206,11 +203,11 @@ export function recordChecklistResult(
   return one(db, 'SELECT * FROM checklist_run_items WHERE id = ?', [item.id]);
 }
 
-export function completeChecklistRun(db: Store, actor: User, runId: string, idempotencyKey?: string) {
-  return closeChecklistRun(db, actor, runId, 'completed', idempotencyKey);
+export function completeChecklistRun(db: Store, actor: User, runId: string, idempotencyKey?: string, options?: ChecklistCloseOptions) {
+  return closeChecklistRun(db, actor, runId, 'completed', idempotencyKey, options);
 }
 
-export function abandonChecklistRun(db: Store, actor: User, runId: string, idempotencyKey?: string) {
+export function abandonChecklistRun(db: Store, actor: User, runId: string, idempotencyKey?: string, options?: ChecklistCloseOptions) {
   const run = one<{ id: string; status: string }>(db, 'SELECT id, status FROM checklist_runs WHERE id = ?', [runId]);
   if (!run) throw new AppError(404, 'Checklist run was not found.', 'not_found');
   if (actor.role !== 'administrator') {
@@ -224,7 +221,7 @@ export function abandonChecklistRun(db: Store, actor: User, runId: string, idemp
     });
     throw new AppError(403, 'Only an administrator can abandon a checklist run.', 'forbidden');
   }
-  return closeChecklistRun(db, actor, runId, 'abandoned', idempotencyKey);
+  return closeChecklistRun(db, actor, runId, 'abandoned', idempotencyKey, options);
 }
 
 export function listChecklistRuns(db: Store) {
@@ -294,6 +291,7 @@ function closeChecklistRun(
   runId: string,
   next: 'completed' | 'abandoned',
   idempotencyKey: string | undefined,
+  options?: ChecklistCloseOptions,
 ) {
   const run = one<{ id: string; status: string; vehicle_id: string }>(
     db,
@@ -323,8 +321,7 @@ function closeChecklistRun(
   }
   const closedAt = nowIso();
   const closeKey = (idempotencyKey?.trim() || `checklist-close:${runId}`);
-  try {
-    withTransaction(db, () => {
+  withTransaction(db, () => {
       const fresh = one<{ status: string }>(db, 'SELECT status FROM checklist_runs WHERE id = ?', [runId]);
       if (!fresh) throw new AppError(404, 'Checklist run was not found.', 'not_found');
       if (fresh.status === next) return;
@@ -350,7 +347,15 @@ function closeChecklistRun(
         `INSERT INTO checklist_run_events (id, run_id, event_type, actor_user_id, created_at, notes) VALUES (?, ?, ?, ?, ?, '')`,
         [newId(), runId, next, actor.id, closedAt],
       );
-      openCriticalDefectsForSafetyFails(db, actor, runId, run.vehicle_id, closeKey);
+      openChecklistCloseDefects(db, {
+        actorUserId: actor.id,
+        reportedByUserId: actor.id,
+        runId,
+        vehicleId: run.vehicle_id,
+        closeKey,
+        includeIncomplete: next === 'abandoned',
+      });
+      if (options?.failAfterEffects) throw new Error('close boom');
       audit(db, {
         actorUserId: actor.id,
         action: next === 'completed' ? 'checklist_run_completed' : 'checklist_run_abandoned',
@@ -365,11 +370,7 @@ function closeChecklistRun(
           certifiesSafety: false,
         },
       });
-      checklistCloseHooks.get(runId)?.(db);
     });
-  } finally {
-    checklistCloseHooks.delete(runId);
-  }
   return getRun(db, runId);
 }
 
@@ -387,53 +388,3 @@ function safetyUnresolved(db: Store, runId: string): { pending: number; notCheck
   return { pending: row?.pending ?? 0, notChecked: row?.not_checked ?? 0 };
 }
 
-function openCriticalDefectsForSafetyFails(db: Store, actor: User, runId: string, vehicleId: string, closeKey: string): void {
-  const fails = many<{ id: string; notes: string; component_id: string | null; prompt: string; category_id: string | null }>(
-    db,
-    `SELECT i.id AS id, i.notes AS notes, i.component_id AS component_id, t.prompt AS prompt, t.category_id AS category_id
-     FROM checklist_run_items i
-     JOIN checklist_template_items t ON t.id = i.template_item_id
-     WHERE i.run_id = ? AND t.safety_critical = 1 AND i.result = 'fail'
-     ORDER BY t.sort_order, i.id`,
-    [runId],
-  );
-  for (const item of fails) {
-    const defectKey = `${closeKey}:${item.id}`;
-    if (one(db, 'SELECT id FROM defects WHERE idempotency_key = ?', [defectKey])) continue;
-    const id = newId();
-    db.run(
-      `INSERT INTO defects (
-        id, vehicle_id, component_id, category_id, location_note, severity, notes, status,
-        reported_by_user_id, reported_at, resolved_at, resolution_notes,
-        checklist_run_id, checklist_run_item_id, idempotency_key
-      ) VALUES (?, ?, ?, ?, ?, 'critical', ?, 'open', ?, ?, NULL, '', ?, ?, ?)`,
-      [
-        id,
-        vehicleId,
-        item.component_id,
-        item.category_id,
-        item.prompt.trim(),
-        item.notes.trim() || 'Safety-critical checklist item failed.',
-        actor.id,
-        nowIso(),
-        runId,
-        item.id,
-        defectKey,
-      ],
-    );
-    audit(db, {
-      actorUserId: actor.id,
-      action: 'defect_reported',
-      entityType: 'defect',
-      entityId: id,
-      after: {
-        severity: 'critical',
-        systemGenerated: true,
-        source: 'checklist_close',
-        checklistRunId: runId,
-        checklistRunItemId: item.id,
-        componentId: item.component_id,
-      },
-    });
-  }
-}

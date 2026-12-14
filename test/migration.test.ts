@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { assessVehicle } from '../src/assessment.ts';
 import { migrate, openDatabase, openUnmigrated, SCHEMA_VERSION } from '../src/db.ts';
 
 function v2Database() {
@@ -190,18 +191,28 @@ test('a fresh database reaches schema version 7', () => {
   db.close();
 });
 
-function objectNames(db: ReturnType<typeof v2Database>, type: 'trigger' | 'index'): string[] {
-  return (db.many(`SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE 'sqlite_%' ORDER BY name`, [type]) as { name: string }[]).map(
-    (row) => row.name,
-  );
+function normalizeSql(sql: string | null): string {
+  return (sql ?? '')
+    .replace(/"/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/\s+([),])/g, '$1')
+    .trim();
+}
+
+function schemaSql(db: ReturnType<typeof v2Database>, type: 'table' | 'trigger' | 'index'): string[] {
+  return (db.many(
+    `SELECT name, sql FROM sqlite_master WHERE type = ? AND name NOT LIKE 'sqlite_%' AND sql IS NOT NULL ORDER BY name`,
+    [type],
+  ) as { name: string; sql: string }[]).map((row) => `${row.name} ${normalizeSql(row.sql)}`);
 }
 
 function assertMigratedMatchesFresh(db: ReturnType<typeof v2Database>): void {
   const fresh = openDatabase(':memory:');
   assert.equal((db.one('PRAGMA integrity_check') as { integrity_check: string }).integrity_check, 'ok');
   assert.equal(db.many('PRAGMA foreign_key_check').length, 0);
-  assert.deepEqual(objectNames(db, 'trigger'), objectNames(fresh, 'trigger'));
-  assert.deepEqual(objectNames(db, 'index'), objectNames(fresh, 'index'));
+  assert.deepEqual(schemaSql(db, 'table'), schemaSql(fresh, 'table'));
+  assert.deepEqual(schemaSql(db, 'trigger'), schemaSql(fresh, 'trigger'));
+  assert.deepEqual(schemaSql(db, 'index'), schemaSql(fresh, 'index'));
   const sessionFk = db.many('PRAGMA foreign_key_list(sessions)') as { from: string; table: string }[];
   assert.equal(sessionFk.some((row) => row.from === 'corrects_session_id' && row.table === 'sessions'), true);
   fresh.close();
@@ -312,4 +323,117 @@ test('a forced failure during the version 7 upgrade leaves the database at versi
   migrate(db);
   assert.equal(schemaVersion(db), '7');
   db.close();
+});
+
+function v6WithRuns(runs: { id: string; createdAt: string; result: string }[]) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'maint-v6-runs-'));
+  const db = openUnmigrated(path.join(directory, 'v6.sqlite'));
+  db.exec(fs.readFileSync(new URL('./fixtures/schema-v6.sql', import.meta.url), 'utf8'));
+  db.exec(fs.readFileSync(new URL('./fixtures/triggers-v6.sql', import.meta.url), 'utf8'));
+  const now = '2024-01-01T00:00:00.000Z';
+  db.run(
+    `INSERT INTO users (id, username, display_name, role, password_hash, active, created_at, updated_at)
+     VALUES ('user-6', 'admin', 'Admin', 'administrator', 'hash', 1, ?, ?)`,
+    [now, now],
+  );
+  db.run(`INSERT INTO vehicles (id, name, notes, created_at, updated_at) VALUES ('veh-6', '350Z', '', ?, ?)`, [now, now]);
+  db.run(`INSERT INTO events (id, vehicle_id, name, created_at, updated_at) VALUES ('event-6', 'veh-6', 'Weekend', ?, ?)`, [now, now]);
+  db.run(
+    `INSERT INTO checklist_templates (id, name, active, created_by_user_id, created_at, updated_at)
+     VALUES ('tpl-6', 'Grid', 1, 'user-6', ?, ?)`,
+    [now, now],
+  );
+  db.run(
+    `INSERT INTO checklist_template_items (id, template_id, sort_order, prompt, safety_critical, created_at)
+     VALUES ('item-6', 'tpl-6', 1, 'Pedal firm', 1, ?)`,
+    [now],
+  );
+  for (const run of runs) {
+    db.run(
+      `INSERT INTO checklist_runs (
+        id, template_id, event_id, vehicle_id, status, client_request_id, created_by_user_id, created_at, completed_at
+      ) VALUES (?, 'tpl-6', 'event-6', 'veh-6', 'in_progress', ?, 'user-6', ?, NULL)`,
+      [run.id, `req-${run.id}`, run.createdAt],
+    );
+    db.run(
+      `INSERT INTO checklist_run_items (id, run_id, template_item_id, result, notes, signed_by_user_id, signed_at)
+       VALUES (?, ?, 'item-6', ?, '', NULL, NULL)`,
+      [`ri-${run.id}`, run.id, run.result],
+    );
+  }
+  return db;
+}
+
+test('a version 6 database keeps the newest in-progress run and opens defects for the older ones', () => {
+  const three = v6WithRuns([
+    { id: 'run-a', createdAt: '2024-01-01T00:00:00.000Z', result: 'fail' },
+    { id: 'run-b', createdAt: '2024-01-02T00:00:00.000Z', result: 'pending' },
+    { id: 'run-c', createdAt: '2024-01-03T00:00:00.000Z', result: 'pass' },
+  ]);
+  migrate(three);
+  assert.equal((three.one(`SELECT status FROM checklist_runs WHERE id = 'run-c'`) as { status: string }).status, 'in_progress');
+  for (const id of ['run-a', 'run-b']) {
+    const row = three.one(`SELECT status FROM checklist_runs WHERE id = ?`, [id]) as { status: string };
+    assert.equal(row.status, 'abandoned');
+    const event = three.one(`SELECT notes, actor_user_id FROM checklist_run_events WHERE run_id = ? AND event_type = 'abandoned'`, [id]) as {
+      notes: string;
+      actor_user_id: string;
+    };
+    assert.equal(event.notes, 'migration: duplicate active run');
+    const audit = three.one(
+      `SELECT actor_user_id, after_json FROM audit_records WHERE entity_id = ? AND action = 'checklist_run_abandoned'`,
+      [id],
+    ) as { actor_user_id: string | null; after_json: string };
+    assert.equal(audit.actor_user_id, null);
+    assert.equal(JSON.parse(audit.after_json).reason, 'migration: duplicate active run');
+  }
+  const failDefect = three.one(`SELECT id, notes, component_id, checklist_run_id, checklist_run_item_id, severity FROM defects WHERE checklist_run_id = 'run-a'`) as {
+    id: string;
+    notes: string;
+    component_id: string | null;
+    checklist_run_id: string;
+    checklist_run_item_id: string;
+    severity: string;
+  };
+  assert.equal(failDefect.severity, 'critical');
+  assert.equal(failDefect.notes, 'Safety-critical checklist item failed.');
+  assert.equal(failDefect.component_id, null);
+  assert.equal(failDefect.checklist_run_item_id, 'ri-run-a');
+  const pendingDefect = three.one(`SELECT id, notes FROM defects WHERE checklist_run_id = 'run-b'`) as { id: string; notes: string };
+  assert.equal(pendingDefect.notes, 'safety check not completed');
+  for (const defect of [failDefect, pendingDefect]) {
+    const defectAudit = three.one(
+      `SELECT actor_user_id, after_json FROM audit_records WHERE entity_id = ? AND action = 'defect_reported'`,
+      [defect.id],
+    ) as { actor_user_id: string | null; after_json: string };
+    assert.equal(defectAudit.actor_user_id, null);
+    const after = JSON.parse(defectAudit.after_json) as { notes: string; systemGenerated: boolean };
+    assert.equal(after.notes, defect.notes);
+    assert.equal(after.systemGenerated, true);
+  }
+  assert.equal((three.one(`SELECT COUNT(*) AS c FROM defects WHERE checklist_run_id = 'run-c'`) as { c: number }).c, 0);
+  const view = assessVehicle(three, 'veh-6');
+  assert.equal(view.readiness.blocksReady, true);
+  assert.equal(view.readiness.reasons.some((reason) => /critical defect/i.test(reason)), true);
+  three.close();
+
+  const tie = v6WithRuns([
+    { id: 'run-a', createdAt: '2024-02-01T00:00:00.000Z', result: 'fail' },
+    { id: 'run-z', createdAt: '2024-02-01T00:00:00.000Z', result: 'pass' },
+  ]);
+  migrate(tie);
+  assert.equal((tie.one(`SELECT status FROM checklist_runs WHERE id = 'run-z'`) as { status: string }).status, 'in_progress');
+  assert.equal((tie.one(`SELECT status FROM checklist_runs WHERE id = 'run-a'`) as { status: string }).status, 'abandoned');
+  tie.close();
+
+  const rolled = v6WithRuns([
+    { id: 'run-a', createdAt: '2024-03-01T00:00:00.000Z', result: 'fail' },
+    { id: 'run-b', createdAt: '2024-03-02T00:00:00.000Z', result: 'pending' },
+  ]);
+  assert.throws(() => migrate(rolled, { failAt: 'during_v7' }), /forced upgrade failure/);
+  assert.equal(schemaVersion(rolled), '6');
+  assert.equal((rolled.one(`SELECT COUNT(*) AS c FROM checklist_runs WHERE status = 'in_progress'`) as { c: number }).c, 2);
+  assert.equal(rolled.one(`SELECT name FROM sqlite_master WHERE name = 'top_ups'`), undefined);
+  assert.equal((rolled.one(`SELECT COUNT(*) AS c FROM defects`) as { c: number }).c, 0);
+  rolled.close();
 });

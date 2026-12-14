@@ -325,6 +325,98 @@ test('component status is derived from installations, assessment, defects, and t
   db.close();
 });
 
+test('a component with no matching rule stays unknown', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  db.run(`UPDATE maintenance_rules SET rule_status = 'retired' WHERE name = 'Wheel studs'`);
+  const vehicleId = (db.prepare('SELECT id FROM vehicles').get() as { id: string }).id;
+  const part = createPart(db, admin, {
+    catalogNumber: 'PAD-UNKNOWN',
+    description: 'Brake pad',
+    unitOfMeasure: 'set',
+    category: '',
+    reorderThreshold: null,
+    minimumQuantity: null,
+    desiredQuantity: null,
+    supplierName: '',
+    purchasingNotes: '',
+    kitKind: 'none',
+  });
+  linkPartCategory(db, admin, part.id, { categoryId: 'brake-pads' });
+  recordStockMovement(db, admin, {
+    partId: part.id,
+    movementType: 'receive',
+    quantityDelta: 1,
+    notes: '',
+    authorizedNegativeException: false,
+    exceptionReason: '',
+  });
+  const component = createLooseComponent(db, admin, { partId: part.id, physicalMark: 'A', notes: '' }) as { id: string };
+  const rule = createRule(db, admin, {
+    name: 'Pads to retire',
+    partId: part.id,
+    category: 'brake-pads',
+    action: 'replace',
+    lapInterval: 100,
+    engineHourInterval: null,
+    calendarIntervalDays: null,
+    warningThresholdLaps: null,
+    warningThresholdHours: null,
+    warningThresholdDays: null,
+    criticalThresholdLaps: null,
+    criticalThresholdHours: null,
+    criticalThresholdDays: null,
+    requiredMeasurements: [],
+    requiredSignoffs: ['work_completed'],
+    procedureSource: 'Test source only. Not an approved service interval.',
+    procedureRevision: 'test',
+    sourceType: 'team policy',
+    policyText: '',
+    lifeRequirement: 'not stated',
+    safetyCritical: true,
+    ruleStatus: 'active',
+    illustrativeDraft: false,
+  });
+  commitTransaction(
+    db,
+    admin,
+    createDraftTransaction(db, admin, {
+      idempotencyKey: 'unknown-pads',
+      vehicleId,
+      ruleId: rule.id,
+      kind: 'initial_installation',
+      payload: {
+        partId: part.id,
+        position: 'LF-pads',
+        quantity: 1,
+        componentId: component.id,
+        lapReading: 0,
+        engineHoursReading: null,
+        performedAt: new Date().toISOString(),
+        measurements: {},
+        signoffs: ['work_completed'],
+        notes: '',
+      },
+    }).id,
+  );
+  recordSession(db, admin, {
+    vehicleId,
+    eventId: null,
+    name: 'Short',
+    lapsCompleted: 1,
+    engineHoursAdded: 0,
+    meterNote: '',
+    notes: '',
+  });
+  db.run(`UPDATE maintenance_rules SET rule_status = 'retired' WHERE id = ?`, [rule.id]);
+  const view = componentStatus(db, vehicleId);
+  const entry = view.areas.flatMap((area) => area.entries).find((item) => item.id === component.id);
+  assert.ok(entry);
+  assert.equal(entry.status, 'unknown');
+  assert.equal(entry.blocksReadiness, true);
+  db.close();
+});
+
 test('crew can read component status and the read does not write', async () => {
   await withServer(async ({ db, base }) => {
     const crewToken = await login(base, 'crew');

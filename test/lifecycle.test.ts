@@ -660,8 +660,9 @@ test('tracking class cannot change once stock or movements exist', () => {
   assert.equal(still.tracking_class, 'serialized');
   assert.equal(still.category_id, 'suspension');
   const auditRow = db.prepare(
-    `SELECT before_json, after_json FROM audit_records WHERE entity_id = ? AND action = 'part_tracking_change_rejected'`,
-  ).get(part.id) as { before_json: string; after_json: string };
+    `SELECT actor_user_id, before_json, after_json FROM audit_records WHERE entity_id = ? AND action = 'part_tracking_change_rejected'`,
+  ).get(part.id) as { actor_user_id: string; before_json: string; after_json: string };
+  assert.equal(auditRow.actor_user_id, admin.id);
   assert.equal(JSON.parse(auditRow.before_json).trackingClass, 'serialized');
   assert.equal(JSON.parse(auditRow.after_json).trackingClass, 'counted');
   assert.equal(JSON.parse(auditRow.after_json).refused, true);
