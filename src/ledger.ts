@@ -104,6 +104,7 @@ function correctionBlockReason(db: Store, kitId: string, consumeId: string): str
     db,
     `SELECT id FROM stock_movements
      WHERE kit_id = ? AND id != ?
+       AND movement_type != 'receive'
        AND created_at >= (SELECT created_at FROM stock_movements WHERE id = ?)`,
     [kitId, consumeId, consumeId],
   );

@@ -294,6 +294,7 @@ BEGIN
       SELECT 1 FROM stock_movements later
       WHERE later.kit_id = NEW.kit_id
         AND later.id != NEW.related_movement_id
+        AND later.movement_type != 'receive'
         AND later.created_at >= (SELECT created_at FROM stock_movements WHERE id = NEW.related_movement_id)
     )
     OR EXISTS (
