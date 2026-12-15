@@ -3,6 +3,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { setPasswordAsOperator } from './auth.ts';
 import { prepareDatabase } from './bootstrap.ts';
+import { SchemaOptInRequired } from './db.ts';
 import { isAppError } from './errors.ts';
 
 const username = process.argv[2];
@@ -15,7 +16,16 @@ if (!username || process.argv.length > 3) {
 const password = await readPassword();
 const dbPath = process.env.DB_PATH ?? path.join(process.cwd(), 'data', 'maintenance.sqlite');
 fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-const { db } = prepareDatabase(dbPath);
+let db: ReturnType<typeof prepareDatabase>['db'];
+try {
+  db = prepareDatabase(dbPath).db;
+} catch (error) {
+  if (error instanceof SchemaOptInRequired) {
+    console.error(error.message);
+    process.exit(1);
+  }
+  throw error;
+}
 try {
   setPasswordAsOperator(db, username, password);
 } catch (error) {

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { disasterRestore, exportSnapshot, type Snapshot } from './backup.ts';
-import { prepareDatabase } from './bootstrap.ts';
+import { openReadOnly, SchemaOptInRequired } from './db.ts';
 import { isAppError } from './errors.ts';
 
 const command = process.argv[2];
@@ -17,9 +17,17 @@ if ((command !== 'export' && command !== 'restore') || !file) {
 fs.mkdirSync(path.dirname(dbPath), { recursive: true });
 
 if (command === 'export') {
-  const { db } = prepareDatabase(dbPath);
+  if (!fs.existsSync(dbPath)) {
+    console.error(`Database file was not found at ${dbPath}. Nothing was created.`);
+    process.exit(1);
+  }
+  const db = openReadOnly(dbPath);
   try {
     fs.writeFileSync(file, JSON.stringify(exportSnapshot(db), null, 2));
+  } catch (error) {
+    const message = error instanceof SchemaOptInRequired || isAppError(error) || error instanceof Error ? error.message : 'Export failed.';
+    console.error(message);
+    process.exit(1);
   } finally {
     db.close();
   }

@@ -1,12 +1,47 @@
 import fs from 'node:fs';
 import { openChecklistCloseDefects } from './checklist-close.ts';
+import { migrateVehicleTree, type InjectedVehicleNode } from './component-tree-migrate.ts';
 import { insertCategoryRows } from './category-seed.ts';
 import { AppError } from './errors.ts';
 import { openSqlite, type Store } from './data/sqlite-store.ts';
 
 export type { Store } from './data/sqlite-store.ts';
 
-export const SCHEMA_VERSION = '8';
+export const SCHEMA_VERSION = '9';
+
+/** Test-only. Production scripts never set these. Tests clear them in a finally block. */
+export const migrationHooks: {
+  failAt?: 'after_drop_parts' | 'after_v6_categories' | 'after_v7_drop_triggers' | 'during_v8' | 'during_v9';
+  injectNode?: InjectedVehicleNode;
+} = {};
+
+export class SchemaOptInRequired extends Error {
+  readonly version: string;
+
+  constructor(version: string, olderUpgradeApplied = false) {
+    super(schemaOptInMessage(version, olderUpgradeApplied));
+    this.name = 'SchemaOptInRequired';
+    this.version = version;
+  }
+}
+
+export function schemaOptInMessage(version: string, olderUpgradeApplied = false): string {
+  const lead = olderUpgradeApplied
+    ? `Automatic upgrades stop at schema version ${version}. This build needs schema version 9. Version 9 was not applied.`
+    : `This database is schema version ${version}. This build needs schema version 9. Nothing was changed.`;
+  return [
+    lead,
+    '',
+    'Back up the file first:',
+    '  npm run backup:export -- backup.json',
+    '',
+    'See what the upgrade would change:',
+    '  npm run migrate -- --dry-run',
+    '',
+    'Apply the upgrade:',
+    '  npm run migrate',
+  ].join('\n');
+}
 
 export const TRIGGER_NAMES = [
   'components_no_delete',
@@ -52,20 +87,57 @@ export const TRIGGER_NAMES = [
   'rule_kind_allowed',
   'rule_kind_allowed_update',
   'parts_tracking_matches_category',
+  'vehicle_nodes_no_delete',
+  'vehicle_nodes_stable_key_immutable',
+  'vehicle_nodes_vehicle_immutable',
+  'vehicle_nodes_retire_once',
+  'vehicle_nodes_parent_guard_insert',
+  'vehicle_nodes_parent_guard_update',
+  'vehicle_node_events_no_delete',
+  'vehicle_node_events_no_update',
+  'vehicle_node_events_event_seq_monotonic',
 ] as const;
 
 const schemaSql = fs.readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
 const triggersSql = fs.readFileSync(new URL('./triggers.sql', import.meta.url), 'utf8');
+const triggersV9Sql = fs.readFileSync(new URL('./triggers-v9.sql', import.meta.url), 'utf8');
 
 export function openDatabase(dbPath: string): Store {
+  if (dbPath !== ':memory:' && fs.existsSync(dbPath)) refuseV9WithoutOptIn(dbPath);
   const db = openSqlite(dbPath);
   db.exec('PRAGMA foreign_keys = ON');
   if (dbPath !== ':memory:') {
     db.exec('PRAGMA journal_mode = WAL');
     db.exec('PRAGMA busy_timeout = 5000');
   }
-  migrate(db);
+  migrateInternal(db, { upgradeToV9: false });
   return db;
+}
+
+export function openReadOnly(dbPath: string): Store {
+  if (!fs.existsSync(dbPath)) throw new Error(`Database file was not found at ${dbPath}. Nothing was created.`);
+  return openSqlite(dbPath, { readOnly: true });
+}
+
+function refuseV9WithoutOptIn(dbPath: string): void {
+  const probe = openSqlite(dbPath, { readOnly: true });
+  try {
+    const version = readSchemaVersion(probe);
+    if (version === '8') throw new SchemaOptInRequired('8');
+    if (version && version !== SCHEMA_VERSION && !['2', '3', '4', '5', '6', '7'].includes(version)) {
+      throw new Error(
+        `Database schema version is ${version}; this build expects ${SCHEMA_VERSION}. Refusing to guess a migration.`,
+      );
+    }
+  } finally {
+    probe.close();
+  }
+}
+
+export function readSchemaVersion(db: Store): string | undefined {
+  const existing = db.one<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_meta'");
+  if (!existing) return undefined;
+  return db.one<{ value: string }>("SELECT value FROM schema_meta WHERE key = 'schema_version'")?.value;
 }
 
 /** Opens a file without migrating. Used to build a version-2 fixture and then migrate it. */
@@ -73,17 +145,22 @@ export function openUnmigrated(dbPath: string): Store {
   return openSqlite(dbPath);
 }
 
-export type MigrateOptions = {
-  failAt?: 'after_drop_parts' | 'after_v6_categories' | 'after_v7_drop_triggers' | 'during_v8';
+type MigrateOptions = {
+  upgradeToV9?: boolean;
 };
 
-export function migrate(db: Store, options: MigrateOptions = {}): void {
+export function migrate(db: Store): void {
+  migrateInternal(db, { upgradeToV9: true });
+}
+
+function migrateInternal(db: Store, options: MigrateOptions = {}): void {
   const existing = db.one<{ name: string }>(
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_meta'",
   );
   if (!existing) {
     db.exec(schemaSql);
     db.exec(triggersSql);
+    db.exec(triggersV9Sql);
     db.exec(`PRAGMA user_version = ${Number(SCHEMA_VERSION)}`);
     return;
   }
@@ -91,6 +168,7 @@ export function migrate(db: Store, options: MigrateOptions = {}): void {
   if (version?.value === SCHEMA_VERSION) return;
   if (version?.value === '2') {
     upgradeFrom2(db, options);
+    if (!wantsV9(options)) throw new SchemaOptInRequired('8', true);
     return;
   }
   if (version?.value === '3' || version?.value === '4' || version?.value === '5') {
@@ -101,9 +179,10 @@ export function migrate(db: Store, options: MigrateOptions = {}): void {
         upgradeFrom5(db, options);
         upgradeInventory(db, options);
         upgradeFrom7(db, options);
-        finishMigration(db);
+        finishUpgrade(db, options);
       }),
     );
+    if (!wantsV9(options)) throw new SchemaOptInRequired('8', true);
     return;
   }
   if (version?.value === '6') {
@@ -111,16 +190,27 @@ export function migrate(db: Store, options: MigrateOptions = {}): void {
       withTransaction(db, () => {
         upgradeInventory(db, options);
         upgradeFrom7(db, options);
-        finishMigration(db);
+        finishUpgrade(db, options);
       }),
     );
+    if (!wantsV9(options)) throw new SchemaOptInRequired('8', true);
     return;
   }
   if (version?.value === '7') {
     withForeignKeysOff(db, () =>
       withTransaction(db, () => {
         upgradeFrom7(db, options);
-        finishMigration(db);
+        finishUpgrade(db, options);
+      }),
+    );
+    if (!wantsV9(options)) throw new SchemaOptInRequired('8', true);
+    return;
+  }
+  if (version?.value === '8') {
+    if (!wantsV9(options)) throw new SchemaOptInRequired('8');
+    withForeignKeysOff(db, () =>
+      withTransaction(db, () => {
+        finishUpgrade(db, options);
       }),
     );
     return;
@@ -201,7 +291,7 @@ function upgradeFrom2(db: Store, options: MigrateOptions = {}): void {
         FROM parts
       `);
       db.exec('DROP TABLE parts');
-      if (options.failAt === 'after_drop_parts') {
+      if (migrationHooks.failAt === 'after_drop_parts') {
         throw new Error('forced upgrade failure');
       }
       db.exec('ALTER TABLE parts_v3 RENAME TO parts');
@@ -232,7 +322,7 @@ function upgradeFrom2(db: Store, options: MigrateOptions = {}): void {
       upgradeFrom5(db, options);
       upgradeInventory(db, options);
       upgradeFrom7(db, options);
-      finishMigration(db);
+      finishUpgrade(db, options);
     });
   });
 }
@@ -300,7 +390,7 @@ function upgradeFrom5(db: Store, options: MigrateOptions = {}): void {
     `);
   }
   insertCategoryRows(db, nowIso());
-  if (options.failAt === 'after_v6_categories') {
+  if (migrationHooks.failAt === 'after_v6_categories') {
     throw new Error('forced upgrade failure');
   }
   const partColumns = db.many<{ name: string }>('PRAGMA table_info(parts)');
@@ -775,7 +865,7 @@ function upgradeFrom7(db: Store, options: MigrateOptions = {}): void {
     ON checklist_runs(close_idempotency_key)
     WHERE close_idempotency_key IS NOT NULL
   `);
-  if (options.failAt === 'during_v8') throw new Error('forced upgrade failure');
+  if (migrationHooks.failAt === 'during_v8') throw new Error('forced upgrade failure');
   rebuildSpecValues(db);
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_defects_idempotency_key
@@ -1319,6 +1409,25 @@ function ensureRuleKindTriggers(db: Store): void {
   `);
 }
 
+function wantsV9(options: MigrateOptions): boolean {
+  return options.upgradeToV9 !== false;
+}
+
+function finishUpgrade(db: Store, options: MigrateOptions): void {
+  if (!wantsV9(options)) {
+    db.run(`UPDATE schema_meta SET value = ? WHERE key = 'schema_version'`, ['8']);
+    db.exec('PRAGMA user_version = 8');
+    return;
+  }
+  upgradeFrom8(db);
+  finishMigration(db);
+}
+
+function upgradeFrom8(db: Store): void {
+  migrateVehicleTree(db, schemaSql, triggersSql, triggersV9Sql, migrationHooks.injectNode);
+  if (migrationHooks.failAt === 'during_v9') throw new Error('forced upgrade failure');
+}
+
 function finishMigration(db: Store): void {
   db.run(`UPDATE schema_meta SET value = ? WHERE key = 'schema_version'`, [SCHEMA_VERSION]);
   db.exec(`PRAGMA user_version = ${Number(SCHEMA_VERSION)}`);
@@ -1434,7 +1543,7 @@ function upgradeFrom3(db: Store): void {
 /** Schema 7. Version 6 is the rest-of-car catalog. Inventory tables come after it. */
 function upgradeInventory(db: Store, options: MigrateOptions = {}): void {
   dropTriggers(db);
-  if (options.failAt === 'after_v7_drop_triggers') {
+  if (migrationHooks.failAt === 'after_v7_drop_triggers') {
     throw new Error('forced upgrade failure');
   }
   db.exec(`
@@ -1910,6 +2019,7 @@ export function dropTriggers(db: Store): void {
 
 export function createTriggers(db: Store): void {
   db.exec(triggersSql);
+  db.exec(triggersV9Sql);
 }
 
 export function rethrowSqlite(error: unknown): never {
@@ -1964,6 +2074,9 @@ export function rethrowSqlite(error: unknown): never {
   }
   if (/UNIQUE constraint failed/i.test(message)) {
     throw new AppError(409, 'A record with that identity already exists.', 'conflict');
+  }
+  if (/vehicle node parent would cycle|subtree exceeds depth|parent is retired|parent is a different vehicle|parent does not exist|stable_key is immutable|retired only once|vehicle_id is immutable|event_seq must be the next integer/i.test(message)) {
+    throw new AppError(409, message, 'conflict');
   }
   if (/CHECK constraint failed/i.test(message)) {
     throw new AppError(400, 'The record violates a database constraint.', 'check_constraint');

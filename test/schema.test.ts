@@ -35,8 +35,8 @@ test('a new database has identity, one empty-life wheel-stud policy, and no part
   assert.equal((db.one('SELECT COUNT(*) AS c FROM service_baselines') as { c: number }).c, 0);
   assert.equal((db.one('SELECT COUNT(*) AS c FROM installations') as { c: number }).c, 0);
   assert.equal((db.one('SELECT year FROM vehicles') as { year: number }).year, 2003);
-  assert.equal((db.one(`SELECT value FROM schema_meta WHERE key = 'schema_version'`) as { value: string }).value, '8');
-  assert.equal((db.one('PRAGMA user_version') as { user_version: number }).user_version, 8);
+  assert.equal((db.one(`SELECT value FROM schema_meta WHERE key = 'schema_version'`) as { value: string }).value, '9');
+  assert.equal((db.one('PRAGMA user_version') as { user_version: number }).user_version, 9);
   db.close();
 });
 
@@ -80,6 +80,8 @@ test('every domain table uses a stable text id', () => {
     'service_baselines',
     'defects',
     'spec_values',
+    'vehicle_nodes',
+    'vehicle_node_events',
     'inspection_resolutions',
     'component_categories',
     'checklist_templates',

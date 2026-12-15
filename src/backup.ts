@@ -3,7 +3,9 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { audit } from './audit.ts';
-import { SCHEMA_VERSION, createTriggers, dropTriggers, many, one, openDatabase, withTransaction } from './db.ts';
+import { assertVehicleNodeGraph } from './component-tree-migrate.ts';
+import { SCHEMA_VERSION, createTriggers, dropTriggers, many, one, openDatabase, openReadOnly, readSchemaVersion, withTransaction } from './db.ts';
+import { openSqlite } from './data/sqlite-store.ts';
 import { AppError } from './errors.ts';
 
 export const BACKUP_TABLES = [
@@ -12,6 +14,8 @@ export const BACKUP_TABLES = [
   'users',
   'auth_sessions',
   'component_categories',
+  'vehicle_nodes',
+  'vehicle_node_events',
   'parts',
   'events',
   'maintenance_rules',
@@ -38,10 +42,14 @@ export const BACKUP_TABLES = [
   'audit_records',
 ] as const;
 
+const V8_BACKUP_TABLES = BACKUP_TABLES.filter((name) => name !== 'vehicle_nodes' && name !== 'vehicle_node_events');
+
 const INSERT_ORDER: (typeof BACKUP_TABLES)[number][] = [
   'vehicles',
   'users',
   'component_categories',
+  'vehicle_nodes',
+  'vehicle_node_events',
   'spec_values',
   'parts',
   'events',
@@ -100,16 +108,25 @@ function assertTableName(name: string): void {
 }
 
 export function exportSnapshot(db: Store): Snapshot {
+  const version = readSchemaVersion(db);
+  const names = version === '8' ? V8_BACKUP_TABLES : version === SCHEMA_VERSION ? BACKUP_TABLES : null;
+  if (!names) {
+    throw new AppError(
+      400,
+      `This file is schema version ${version ?? 'missing'}. This build can export version 8 or ${SCHEMA_VERSION} without migrating it. Nothing was changed.`,
+      'backup',
+    );
+  }
   const tables: Snapshot['tables'] = {};
-  for (const name of BACKUP_TABLES) {
-    assertTableName(name);
+  for (const name of names) {
+    if (version === SCHEMA_VERSION) assertTableName(name);
     // Current-row ties use rowid. Export spec_values in that order so a restore keeps it.
     const sql = name === 'spec_values' ? `SELECT * FROM ${name} ORDER BY rowid` : `SELECT * FROM ${name}`;
     tables[name] = many<Record<string, unknown>>(db, sql);
   }
   return {
     format: 'race-team-maintenance-backup',
-    schemaVersion: SCHEMA_VERSION,
+    schemaVersion: version,
     exportedAt: new Date().toISOString(),
     checksum: checksumTables(tables),
     tables,
@@ -136,6 +153,16 @@ export function restoreSnapshot(
     throw new AppError(400, 'archive_reference is missing.', 'archive_reference');
   }
   const archiveReference = actor.archivePath?.trim() ? actor.archivePath.trim() : 'none - store was empty';
+  if (snapshot.schemaVersion === '8') {
+    const v9 = db.one<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'vehicle_nodes'");
+    if (v9) {
+      throw new AppError(
+        400,
+        'A version 8 backup restores as version 8 with npm run backup:restore. It was not loaded into this version 9 store. Nothing was written.',
+        'backup',
+      );
+    }
+  }
   if (!storeIsEmpty(db)) {
     throw new AppError(
       409,
@@ -157,6 +184,7 @@ export function restoreSnapshot(
         counts[name] = rows.length;
         for (const row of rows) insertRow(db, name, row);
       }
+      assertVehicleNodeGraph(db);
       createTriggers(db);
       const actorPresent = actor.actorUserId
         ? one(db, 'SELECT id FROM users WHERE id = ?', [actor.actorUserId])
@@ -188,13 +216,26 @@ export function validateSnapshot(snapshot: Snapshot): void {
   if (!snapshot || snapshot.format !== 'race-team-maintenance-backup') {
     throw new AppError(400, 'Backup format was not recognized.', 'backup');
   }
-  if (snapshot.schemaVersion !== SCHEMA_VERSION) {
-    throw new AppError(400, `Backup schema ${snapshot.schemaVersion} does not match schema ${SCHEMA_VERSION}.`, 'backup');
+  if (snapshot.schemaVersion !== '8' && snapshot.schemaVersion !== SCHEMA_VERSION) {
+    const numeric = Number(snapshot.schemaVersion);
+    if (Number.isFinite(numeric) && numeric > Number(SCHEMA_VERSION)) {
+      throw new AppError(
+        400,
+        `Backup schema ${snapshot.schemaVersion} is newer than this build (${SCHEMA_VERSION}). Restore was not applied.`,
+        'backup',
+      );
+    }
+    throw new AppError(
+      400,
+      `Backup schema ${snapshot.schemaVersion} cannot be restored by this build. Restore was not applied.`,
+      'backup',
+    );
   }
   if (!snapshot.tables || typeof snapshot.tables !== 'object') {
     throw new AppError(400, 'Backup is missing tables.', 'backup');
   }
-  for (const name of BACKUP_TABLES) {
+  const required = snapshot.schemaVersion === '8' ? V8_BACKUP_TABLES : BACKUP_TABLES;
+  for (const name of required) {
     if (!Array.isArray(snapshot.tables[name])) {
       throw new AppError(400, `Backup is missing table ${name}.`, 'backup');
     }
@@ -507,6 +548,62 @@ export function assertIntegrity(db: Store): void {
   }
 }
 
+function v8SchemaFiles(): { schema: string; triggers: string } {
+  return {
+    schema: fs.readFileSync(new URL('./schema-v8.sql', import.meta.url), 'utf8'),
+    triggers: fs.readFileSync(new URL('./triggers-v8.sql', import.meta.url), 'utf8'),
+  };
+}
+
+function createEmptyV8(dbPath: string): Store {
+  const db = openSqlite(dbPath);
+  const files = v8SchemaFiles();
+  db.exec(files.schema);
+  db.exec(files.triggers);
+  db.exec('PRAGMA user_version = 8');
+  return db;
+}
+
+const V8_INSERT_ORDER = INSERT_ORDER.filter((name) => name !== 'vehicle_nodes' && name !== 'vehicle_node_events');
+
+function restoreV8Snapshot(
+  db: Store,
+  snapshot: Snapshot,
+  actor: { actorUserId: string | null; note: string; archivePath?: string | null; failAudit?: boolean },
+): void {
+  const archiveReference = actor.archivePath?.trim() ? actor.archivePath.trim() : 'none - store was empty';
+  db.exec('PRAGMA foreign_keys = OFF');
+  try {
+    withTransaction(db, () => {
+      dropTriggers(db);
+      for (const name of [...V8_INSERT_ORDER].reverse()) db.exec(`DELETE FROM ${name}`);
+      for (const name of V8_INSERT_ORDER) {
+        for (const row of snapshot.tables[name] ?? []) insertRow(db, name, row);
+      }
+      db.exec(v8SchemaFiles().triggers);
+      db.exec('PRAGMA user_version = 8');
+      const actorPresent = actor.actorUserId ? one(db, 'SELECT id FROM users WHERE id = ?', [actor.actorUserId]) : undefined;
+      audit(db, {
+        actorUserId: actorPresent ? actor.actorUserId : null,
+        action: 'backup_restored',
+        entityType: 'database',
+        entityId: 'schema',
+        after: {
+          schemaVersion: snapshot.schemaVersion,
+          note: actor.note,
+          restoringActorId: actor.actorUserId,
+          archivePath: actor.archivePath ?? null,
+          archive_reference: archiveReference,
+        },
+      });
+      if (actor.failAudit) throw new AppError(500, 'Restore audit failed.', 'backup');
+      assertIntegrity(db);
+    });
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON');
+  }
+}
+
 export type DisasterFailAt = 'pre_snapshot' | 'archive' | 'fresh_store' | 'restore' | 'audit';
 
 /**
@@ -534,10 +631,9 @@ export function disasterRestore(
     throw new AppError(500, 'Pre-restore snapshot was not written.', 'backup');
   }
   fs.mkdirSync(preDir, { recursive: true });
-  const live = openDatabase(dbPath);
+  const live = fs.existsSync(dbPath) ? openReadOnly(dbPath) : openDatabase(dbPath);
   let exported: Snapshot;
   try {
-    live.exec('PRAGMA wal_checkpoint(TRUNCATE)');
     exported = exportSnapshot(live);
   } finally {
     live.close();
@@ -554,19 +650,36 @@ export function disasterRestore(
     if (options.failAt === 'fresh_store') {
       throw new AppError(500, 'A fresh store was not opened.', 'backup');
     }
-    const fresh = openDatabase(dbPath);
-    try {
-      if (options.failAt === 'restore') {
-        throw new AppError(500, 'Restore into the fresh store failed.', 'backup');
+    if (snapshot.schemaVersion === '8') {
+      const fresh = createEmptyV8(dbPath);
+      try {
+        if (options.failAt === 'restore') {
+          throw new AppError(500, 'Restore into the fresh store failed.', 'backup');
+        }
+        restoreV8Snapshot(fresh, snapshot, {
+          actorUserId: null,
+          note: 'CLI disaster restore',
+          archivePath,
+          failAudit: options.failAt === 'audit',
+        });
+      } finally {
+        fresh.close();
       }
-      restoreSnapshot(fresh, snapshot, {
-        actorUserId: null,
-        note: 'CLI disaster restore',
-        archivePath,
-        failAudit: options.failAt === 'audit',
-      });
-    } finally {
-      fresh.close();
+    } else {
+      const fresh = openDatabase(dbPath);
+      try {
+        if (options.failAt === 'restore') {
+          throw new AppError(500, 'Restore into the fresh store failed.', 'backup');
+        }
+        restoreSnapshot(fresh, snapshot, {
+          actorUserId: null,
+          note: 'CLI disaster restore',
+          archivePath,
+          failAudit: options.failAt === 'audit',
+        });
+      } finally {
+        fresh.close();
+      }
     }
   } catch (error) {
     putSqliteFamilyBack(archivePath, dbPath);

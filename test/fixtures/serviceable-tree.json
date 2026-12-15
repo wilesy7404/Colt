@@ -1,0 +1,429 @@
+[
+  {
+    "stableKey": "driveshaft",
+    "parentKey": null,
+    "kind": "slot",
+    "position": null,
+    "categoryId": null
+  },
+  {
+    "stableKey": "engine",
+    "parentKey": null,
+    "kind": "system",
+    "position": null,
+    "categoryId": null
+  },
+  {
+    "stableKey": "engine.belts",
+    "parentKey": "engine",
+    "kind": "slot",
+    "position": null,
+    "categoryId": null
+  },
+  {
+    "stableKey": "engine.oil",
+    "parentKey": "engine",
+    "kind": "fluid",
+    "position": null,
+    "categoryId": "engine-oil"
+  },
+  {
+    "stableKey": "engine.oil-filter",
+    "parentKey": "engine",
+    "kind": "slot",
+    "position": null,
+    "categoryId": null
+  },
+  {
+    "stableKey": "engine.pulleys",
+    "parentKey": "engine",
+    "kind": "slot",
+    "position": null,
+    "categoryId": null
+  },
+  {
+    "stableKey": "exhaust",
+    "parentKey": null,
+    "kind": "assembly",
+    "position": null,
+    "categoryId": null
+  },
+  {
+    "stableKey": "fluids",
+    "parentKey": null,
+    "kind": "system",
+    "position": null,
+    "categoryId": null
+  },
+  {
+    "stableKey": "fluids.brake-fluid",
+    "parentKey": "fluids",
+    "kind": "fluid",
+    "position": null,
+    "categoryId": null
+  },
+  {
+    "stableKey": "fluids.coolant",
+    "parentKey": "fluids",
+    "kind": "fluid",
+    "position": null,
+    "categoryId": null
+  },
+  {
+    "stableKey": "front-brakes",
+    "parentKey": null,
+    "kind": "system",
+    "position": null,
+    "categoryId": null
+  },
+  {
+    "stableKey": "front-brakes.lf",
+    "parentKey": "front-brakes",
+    "kind": "brake",
+    "position": "LF",
+    "categoryId": null
+  },
+  {
+    "stableKey": "front-brakes.lf.caliper",
+    "parentKey": "front-brakes.lf",
+    "kind": "brake",
+    "position": "LF",
+    "categoryId": null
+  },
+  {
+    "stableKey": "front-brakes.lf.pads",
+    "parentKey": "front-brakes.lf",
+    "kind": "brake",
+    "position": "LF",
+    "categoryId": null
+  },
+  {
+    "stableKey": "front-brakes.lf.rotor",
+    "parentKey": "front-brakes.lf",
+    "kind": "brake",
+    "position": "LF",
+    "categoryId": null
+  },
+  {
+    "stableKey": "front-brakes.rf",
+    "parentKey": "front-brakes",
+    "kind": "brake",
+    "position": "RF",
+    "categoryId": null
+  },
+  {
+    "stableKey": "front-brakes.rf.caliper",
+    "parentKey": "front-brakes.rf",
+    "kind": "brake",
+    "position": "RF",
+    "categoryId": null
+  },
+  {
+    "stableKey": "front-brakes.rf.pads",
+    "parentKey": "front-brakes.rf",
+    "kind": "brake",
+    "position": "RF",
+    "categoryId": null
+  },
+  {
+    "stableKey": "front-brakes.rf.rotor",
+    "parentKey": "front-brakes.rf",
+    "kind": "brake",
+    "position": "RF",
+    "categoryId": null
+  },
+  {
+    "stableKey": "front-hub",
+    "parentKey": null,
+    "kind": "system",
+    "position": null,
+    "categoryId": null
+  },
+  {
+    "stableKey": "front-hub.lf",
+    "parentKey": "front-hub",
+    "kind": "hub",
+    "position": "LF",
+    "categoryId": null
+  },
+  {
+    "stableKey": "front-hub.lf.stud-set",
+    "parentKey": "front-hub.lf",
+    "kind": "sealed_stud_set",
+    "position": "LF",
+    "categoryId": null
+  },
+  {
+    "stableKey": "front-hub.rf",
+    "parentKey": "front-hub",
+    "kind": "hub",
+    "position": "RF",
+    "categoryId": null
+  },
+  {
+    "stableKey": "front-hub.rf.stud-set",
+    "parentKey": "front-hub.rf",
+    "kind": "sealed_stud_set",
+    "position": "RF",
+    "categoryId": null
+  },
+  {
+    "stableKey": "front-suspension",
+    "parentKey": null,
+    "kind": "system",
+    "position": null,
+    "categoryId": null
+  },
+  {
+    "stableKey": "front-suspension.lf",
+    "parentKey": "front-suspension",
+    "kind": "assembly",
+    "position": "LF",
+    "categoryId": null
+  },
+  {
+    "stableKey": "front-suspension.lf.arms",
+    "parentKey": "front-suspension.lf",
+    "kind": "slot",
+    "position": "LF",
+    "categoryId": null
+  },
+  {
+    "stableKey": "front-suspension.lf.coilover",
+    "parentKey": "front-suspension.lf",
+    "kind": "slot",
+    "position": "LF",
+    "categoryId": null
+  },
+  {
+    "stableKey": "front-suspension.rf",
+    "parentKey": "front-suspension",
+    "kind": "assembly",
+    "position": "RF",
+    "categoryId": null
+  },
+  {
+    "stableKey": "front-suspension.rf.arms",
+    "parentKey": "front-suspension.rf",
+    "kind": "slot",
+    "position": "RF",
+    "categoryId": null
+  },
+  {
+    "stableKey": "front-suspension.rf.coilover",
+    "parentKey": "front-suspension.rf",
+    "kind": "slot",
+    "position": "RF",
+    "categoryId": null
+  },
+  {
+    "stableKey": "fuel",
+    "parentKey": null,
+    "kind": "system",
+    "position": null,
+    "categoryId": null
+  },
+  {
+    "stableKey": "fuel.pump",
+    "parentKey": "fuel",
+    "kind": "slot",
+    "position": null,
+    "categoryId": null
+  },
+  {
+    "stableKey": "fuel.tank",
+    "parentKey": "fuel",
+    "kind": "slot",
+    "position": null,
+    "categoryId": null
+  },
+  {
+    "stableKey": "rear-axle",
+    "parentKey": null,
+    "kind": "system",
+    "position": null,
+    "categoryId": null
+  },
+  {
+    "stableKey": "rear-axle.lr",
+    "parentKey": "rear-axle",
+    "kind": "slot",
+    "position": "LR",
+    "categoryId": null
+  },
+  {
+    "stableKey": "rear-axle.rr",
+    "parentKey": "rear-axle",
+    "kind": "slot",
+    "position": "RR",
+    "categoryId": null
+  },
+  {
+    "stableKey": "rear-brakes",
+    "parentKey": null,
+    "kind": "system",
+    "position": null,
+    "categoryId": null
+  },
+  {
+    "stableKey": "rear-brakes.lr",
+    "parentKey": "rear-brakes",
+    "kind": "brake",
+    "position": "LR",
+    "categoryId": null
+  },
+  {
+    "stableKey": "rear-brakes.lr.caliper",
+    "parentKey": "rear-brakes.lr",
+    "kind": "brake",
+    "position": "LR",
+    "categoryId": null
+  },
+  {
+    "stableKey": "rear-brakes.lr.pads",
+    "parentKey": "rear-brakes.lr",
+    "kind": "brake",
+    "position": "LR",
+    "categoryId": null
+  },
+  {
+    "stableKey": "rear-brakes.lr.rotor",
+    "parentKey": "rear-brakes.lr",
+    "kind": "brake",
+    "position": "LR",
+    "categoryId": null
+  },
+  {
+    "stableKey": "rear-brakes.rr",
+    "parentKey": "rear-brakes",
+    "kind": "brake",
+    "position": "RR",
+    "categoryId": null
+  },
+  {
+    "stableKey": "rear-brakes.rr.caliper",
+    "parentKey": "rear-brakes.rr",
+    "kind": "brake",
+    "position": "RR",
+    "categoryId": null
+  },
+  {
+    "stableKey": "rear-brakes.rr.pads",
+    "parentKey": "rear-brakes.rr",
+    "kind": "brake",
+    "position": "RR",
+    "categoryId": null
+  },
+  {
+    "stableKey": "rear-brakes.rr.rotor",
+    "parentKey": "rear-brakes.rr",
+    "kind": "brake",
+    "position": "RR",
+    "categoryId": null
+  },
+  {
+    "stableKey": "rear-diff",
+    "parentKey": null,
+    "kind": "system",
+    "position": null,
+    "categoryId": null
+  },
+  {
+    "stableKey": "rear-diff.fluid",
+    "parentKey": "rear-diff",
+    "kind": "fluid",
+    "position": null,
+    "categoryId": null
+  },
+  {
+    "stableKey": "rear-diff.unit",
+    "parentKey": "rear-diff",
+    "kind": "slot",
+    "position": null,
+    "categoryId": null
+  },
+  {
+    "stableKey": "rear-hub",
+    "parentKey": null,
+    "kind": "system",
+    "position": null,
+    "categoryId": null
+  },
+  {
+    "stableKey": "rear-hub.lr",
+    "parentKey": "rear-hub",
+    "kind": "hub",
+    "position": "LR",
+    "categoryId": null
+  },
+  {
+    "stableKey": "rear-hub.lr.stud-set",
+    "parentKey": "rear-hub.lr",
+    "kind": "sealed_stud_set",
+    "position": "LR",
+    "categoryId": null
+  },
+  {
+    "stableKey": "rear-hub.rr",
+    "parentKey": "rear-hub",
+    "kind": "hub",
+    "position": "RR",
+    "categoryId": null
+  },
+  {
+    "stableKey": "rear-hub.rr.stud-set",
+    "parentKey": "rear-hub.rr",
+    "kind": "sealed_stud_set",
+    "position": "RR",
+    "categoryId": null
+  },
+  {
+    "stableKey": "rear-suspension",
+    "parentKey": null,
+    "kind": "system",
+    "position": null,
+    "categoryId": null
+  },
+  {
+    "stableKey": "rear-suspension.lr",
+    "parentKey": "rear-suspension",
+    "kind": "assembly",
+    "position": "LR",
+    "categoryId": null
+  },
+  {
+    "stableKey": "rear-suspension.lr.arms",
+    "parentKey": "rear-suspension.lr",
+    "kind": "slot",
+    "position": "LR",
+    "categoryId": null
+  },
+  {
+    "stableKey": "rear-suspension.lr.coilover",
+    "parentKey": "rear-suspension.lr",
+    "kind": "slot",
+    "position": "LR",
+    "categoryId": null
+  },
+  {
+    "stableKey": "rear-suspension.rr",
+    "parentKey": "rear-suspension",
+    "kind": "assembly",
+    "position": "RR",
+    "categoryId": null
+  },
+  {
+    "stableKey": "rear-suspension.rr.arms",
+    "parentKey": "rear-suspension.rr",
+    "kind": "slot",
+    "position": "RR",
+    "categoryId": null
+  },
+  {
+    "stableKey": "rear-suspension.rr.coilover",
+    "parentKey": "rear-suspension.rr",
+    "kind": "slot",
+    "position": "RR",
+    "categoryId": null
+  }
+]

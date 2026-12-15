@@ -421,6 +421,39 @@ test('a failed restore leaves the current database unchanged', async () => {
   });
 });
 
+test('spec_values export stays in rowid order when created_at ties', () => {
+  const db = tempDb();
+  const admin = actor(db, 'admin');
+  const createdAt = '2020-01-01T00:00:00.000Z';
+  const rootId = 'SAMPLE-spec-root';
+  const midId = 'SAMPLE-spec-mid';
+  const tipId = 'SAMPLE-spec-tip';
+  const insert = (id: string, revision: string, supersedesId: string | null) => {
+    db.run(
+      `INSERT INTO spec_values (
+        id, value_key, revision, value_text, unit, source_type, source, approved_by, approved_on,
+        decision_label, supersedes_id, created_by_user_id, created_at
+      ) VALUES (?, 'SAMPLE-key', ?, 'SAMPLE', 'SAMPLE', 'team policy', 'SAMPLE source', 'SAMPLE', '2020-01-01', '', ?, ?, ?)`,
+      [id, revision, supersedesId, admin.id, createdAt],
+    );
+  };
+  insert(rootId, 'SAMPLE-a', null);
+  insert(midId, 'SAMPLE-b', rootId);
+  insert(tipId, 'SAMPLE-c', midId);
+  const rowids = (db.many('SELECT id FROM spec_values ORDER BY rowid') as { id: string }[]).map((row) => row.id);
+  db.exec('PRAGMA reverse_unordered_selects = 1');
+  try {
+    const snapshot = exportSnapshot(db);
+    assert.deepEqual(
+      snapshot.tables.spec_values.map((row) => row.id),
+      rowids,
+    );
+  } finally {
+    db.exec('PRAGMA reverse_unordered_selects = 0');
+    db.close();
+  }
+});
+
 test('BACKUP_TABLES matches the user tables in sqlite_master', () => {
   const db = tempDb();
   const rows = db.many(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`) as { name: string }[];
