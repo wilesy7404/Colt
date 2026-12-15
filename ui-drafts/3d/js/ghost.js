@@ -512,20 +512,20 @@ function addDrivetrain(THREE, parent, materials, frontX, rearX) {
 }
 
 const LOOK_COLOR = {
-  engine: 0xc4a49a,
-  suspension: 0x7f96aa,
-  brakes: 0xe10600,
-  fuel: 0xd4a15a,
-  exhaust: 0xd2c2ae,
-  drivetrain: 0x8e98a4,
+  engine: 0xe09078,
+  suspension: 0x5f86aa,
+  brakes: 0xff2a1a,
+  fuel: 0xf0b040,
+  exhaust: 0xf0e0c8,
+  drivetrain: 0x6a7888,
 };
 const LOOK_EMIT = {
-  engine: 0xa06058,
-  suspension: 0x3d6280,
-  brakes: 0xe10600,
-  fuel: 0xc4842a,
-  exhaust: 0xb8926a,
-  drivetrain: 0x5c6874,
+  engine: 0xff6040,
+  suspension: 0x3080d0,
+  brakes: 0xff1008,
+  fuel: 0xffb020,
+  exhaust: 0xffe2b0,
+  drivetrain: 0x203040,
 };
 
 function rearFaceX(THREE, root) {
@@ -549,8 +549,8 @@ export function applyLook(THREE, root, mode) {
   const highlight = mode === 'highlight';
   const shell = root.userData.shellMat;
   if (shell) {
-    shell.uniforms.uOpacity.value = highlight ? 0.55 : (root.userData.shellClearOpacity ?? 0.3);
-    shell.uniforms.uEdge.value = highlight ? 0.62 : 0.9;
+    shell.uniforms.uOpacity.value = highlight ? 0.5 : (root.userData.shellClearOpacity ?? 0.3);
+    shell.uniforms.uEdge.value = highlight ? 0.58 : 0.9;
     shell.uniforms.uColor.value.set(highlight ? 0xf7f8fa : (root.userData.shellClearColor ?? 0x8e949b));
     shell.uniforms.uRim.value.set(highlight ? 0xd5dbe2 : 0x111111);
   }
@@ -565,7 +565,7 @@ export function applyLook(THREE, root, mode) {
         mat = obj.userData.baseMat.clone();
         mat.color.set(LOOK_COLOR[system] || 0xd0d0d0);
         mat.emissive.set(LOOK_EMIT[system] || 0x888888);
-        mat.emissiveIntensity = 0.9;
+        mat.emissiveIntensity = 1.15;
         mat.metalness = 0.2;
         mat.roughness = 0.42;
         mat.transparent = true;

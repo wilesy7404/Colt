@@ -119,11 +119,16 @@ function projectSpan(cam, vw, vh) {
   return projectPoints(cam, currentCorners(), vw, vh);
 }
 
+function railsMode(vw, vh) {
+  return vw < 760 && vw < vh * 1.15;
+}
+
 function safeFrame(phone, open) {
   document.body.classList.toggle('pin-layout', stage.clientWidth < 600 && mode === 'pre');
   const vw = Math.max(1, stage.clientWidth);
   const vh = Math.max(1, stage.clientHeight);
   const stageBox = stage.getBoundingClientRect();
+  const rails = railsMode(vw, vh) && !open && mode === 'pre';
   let top = phone ? 12 : 8;
   const crumbBox = crumb.getBoundingClientRect();
   const crumbBottom = crumbBox.bottom - stageBox.top;
@@ -142,7 +147,13 @@ function safeFrame(phone, open) {
   }
   if (open && phone) bottom = vh * 0.46;
   if (open && !phone) right = vw * 0.56;
-  if (!open && mode === 'pre') {
+  if (rails) {
+    const band = 64;
+    top += band;
+    bottom -= band;
+    left = 8;
+    right = vw - 8;
+  } else if (!open && mode === 'pre') {
     let col = 0;
     document.querySelectorAll('.callout').forEach((el) => { col = Math.max(col, el.offsetWidth || 0); });
     if (col < 48) col = vw < 600 ? 148 : 176;
@@ -155,7 +166,7 @@ function safeFrame(phone, open) {
     left = mid - 24;
     right = mid + 24;
   }
-  return { vw, vh, top, bottom, left, right };
+  return { vw, vh, top, bottom, left, right, rails };
 }
 
 function modelCorners() {
@@ -170,12 +181,46 @@ function modelCorners() {
   return pts;
 }
 
+function projectInto(cam, points, frame) {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  const spanX = Math.max(1, frame.right - frame.left);
+  const spanY = Math.max(1, frame.bottom - frame.top);
+  for (const corner of points) {
+    const p = corner.clone().project(cam);
+    const sx = frame.left + (p.x * 0.5 + 0.5) * spanX;
+    const sy = frame.top + (-p.y * 0.5 + 0.5) * spanY;
+    minX = Math.min(minX, sx);
+    maxX = Math.max(maxX, sx);
+    minY = Math.min(minY, sy);
+    maxY = Math.max(maxY, sy);
+  }
+  return { minX, maxX, minY, maxY, w: maxX - minX, h: maxY - minY };
+}
+
 function fitOrbit(azimuth, elevation, phone, open) {
   const frame = safeFrame(phone, open);
   const fov = phone ? 30 : 26;
+  const aspect = frameAspect(frame);
   const sphere = carSphere();
-  const dist = sphereDistance(fov, frameAspect(frame), sphere.radius);
-  const pose = orbitPose(dist, azimuth, elevation, [sphere.center.x, sphere.center.y, sphere.center.z]);
+  const center = [sphere.center.x, sphere.center.y, sphere.center.z];
+  const corners = modelCorners();
+  const wantW = frame.vw * (frame.rails ? 0.88 : 0.7);
+  const wantH = Math.max(40, (frame.bottom - frame.top) * 0.92);
+  let dist = sphereDistance(fov, aspect, sphere.radius);
+  const cam = new THREE.PerspectiveCamera(fov, aspect, 0.02, 200);
+  for (let i = 0; i < 8; i += 1) {
+    const pose = orbitPose(dist, azimuth, elevation, center);
+    cam.position.set(...pose.position);
+    cam.up.set(0, 1, 0);
+    cam.lookAt(center[0], center[1], center[2]);
+    cam.updateProjectionMatrix();
+    const box = projectInto(cam, corners, frame);
+    if (box.w > 8 && box.h > 8) dist *= Math.max(box.w / wantW, box.h / wantH);
+  }
+  const pose = orbitPose(dist, azimuth, elevation, center);
   pose.fitDistance = dist;
   window.__frame = {
     dist,
@@ -184,6 +229,7 @@ function fitOrbit(azimuth, elevation, phone, open) {
     right: frame.right,
     top: frame.top,
     bottom: frame.bottom,
+    rails: frame.rails,
   };
   return pose;
 }
@@ -254,7 +300,7 @@ function paintView() {
 }
 
 function isoView(phone, open = false) {
-  return fitOrbit(38, phone ? 42 : 32, phone, open);
+  return fitOrbit(phone ? 62 : 36, phone ? 20 : 28, phone, open);
 }
 
 function namedView(name, phone, open = false) {
@@ -953,6 +999,10 @@ async function startWebGL() {
   new ResizeObserver(resize).observe(stage);
 
   function frame() {
+    if (window.__pause) {
+      loopOn = false;
+      return;
+    }
     const dt = 0.016;
     sampleT += dt;
     const gliding = stepGlide();
@@ -971,6 +1021,10 @@ async function startWebGL() {
       for (const wheel of model.wheels) wheel.rotation.z += dt * 0.08;
     }
     paintView();
+    if (sceneBits.free) {
+      const box = projectInto(camera, modelCorners(), sceneBits.free);
+      window.__carWidth = box.w / Math.max(1, stage.clientWidth);
+    }
     if (!openId) layoutLabels(camera, model.anchors, world, ndc, forward);
     else clearLeaders();
     const layoutMoving = calloutMarks.some((item) => (
@@ -1290,7 +1344,10 @@ function layoutCallouts(camera, world, ndc, forward, rect) {
   for (const pin of systemPinMarks) pin.el.hidden = true;
   const top = Math.max(topLimit(rect, 'left'), topLimit(rect, 'right'));
   const bot = bottomLimit(rect);
+  const rails = railsMode(rect.width, rect.height);
+  document.body.classList.toggle('callout-rails', rails);
   const centerX = rect.width / 2;
+  const centerY = (top + bot) / 2;
   for (const item of calloutMarks) {
     const node = item.id === 'front-brakes'
       ? nearerAnchor('lf', 'rf', camera)
@@ -1328,27 +1385,37 @@ function layoutCallouts(camera, world, ndc, forward, rect) {
       }
     } else item.hold = 0;
     item.opacity += (item.vis - item.opacity) * 0.15;
-    const desired = item.ax < centerX ? 'left' : 'right';
+    const desired = rails ? (item.ay < centerY ? 'top' : 'bottom') : (item.ax < centerX ? 'left' : 'right');
+    const railSide = item.side === 'top' || item.side === 'bottom';
+    if (rails && !railSide) item.side = desired;
+    if (!rails && railSide) item.side = desired;
     if (item.rankAy == null) item.rankAy = item.ay;
+    if (item.rankAx == null) item.rankAx = item.ax;
     if (desired !== item.side) {
       item.sideHold = (item.sideHold || 0) + 1;
-      if (item.sideHold >= 3) {
+      if (item.sideHold >= 4) {
         item.side = desired;
         item.sideHold = 0;
       }
     } else item.sideHold = 0;
   }
-  const liveOrder = calloutMarks.slice().sort((a, b) => a.ay - b.ay || a.id.localeCompare(b.id)).map((item) => item.id).join('|');
+  const liveOrder = calloutMarks.slice().sort((a, b) => (rails ? a.ax - b.ax : a.ay - b.ay) || a.id.localeCompare(b.id)).map((item) => item.id).join('|');
   if (liveOrder !== orderSig) {
     orderHold += 1;
     if (orderHold >= 5) {
       orderSig = liveOrder;
       orderHold = 0;
-      for (const item of calloutMarks) item.rankAy = item.ay;
+      for (const item of calloutMarks) {
+        item.rankAy = item.ay;
+        item.rankAx = item.ax;
+      }
     }
   } else {
     orderHold = 0;
-    for (const item of calloutMarks) item.rankAy = item.ay;
+    for (const item of calloutMarks) {
+      item.rankAy = item.ay;
+      item.rankAx = item.ax;
+    }
   }
   const placeColumn = (rows, side) => {
     const sorted = rows.slice().sort((a, b) => a.rankAy - b.rankAy || a.id.localeCompare(b.id));
@@ -1426,8 +1493,98 @@ function uncrossColumn(rows) {
   search(0);
   rows.forEach((item, index) => { item.targetY = best[index]; });
 }
-  placeColumn(calloutMarks.filter((item) => item.side === 'left'), 'left');
-  placeColumn(calloutMarks.filter((item) => item.side === 'right'), 'right');
+  const placeRail = (rows, which) => {
+    const sorted = rows.slice().sort((a, b) => a.rankAx - b.rankAx || a.id.localeCompare(b.id));
+    if (!sorted.length) return;
+    const rowH = Math.max(40, ...sorted.map((item) => item.h || 40));
+    const frame = sceneBits && sceneBits.free;
+    const y = which === 'top'
+      ? Math.max(rowH / 2 + 2, (frame ? frame.top : top) - rowH / 2 - 6)
+      : Math.min(rect.height - rowH / 2 - 2, (frame ? frame.bottom : bot) + rowH / 2 + 6);
+    const edge = 6;
+    sorted.forEach((item) => {
+      item.column = which;
+      item.targetY = y;
+      item.targetX = Math.min(rect.width - edge - item.w / 2, Math.max(edge + item.w / 2, item.rankAx));
+      item.el.classList.toggle('top', which === 'top');
+      item.el.classList.toggle('bottom', which === 'bottom');
+      item.el.classList.remove('left', 'right');
+    });
+    for (let pass = 0; pass < 8; pass += 1) {
+      for (let i = 1; i < sorted.length; i += 1) {
+        const need = (sorted[i - 1].w + sorted[i].w) / 2 + 6;
+        if (sorted[i].targetX - sorted[i - 1].targetX < need) {
+          const mid = (sorted[i].targetX + sorted[i - 1].targetX) / 2;
+          sorted[i - 1].targetX = mid - need / 2;
+          sorted[i].targetX = mid + need / 2;
+        }
+      }
+      const first = sorted[0];
+      const last = sorted[sorted.length - 1];
+      if (first.targetX < edge + first.w / 2) {
+        const shift = edge + first.w / 2 - first.targetX;
+        for (const item of sorted) item.targetX += shift;
+      }
+      if (last.targetX > rect.width - edge - last.w / 2) {
+        const shift = last.targetX - (rect.width - edge - last.w / 2);
+        for (const item of sorted) item.targetX -= shift;
+      }
+    }
+    const railSegs = () => sorted.map((item) => ({
+      p: { x: item.targetX, y: which === 'top' ? item.targetY + item.h / 2 : item.targetY - item.h / 2 },
+      q: { x: item.ax ?? item.targetX, y: item.ay ?? item.targetY },
+    }));
+    const railCross = () => {
+      const segs = railSegs();
+      let count = 0;
+      for (let i = 0; i < segs.length; i += 1) {
+        for (let j = i + 1; j < segs.length; j += 1) {
+          if (segmentsCross(segs[i], segs[j])) count += 1;
+        }
+      }
+      return count;
+    };
+    for (let pass = 0; pass < 6 && railCross() > 0; pass += 1) {
+      let improved = false;
+      for (let i = 0; i < sorted.length && !improved; i += 1) {
+        for (let j = i + 1; j < sorted.length; j += 1) {
+          const before = railCross();
+          const ax = sorted[i].targetX;
+          sorted[i].targetX = sorted[j].targetX;
+          sorted[j].targetX = ax;
+          if (railCross() >= before) {
+            sorted[j].targetX = sorted[i].targetX;
+            sorted[i].targetX = ax;
+          } else improved = true;
+        }
+      }
+      if (!improved) break;
+    }
+  };
+  const balanceRails = () => {
+    const tops = calloutMarks.filter((item) => item.side === 'top');
+    const bots = calloutMarks.filter((item) => item.side === 'bottom');
+    while (tops.length > 4) {
+      tops.sort((a, b) => b.ay - a.ay);
+      const moved = tops.shift();
+      moved.side = 'bottom';
+      bots.push(moved);
+    }
+    while (bots.length > 4) {
+      bots.sort((a, b) => a.ay - b.ay);
+      const moved = bots.shift();
+      moved.side = 'top';
+      tops.push(moved);
+    }
+  };
+  if (rails) {
+    balanceRails();
+    placeRail(calloutMarks.filter((item) => item.side === 'top'), 'top');
+    placeRail(calloutMarks.filter((item) => item.side === 'bottom'), 'bottom');
+  } else {
+    placeColumn(calloutMarks.filter((item) => item.side === 'left'), 'left');
+    placeColumn(calloutMarks.filter((item) => item.side === 'right'), 'right');
+  }
   for (const item of calloutMarks) {
     if (item.targetY == null) continue;
     if (item.slotY == null) {
@@ -1446,8 +1603,11 @@ function uncrossColumn(rows) {
     item.el.style.top = `${item.slotY}px`;
     item.el.style.opacity = String(item.opacity);
     item.el.style.pointerEvents = item.opacity > 0.45 ? 'auto' : 'none';
-    const innerX = item.column === 'left' ? item.slotX + item.w : item.slotX - item.w;
-    const from = { x: innerX, y: item.slotY };
+    const from = item.column === 'top'
+      ? { x: item.slotX, y: item.slotY + item.h / 2 }
+      : item.column === 'bottom'
+        ? { x: item.slotX, y: item.slotY - item.h / 2 }
+        : { x: item.column === 'left' ? item.slotX + item.w : item.slotX - item.w, y: item.slotY };
     const to = { x: item.ax ?? from.x, y: item.ay ?? from.y };
     for (const node of [item.halo, item.line]) {
       node.setAttribute('x1', String(from.x));
@@ -1696,11 +1856,21 @@ function countLeaderCrossings(list) {
   return count;
 }
 
+function shortenEnd(p, q, dist) {
+  const dx = q.x - p.x;
+  const dy = q.y - p.y;
+  const len = Math.hypot(dx, dy) || 1;
+  const scale = Math.max(0, (len - dist) / len);
+  return { x: p.x + dx * scale, y: p.y + dy * scale };
+}
+
 function segmentsCross(a, b) {
-  const o1 = turn(a.p, a.q, b.p);
-  const o2 = turn(a.p, a.q, b.q);
-  const o3 = turn(b.p, b.q, a.p);
-  const o4 = turn(b.p, b.q, a.q);
+  const aq = shortenEnd(a.p, a.q, 14);
+  const bq = shortenEnd(b.p, b.q, 14);
+  const o1 = turn(a.p, aq, b.p);
+  const o2 = turn(a.p, aq, bq);
+  const o3 = turn(b.p, bq, a.p);
+  const o4 = turn(b.p, bq, aq);
   if (o1 === 0 || o2 === 0 || o3 === 0 || o4 === 0) return false;
   return o1 !== o2 && o3 !== o4;
 }
