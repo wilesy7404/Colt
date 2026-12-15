@@ -306,6 +306,8 @@ const ROUTE_ACCESS: {
   { method: 'POST', pathname: '/api/maintenance-transactions', access: 'crew' },
   { method: 'POST', pathname: '/api/maintenance-transactions/:id/commit', access: 'crew' },
   { method: 'POST', pathname: '/api/maintenance-transactions/:id/abort', access: 'crew' },
+  { method: 'POST', pathname: '/api/cars/:id/components', access: 'admin', action: 'node_create_rejected', entityType: 'vehicle_node', entity: 'components' },
+  { method: 'POST', pathname: '/api/cars/:id/components/:nodeId/kind', access: 'admin', action: 'vehicle_node_kind_rejected', entityType: 'vehicle_node', entity: 'nodeId' },
   { method: 'GET', pathname: '/api/admin/export', access: 'admin', action: 'backup_export_rejected', entityType: 'backup', entity: 'export' },
   { method: 'POST', pathname: '/api/admin/restore', access: 'admin', action: 'restore_rejected', entityType: 'backup', entity: 'restore' },
 ];
@@ -341,7 +343,7 @@ test('classified routes match buildRoutes and each admin route audits its own en
       assert.equal(response.status, 403, `${candidate.method} ${candidate.pathname}`);
       await response.json();
       const after = await api(base, adminToken, 'GET', '/api/audit-records');
-      const entityId = row.entity === 'id' ? 'missing' : row.entity;
+      const entityId = row.entity === 'id' || row.entity === 'nodeId' || row.entity === 'tagId' || row.entity === 'readingId' ? 'missing' : row.entity;
       const created = (after.body.auditRecords as { id: string; action: string; entityType: string; entityId: string }[])
         .filter((record) => !beforeIds.has(record.id));
       assert.equal(

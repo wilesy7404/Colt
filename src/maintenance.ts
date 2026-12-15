@@ -2,6 +2,7 @@ import type { Store } from './db.ts';
 import { audit } from './audit.ts';
 import type { User } from './auth.ts';
 import { assertAdmin, findUserById } from './auth.ts';
+import { seedVehicleTree } from './component-tree-migrate.ts';
 import { many, newId, nowIso, one, rethrowSqlite, withTransaction } from './db.ts';
 import { AppError } from './errors.ts';
 import { applyGenericWork, applyTopUp, ruleUsesSealedStudSet, validateGenericPayload, validateTopUpPayload } from './component-work.ts';
@@ -1484,6 +1485,7 @@ export function createVehicle(
       ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)`,
     [id, input.name.trim(), input.year, input.make, input.model, input.notes, createdAt, createdAt]);
     audit(db, { actorUserId: actor.id, action: 'vehicle_created', entityType: 'vehicle', entityId: id });
+    seedVehicleTree(db, id);
   });
   return mapVehicle(getVehicle(db, id));
 }

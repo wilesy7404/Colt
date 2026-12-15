@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { assessVehicle } from '../src/assessment.ts';
 import { getRun } from '../src/checklists.ts';
 import { migrate, openDatabase, openUnmigrated, SCHEMA_VERSION } from '../src/db.ts';
+import { migrateForTest } from './helpers.ts';
 
 function v2Database() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'maint-migrate-'));
@@ -112,7 +113,7 @@ test('a version 5 database gains the inventory tables and becomes version 7', ()
 
 test('a forced failure during the version 2 upgrade leaves the database at version 2', () => {
   const db = v2Database();
-  assert.throws(() => migrate(db, { failAt: 'after_drop_parts' }), /forced upgrade failure/);
+  assert.throws(() => migrateForTest(db, { failAt: 'after_drop_parts' }), /forced upgrade failure/);
   assert.equal(schemaVersion(db), '2');
   assert.equal(userVersion(db), 0);
   assert.equal((db.one(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'parts'`) as { name: string }).name, 'parts');
@@ -223,7 +224,7 @@ test('a migration does not rewrite a vehicle year that is already stored', () =>
 
 test('a forced failure during the version 6 upgrade leaves the database at version 5', () => {
   const db = v5Database();
-  assert.throws(() => migrate(db, { failAt: 'after_v6_categories' }), /forced upgrade failure/);
+  assert.throws(() => migrateForTest(db, { failAt: 'after_v6_categories' }), /forced upgrade failure/);
   assert.equal(schemaVersion(db), '5');
   assert.equal(userVersion(db), 5);
   assert.equal(db.one(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'component_categories'`), undefined);
@@ -239,7 +240,7 @@ test('a forced failure during the version 6 upgrade leaves the database at versi
   db.close();
 });
 
-test('a fresh database reaches schema version 8', () => {
+test('a fresh database reaches the current schema version', () => {
   const db = openDatabase(':memory:');
   assert.equal(schemaVersion(db), SCHEMA_VERSION);
   assert.equal(userVersion(db), Number(SCHEMA_VERSION));
@@ -306,7 +307,7 @@ test('a version 6 database upgrades to version 7 and a fresh database has the sa
 
 test('a forced failure during the version 7 upgrade leaves the database at version 6', () => {
   const db = v6Database();
-  assert.throws(() => migrate(db, { failAt: 'after_v7_drop_triggers' }), /forced upgrade failure/);
+  assert.throws(() => migrateForTest(db, { failAt: 'after_v7_drop_triggers' }), /forced upgrade failure/);
   assert.equal(schemaVersion(db), '6');
   assert.equal(userVersion(db), 6);
   assert.equal(db.one(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'stock_units'`), undefined);
@@ -553,7 +554,7 @@ test('a forced failure during the version 7 upgrade leaves the database at versi
     `INSERT INTO vehicles (id, name, notes, created_at, updated_at) VALUES ('veh-6', '350Z', '', ?, ?)`,
     [now, now],
   );
-  assert.throws(() => migrate(db, { failAt: 'during_v8' }), /forced upgrade failure/);
+  assert.throws(() => migrateForTest(db, { failAt: 'during_v8' }), /forced upgrade failure/);
   assert.equal(schemaVersion(db), '6');
   assert.equal(db.one(`SELECT name FROM sqlite_master WHERE name = 'top_ups'`), undefined);
   assert.equal((db.one(`SELECT name FROM vehicles WHERE id = 'veh-6'`) as { name: string }).name, '350Z');
@@ -707,7 +708,7 @@ test('a version 6 database keeps the newest in-progress run and opens defects fo
     { id: 'run-a', createdAt: '2024-03-01T00:00:00.000Z', result: 'fail' },
     { id: 'run-b', createdAt: '2024-03-02T00:00:00.000Z', result: 'pending' },
   ]);
-  assert.throws(() => migrate(rolled, { failAt: 'during_v8' }), /forced upgrade failure/);
+  assert.throws(() => migrateForTest(rolled, { failAt: 'during_v8' }), /forced upgrade failure/);
   assert.equal(schemaVersion(rolled), '6');
   assert.equal((rolled.one(`SELECT COUNT(*) AS c FROM checklist_runs WHERE status = 'in_progress'`) as { c: number }).c, 2);
   assert.equal(rolled.one(`SELECT name FROM sqlite_master WHERE name = 'top_ups'`), undefined);
@@ -811,7 +812,7 @@ test('a version 7 database keeps set rows, stud rules, and approval fields', () 
     [now, now],
   );
   rolled.run(`INSERT INTO vehicles (id, name, notes, created_at, updated_at) VALUES ('veh-7', '350Z', '', ?, ?)`, [now, now]);
-  assert.throws(() => migrate(rolled, { failAt: 'during_v8' }), /forced upgrade failure/);
+  assert.throws(() => migrateForTest(rolled, { failAt: 'during_v8' }), /forced upgrade failure/);
   assert.equal(schemaVersion(rolled), '7');
   assert.equal(rolled.one(`SELECT name FROM sqlite_master WHERE name = 'top_ups'`), undefined);
   assert.equal((rolled.one(`SELECT name FROM vehicles WHERE id = 'veh-7'`) as { name: string }).name, '350Z');

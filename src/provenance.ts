@@ -113,7 +113,12 @@ export function mapSpec(row: SpecRow) {
   };
 }
 
-/** The current row is the one nothing supersedes. created_at, then rowid, only break ties. */
+/**
+ * The current row is the one nothing supersedes. created_at, then rowid, only break ties.
+ * Before v9 a spec fork is only resolved by this tiebreak and is not prevented by the database.
+ * From v9, idx_spec_values_one_root and idx_spec_values_supersedes keep each key a single chain.
+ * The tiebreak remains as a fallback.
+ */
 const CURRENT_SPEC_ORDER = 's.created_at DESC, s.rowid DESC';
 
 const CURRENT_SPEC_SQL = `SELECT * FROM spec_values s

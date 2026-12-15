@@ -1,6 +1,6 @@
 # Component tree
 
-Status: design only. This file adds no tables, routes, seeds, or migrations. The running schema is version 8 (`SCHEMA_VERSION` in `src/db.ts`). Version 7 is the inventory ledger. Version 8 is checklist closeout, fluid top-ups, and safety-check defects.
+Status: the running schema is version 9 (`SCHEMA_VERSION` in `src/db.ts`). Version 7 is the inventory ledger. Version 8 is checklist closeout, fluid top-ups, and safety-check defects. Version 9 is the component tree. A version 8 file stays at version 8 until `npm run migrate`.
 
 The car is a 2003 Nissan 350Z. A later 3D view can tap a system and expand it. This document is the data and API contract for that tree. It does not choose a renderer, mesh, or coordinate. The software still does not certify the car.
 
@@ -31,15 +31,15 @@ Flat keys today are `component_categories.id` from `src/category-seed.ts`: `brak
 
 Readiness stays on `assessVehicle` and `worstStatus` in `src/status.ts` (`failed_inspection` > `overdue` > `due` > `unknown` > `approaching` > `not_due`). Unknown is not healthy. `GET /api/cars/:id/component-status` is a flat corner view of active installations and installed sets. The tree does not replace that calculation.
 
-## Planned v9 is not in the repo
+## Version 9 is the component tree
 
-No doc, comment, test, or schema version names a v9. The closest facts are:
+The component-tree schema is version 9, the same version named in section 4. Container tracking is not that schema and does not take a schema number. The closest container facts are:
 
 - `docs/specs/inventory.md` §5.3 and §8: one bulk container is one stock unit, states `sealed`, `opened`, `empty`, and a receive creates one sealed container. Capacity may be null. Null is unknown, not a fill volume.
 - `stock_units` has allowed those states since version 7.
 - The service does not use them for fluid. `receiveSerializedUnit` inserts only `tracking_class = 'serialized'`. A bulk top-up rejects a component id (`src/component-work.ts`). README states the gap: a committed fill records volume on the part ledger and does not record which container it came from.
 
-**Assumption, corrected against master.** `SCHEMA_VERSION` is `'8'` (`src/db.ts:9`). No migration, test, or comment names a version 9. The container behavior above is still unimplemented in the service. It does not take a schema number unless a later change adds columns. The component-tree migration is version **9**, the next integer after master. It leaves container links null.
+**Assumption, corrected against master.** Before the component-tree schema, `SCHEMA_VERSION` was `'8'`. The container behavior above is still unimplemented in the service. It does not take a schema number. The component-tree migration is version **9**. It leaves container links null.
 
 ## 1. Schema
 
@@ -111,7 +111,7 @@ CHECK (position IS NOT 'L' OR substr(stable_key, -2) = '.l')
 CHECK (position IS NOT 'R' OR substr(stable_key, -2) = '.r')
 ```
 
-A key ending in `.l` requires position `L`. A key ending in `.r` requires position `R`. Position `L` or `R` is allowed only on the matching suffix. The service repeats these CHECKs before the write and returns 400. A kind change that would fail a CHECK is refused with 400, and it writes nothing. The same route is refused with 409, and writes nothing, when the node has an active installation or an installed kit. That refusal writes no `vehicle_node_events` row and no success audit. Measurement limits, readings, and series do not depend on `kind`. When the change is allowed, the route writes a `kind` event on `vehicle_node_events` (before, after, the signed-in administrator, server time) and an audit row `vehicle_node_kind_changed` with before and after. A race-day attempt is `vehicle_node_kind_rejected`, an audited 403, entity `params.nodeId`. Both actions are in the section 14 access table.
+A key ending in `.l` requires position `L`. A key ending in `.r` requires position `R`. Position `L` or `R` is allowed only on the matching suffix. The service repeats these CHECKs before the write and returns 400. A kind change that would fail a CHECK is refused with 400, and it writes nothing. The same route is refused with 409, and writes nothing, when the node has an active installation or an installed kit. That 409 check and the kind write run inside one `BEGIN IMMEDIATE` transaction (`withTransaction`, `src/db.ts:1918-1919`). That refusal writes no `vehicle_node_events` row and no success audit. Measurement limits, readings, and series do not depend on `kind`. When the change is allowed, the route writes a `kind` event on `vehicle_node_events` (before, after, the signed-in administrator, server time) and an audit row `vehicle_node_kind_changed` with before and after. A race-day attempt is `vehicle_node_kind_rejected`, an audited 403, entity `params.nodeId`. Both actions are in the section 14 access table.
 
 **Test plan.** A hub, brake, or `sealed_stud_set` node with NULL `position` is rejected. A `stable_key` ending in `.l` or `.r` with NULL `position` is rejected. Each case fails the CHECK and is also a service 400. The parity test runs both layers against a fresh database and against a database migrated to version 9.
 
@@ -169,7 +169,7 @@ A stud corner with no set stays `no_data`, which is how a missing set is already
 
 History is the existing append-only rows, filtered by `vehicle_node_id` or by the component, kit, or part already linked to the node. The tree does not copy the ledger into a second history table.
 
-The read model unions, in time order, ordered by each row's own `seq` when it has one and otherwise by its stored timestamp:
+The read model unions, in time order, ordered by each row's own sequence column when it has one (`event_seq` on `vehicle_node_events`) and otherwise by its stored timestamp:
 
 - `installations` and `removals` (dates already on those rows)
 - `inspections`
@@ -180,7 +180,7 @@ The read model unions, in time order, ordered by each row's own `seq` when it ha
 - `node_identity_revisions`
 - `tag_events`
 - `defects`, open and resolved
-- `vehicle_node_events` for create, re-parent, fitment, retire, and `wear_type`
+- `vehicle_node_events` for create, re-parent, fitment, retire, `wear_type`, and `kind`
 
 Triggers already block delete on those tables, and block update on `stock_movements`, `stock_events`, `top_ups`, and `audit_records`. Installation status may still move from `active` to `superseded` inside a commit. That update stays. Node create, rename, re-parent, and retire write `audit_records` only.
 
@@ -190,7 +190,7 @@ A migration or other system action stores `actor_user_id` null. Domain rows that
 
 ## 4. Migration path
 
-Master is version 8 (`src/db.ts:9`). The tree upgrade is version 9. It accepts a version 8 file. Container tracking is not given a schema number on this design.
+The running schema is version 9 (`src/db.ts`). The tree upgrade is version 9. It accepts a version 8 file only through `npm run migrate`, after a backup copy. Startup does not apply it. Container tracking is not given a schema number on this design.
 
 One `withTransaction`, same shape as the version 7 upgrade (`upgradeFrom7` in `src/db.ts`). `schema_meta.schema_version` and `PRAGMA user_version` change together at the end, in `finishMigration`. A `failAt` injection throws before that write. SQLite rolls the transaction back. Tests assert the prior version, the absent new table, and unchanged prior rows, then migrate successfully. An unknown version is refused.
 
@@ -241,7 +241,7 @@ Reads require a signed-in user, same as component-status. Writes that change the
 
 | Method | Path | Who |
 | --- | --- | --- |
-| `GET` | `/api/cars/:id/components?depth=` | Any signed-in user. `depth` defaults to 1. Larger than the cap is a 400. Retired nodes are omitted unless `includeRetired=1`. Each node includes own status, rollup, tagged and untagged counts, and the installed part, component, kit, or stock unit when one exists. |
+| `GET` | `/api/cars/:id/components?depth=` | Any signed-in user. `depth` defaults to 1. Larger than the cap is a 400. Retired nodes are omitted unless `includeRetired=1`. Each node includes own status, rollup, and the installed part, component, kit, or stock unit when one exists. `taggedCount` and `untaggedCount` are not in this payload; they come with tags. |
 | `GET` | `/api/cars/:id/components/:nodeId` | The node, its rollup, and its children. |
 | `GET` | `/api/cars/:id/components/:nodeId/history` | The union in section 3. |
 | `GET` | `/api/defects?vehicleNodeId=` | Existing defect list, filtered. `GET` on the node returns the same rows. |
@@ -331,7 +331,7 @@ Verification is stored separately on `brand`, on `part_number`, and on `oem_part
 
 `users.role` is only `administrator` or `race_day` (`src/schema.sql:28`). There is no owner role. `verified_by_owner` is an administrator action. `recorded_by_user_id` is that administrator. `stated_owner_text` is the name they type. It is not a user id. `recorded_at` is server time. A client-supplied user id or timestamp is dropped.
 
-Every `verified_*` state requires `recorded_by_user_id` and `recorded_at`. `verified_by_catalog` also requires `oem_source_catalog` and `oem_source_url`. A new value never keeps a previous `verified_*` state: if `value_text` differs from the previous revision of that attribute, verification is `unverified` or `unknown`. Allowed steps are `unknown` to `unverified` when a value is stored, and `unverified` to one `verified_*` state when the value is unchanged. Going from one `verified_*` state to another is a new revision with the same value. A file load cannot set any `verified_*` value (section 11). Revisions carry `seq` and are ordered by `seq`, not `created_at`. `actor_user_id` is nullable and `system_generated` is 0 or 1, with both CHECKs from `defects` (`src/schema.sql:425-426`). Update and delete are refused.
+Every `verified_*` state requires `recorded_by_user_id` and `recorded_at`. `verified_by_catalog` also requires `oem_source_catalog` and `oem_source_url`. A new value never keeps a previous `verified_*` state: if `value_text` differs from the previous revision of that attribute, verification is `unverified` or `unknown`. Allowed steps are `unknown` to `unverified` when a value is stored, and `unverified` to one `verified_*` state when the value is unchanged. Going from one `verified_*` state to another is a new revision with the same value. A file load cannot set any `verified_*` value (section 11). Revisions carry `seq` and are ordered by `seq`, not `created_at`. `actor_user_id` is nullable and `system_generated` is 0 or 1, with both CHECKs from `defects` (`src/schema.sql:492-493`). Update and delete are refused.
 
 OEM number rule, on the revision row and again in the service before the write: a non-null `oem_part_number` requires `oem_source_catalog`, `oem_source_url`, and `oem_retrieved_at`, all non-blank. `oem_retrieved_at` is the server time of that save. The catalog's own edition date is a different fact and stays null until someone enters it. Placeholders only: number `SAMPLE-OEM-000`, catalog name `SAMPLE catalog`, URL `https://example.invalid/sample-catalog`.
 
@@ -410,7 +410,7 @@ ON tags(component_id) WHERE component_id IS NOT NULL AND retired_at IS NULL;
 
 The same partial unique index for `kit_id` and for `stock_unit_id`. A sealed stud bag is one kit, so one tag, not five. A move onto a subject that already has an active tag is a 409. The service does not retire the old tag by itself.
 
-`tag_events` is append-only: `assigned`, `moved`, `retired`. No update and no delete. `actor_user_id` is nullable and `system_generated` uses both CHECKs from `src/schema.sql:425-426`. `assigned` has one destination and no source. `moved` has a source and a different destination. `retired` has a source and no destination. `retired_at` is write-once. Retire is irreversible.
+`tag_events` is append-only: `assigned`, `moved`, `retired`. No update and no delete. `actor_user_id` is nullable and `system_generated` uses both CHECKs from `src/schema.sql:492-493`. `assigned` has one destination and no source. `moved` has a source and a different destination. `retired` has a source and no destination. `retired_at` is write-once. Retire is irreversible.
 
 One replace transaction, `BEGIN IMMEDIATE`: retire the tag on the subject and assign a different unassigned tag to that same subject. Both writes commit or neither does. Disposition on the removal (`src/schema.sql` allows `reused`, `failed`, `scrapped`, `inspected`, `retained_as_evidence`, `unknown`): `reused`, `inspected`, `failed`, `unknown`, and `retained_as_evidence` leave the tag on that component or kit. `scrapped` retires the tag in the same commit. The tag row is not deleted.
 
@@ -422,7 +422,7 @@ Assign, move, retire, and the CSV are administrator actions. A race-day user may
 
 ## 10. Counts beside the rollup
 
-Each node returns `taggedCount` and `untaggedCount`, computed on read, same as status.
+Each node will return `taggedCount` and `untaggedCount`, computed on read, same as status, once tags exist. This schema does not return those counts yet.
 
 The count is over physical subjects installed on live nodes in the subtree: `components`, sealed `kits`, and `stock_units`. A node with no physical subject is neither tagged nor untagged. Tagged means an active tag (`retired_at` null). Untagged means a subject with no active tag.
 
@@ -544,7 +544,7 @@ An administrator can correct a mistyped reading. The correction is a new row wit
 
 **Breach.** Any single non-superseded reading in the current series at or below `min_usable_value` is `needs_action` immediately, including while the part is still collecting data and including when that reading is also stale. Breach wins over stale. The rate is used only for miles left. It is not required to call the failure. A computed percent at or below 0 is `needs_action` whenever `min_usable_value` is set.
 
-**Series.** A reading belongs to the series that started at the latest install event or unit-change event at or before that reading. Boundary events are ordered by a monotonic integer on `vehicle_node_events`: an `event_seq` column, or the rowid if that column is the sequence. Text ids are not the tiebreak. The latest boundary is the one with the greatest `event_seq` among events whose server `created_at` is less than or equal to the reading's `created_at`. `seq` on a reading orders readings only. It does not place a reading in a series. Membership is that boundary event. It is not decided by whether the reading's unit equals some other unit. A unit change from a to b and back to a is three series. Limits and thresholds apply only inside the series they were entered on. A replacement is a new install and starts a new series. That boundary is intended. The part shows `no_data` until an administrator enters limits for the new part, or confirms that the previous limits carry over. Carry-over is never automatic.
+**Series.** A reading belongs to the series that started at the latest install event or unit-change event at or before that reading. Install and replacement both write `vehicle_node_events.event_type` `install` (a replacement is a new install). A measurement unit change writes `event_type` `unit_change`. Those two event types are the series boundaries. Boundary events are ordered by `event_seq`, a monotonic integer on `vehicle_node_events`. Text ids are not the tiebreak. The latest boundary is the one with the greatest `event_seq` among events whose server `created_at` is less than or equal to the reading's `created_at`. `seq` on a reading orders readings only. It does not place a reading in a series. Membership is that boundary event. It is not decided by whether the reading's unit equals some other unit. A unit change from a to b and back to a is three series. Limits and thresholds apply only inside the series they were entered on. A replacement is a new install and starts a new series. That boundary is intended. The part shows `no_data` until an administrator enters limits for the new part, or confirms that the previous limits carry over. Carry-over is never automatic.
 
 Carry-over inserts new append-only `measurement_limits` and `measurement_thresholds` revisions in the new series. They copy the prior series' values and use the same unit as that prior series. The row records the signed-in administrator and server time. It is refused with 409, and writes nothing, after a unit change or when the prior series has no limits. A refused carry-over does not write a success audit. The success audit action is `measurement_limits_carried_over`. A race-day attempt stays `measurement_limit_carry_rejected`, an audited 403, before the body is read.
 
@@ -566,11 +566,11 @@ Fresh means not superseded and not stale. Older readings remain available for a 
 
 ## 14. Review constraints
 
-**History rows.** `node_identity_revisions`, `tag_events`, and `vehicle_node_events` store `actor_user_id` nullable and `system_generated` with both CHECKs on `defects` (`src/schema.sql:425-426`) and `checklist_run_events` (`src/schema.sql:519-520`). Triggers refuse `UPDATE` and `DELETE`. The `data/local` loader writes a null actor and `system_generated` 1. Fitment changes and re-parents insert `vehicle_node_events` (`fitment` or `reparent`) with `seq`. Latest is `ORDER BY seq`, not `created_at`.
+**History rows.** `node_identity_revisions`, `tag_events`, and `vehicle_node_events` store `actor_user_id` nullable and `system_generated` with both CHECKs on `defects` (`src/schema.sql:492-493`) and `checklist_run_events` (`src/schema.sql:586-587`). Triggers refuse `UPDATE` and `DELETE`. The `data/local` loader writes a null actor and `system_generated` 1. Fitment changes, re-parents, and kind changes insert `vehicle_node_events` (`fitment`, `reparent`, or `kind`) with `event_seq`. Latest is `ORDER BY event_seq`, not `created_at`.
 
-**Backup.** New tables join `BACKUP_TABLES` and `INSERT_ORDER` (`src/backup.ts:9-71`). Parents first: `catalog_nodes`, then `vehicle_nodes`, then events, revisions, tags, readings, and limits. `validateSnapshot` rejects a backup whose `schemaVersion` is not the running version (`src/backup.ts:189-190`). A version 8 file will not restore after the upgrade. Take a new backup immediately after migrating. After the inserts, and before triggers return, the restore walks `parent_id` for cycles and depth, and bumps `tag_counters`, because `dropTriggers` has removed those checks (`src/backup.ts:148-158`).
+**Backup.** New tables join `BACKUP_TABLES` and `INSERT_ORDER` (`src/backup.ts:10-76`). Parents first: `catalog_nodes`, then `vehicle_nodes`, then events, revisions, tags, readings, and limits. `validateSnapshot` rejects a backup whose `schemaVersion` is not the running version (`src/backup.ts:197-198`). A version 8 file will not restore after the upgrade. Take a new backup immediately after migrating. After the inserts, and before triggers return, the restore walks `parent_id` for cycles and depth, and bumps `tag_counters`, because `dropTriggers` has removed those checks (`src/backup.ts:154-166`).
 
-**Routes.** `route()` stores `admin.action`, `entityType`, and `entity` (`src/app.ts:879-893`). A crew call on an admin route is audited by `auditCrewForbidden` (`src/app.ts:895-906`). `adminEntityId` (`src/app.ts:859-861`) returns `params.id` only when `entity` is `'id'`. These routes use `:nodeId`, `:tagId`, or `:readingId`. The helper has to return `params[admin.entity]` for those names. Until it does, a refusal would record the literal word `nodeId` instead of the id in the path. The access-table test (`test/permissions.test.ts`, the expected route list near line 275 and the `entityId` check near line 343) compares each route's `entity` with that list and, for `entity === 'id'`, expects the id `missing`. Adding these routes means that expected list and those expected ids have to include `nodeId`, `tagId`, and `readingId`. Today's gate still reads the body before the handler (`src/app.ts:114-131`). Every new POST checks the role before the body is read and before any id is loaded. The label file is `GET /api/admin/tags/label-export.csv`.
+**Routes.** `route()` stores `admin.action`, `entityType`, and `entity` (`src/app.ts:993-1007`). A crew call on an admin route is audited by `auditCrewForbidden` (`src/app.ts:1009-1019`). `adminEntityId` (`src/app.ts:972-976`) returns `params[admin.entity]` when that name is a path param, including `nodeId`, `tagId`, and `readingId`, and for `entity === 'id'` still falls back to `params.key`. The access-table test (`test/permissions.test.ts`, the expected route list near line 309 and the `entityId` check near line 346) compares each route's `entity` with that list and, for `id`, `nodeId`, `tagId`, and `readingId`, expects the id `missing`. Routes marked `rejectBeforeBody` check the role before the body is parsed (`src/app.ts:122-131`). Other admin routes still read the body before the handler (`src/app.ts:132-149`). The kind route's 409 check and its write run inside one `BEGIN IMMEDIATE` transaction. The label file is `GET /api/admin/tags/label-export.csv`.
 
 | Method and path | action | entityType | entity param | audited id |
 | --- | --- | --- | --- | --- |
@@ -634,7 +634,7 @@ Pit and check still require a signed-in user before the body is parsed. A missin
 
 ## Limitations
 
-- This branch is a design note. Schema version 8 is unchanged. `data/local/` is not gitignored by this commit.
+- Schema version 9 is the component tree. A version 8 file stays at version 8 until `npm run migrate`. `data/local/` is not gitignored by the design note; the repository gitignore does ignore `data/local/`.
 - Rollup `ok` and a green parent are not a statement that the car is safe to race. `removed`, `not_fitted`, and `replaced` are never shown as `ok`.
 - The sample tree and the section 8 build are fictional. They must not be loaded as this car.
 - Part numbers and brands in this file are placeholders (`SAMPLE-OEM-000`, `SAMPLE-BRAND`, `SAMPLE-PN-000`). No interval, torque, capacity, or maintenance date is in the sample. The seeded stud rule and lug-nut spec value stay where they are.

@@ -295,6 +295,71 @@ CREATE TABLE components (
   updated_at TEXT NOT NULL
 );
 
+-- One row per place on one car. parent_id is the only parent. kind is required by CHECK
+-- (a NULL CHECK would pass in SQLite). Corner kinds and .l/.r keys use IS / IS NOT.
+CREATE TABLE vehicle_nodes (
+  id TEXT PRIMARY KEY,
+  vehicle_id TEXT NOT NULL REFERENCES vehicles(id),
+  parent_id TEXT REFERENCES vehicle_nodes(id),
+  stable_key TEXT NOT NULL,
+  kind TEXT,
+  position TEXT,
+  display_name TEXT NOT NULL,
+  category_id TEXT REFERENCES component_categories(id),
+  catalog_node_id TEXT,
+  fitment TEXT NOT NULL DEFAULT 'unknown' CHECK (
+    fitment IN ('oem_fitted', 'replaced', 'added', 'removed', 'not_fitted', 'unknown')
+  ),
+  wear_type TEXT NOT NULL DEFAULT 'unset' CHECK (
+    wear_type IN ('measured', 'mileage', 'inspection', 'unset')
+  ),
+  replaced_by_node_id TEXT REFERENCES vehicle_nodes(id),
+  retired_at TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE (vehicle_id, stable_key),
+  CHECK (parent_id IS NULL OR parent_id != id),
+  CHECK (fitment != 'replaced' OR replaced_by_node_id IS NOT NULL),
+  CHECK (position IS NULL OR position IN ('LF', 'RF', 'LR', 'RR', 'L', 'R')),
+  CHECK (
+    kind IS NOT NULL
+    AND kind IN (
+      'system', 'assembly', 'slot', 'fluid', 'hub', 'brake', 'sealed_stud_set', 'other'
+    )
+  ),
+  CHECK (
+    kind NOT IN ('hub', 'sealed_stud_set', 'brake')
+    OR (position IS NOT NULL AND position IN ('LF', 'RF', 'LR', 'RR'))
+  ),
+  CHECK (substr(stable_key, -2) != '.l' OR position IS 'L'),
+  CHECK (substr(stable_key, -2) != '.r' OR position IS 'R'),
+  CHECK (position IS NOT 'L' OR substr(stable_key, -2) = '.l'),
+  CHECK (position IS NOT 'R' OR substr(stable_key, -2) = '.r')
+);
+
+CREATE INDEX idx_vehicle_nodes_parent ON vehicle_nodes(parent_id);
+CREATE INDEX idx_vehicle_nodes_vehicle ON vehicle_nodes(vehicle_id);
+
+-- Append-only. event_seq is the only order. A system row has a null actor.
+CREATE TABLE vehicle_node_events (
+  id TEXT PRIMARY KEY,
+  vehicle_node_id TEXT NOT NULL REFERENCES vehicle_nodes(id),
+  event_type TEXT NOT NULL CHECK (
+    event_type IN (
+      'create', 'reparent', 'fitment', 'retire', 'wear_type', 'kind', 'install', 'unit_change'
+    )
+  ),
+  event_seq INTEGER NOT NULL UNIQUE CHECK (event_seq >= 1),
+  actor_user_id TEXT REFERENCES users(id),
+  system_generated INTEGER NOT NULL DEFAULT 0 CHECK (system_generated IN (0, 1)),
+  before_json TEXT,
+  after_json TEXT,
+  created_at TEXT NOT NULL,
+  CHECK (actor_user_id IS NOT NULL OR system_generated = 1),
+  CHECK (system_generated = 0 OR actor_user_id IS NULL)
+);
+
+CREATE INDEX idx_vehicle_node_events_node ON vehicle_node_events(vehicle_node_id, event_seq);
+
 CREATE TABLE installations (
   id TEXT PRIMARY KEY,
   component_id TEXT REFERENCES components(id),
@@ -312,6 +377,8 @@ CREATE TABLE installations (
   status TEXT NOT NULL CHECK (status IN ('active', 'superseded')),
   maintenance_transaction_id TEXT NOT NULL REFERENCES maintenance_transactions(id),
   created_at TEXT NOT NULL,
+  vehicle_node_id TEXT REFERENCES vehicle_nodes(id),
+  legacy_position INTEGER NOT NULL DEFAULT 0 CHECK (legacy_position IN (0, 1)),
   CHECK (component_id IS NOT NULL OR kit_id IS NOT NULL)
 );
 
@@ -558,5 +625,7 @@ CREATE INDEX idx_inspections_rule ON inspections(rule_id, vehicle_id);
 CREATE INDEX idx_top_ups_part ON top_ups(part_id);
 CREATE INDEX idx_checklist_run_events_run ON checklist_run_events(run_id);
 CREATE UNIQUE INDEX idx_defects_idempotency_key ON defects(idempotency_key) WHERE idempotency_key IS NOT NULL;
+CREATE UNIQUE INDEX idx_spec_values_supersedes ON spec_values(supersedes_id) WHERE supersedes_id IS NOT NULL;
+CREATE UNIQUE INDEX idx_spec_values_one_root ON spec_values(value_key) WHERE supersedes_id IS NULL;
 
-INSERT INTO schema_meta (key, value) VALUES ('schema_version', '8');
+INSERT INTO schema_meta (key, value) VALUES ('schema_version', '9');

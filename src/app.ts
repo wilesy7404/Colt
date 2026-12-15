@@ -6,6 +6,13 @@ import { fileURLToPath } from 'node:url';
 import { audit } from './audit.ts';
 import { assessVehicle } from './assessment.ts';
 import { componentStatus } from './component-status.ts';
+import {
+  changeNodeKind,
+  createVehicleNode,
+  getComponentNode,
+  listComponentTree,
+  readDepth,
+} from './component-tree.ts';
 import { changePassword, createUser, listUsers, login, logout, requireUser, userFromToken, type User } from './auth.ts';
 import { exportSnapshot, restoreSnapshot, type Snapshot } from './backup.ts';
 import { createCategory, listCategories } from './categories.ts';
@@ -95,7 +102,7 @@ type Route = {
   pattern: RegExp;
   keys: string[];
   handler: Handler;
-  admin?: { action: string; entityType?: string; entity: string; message?: string };
+  admin?: { action: string; entityType?: string; entity: string; message?: string; rejectBeforeBody?: boolean };
 };
 
 export function createApp(db: Store): http.Server {
@@ -112,6 +119,21 @@ export function createApp(db: Store): http.Server {
       if (!match) throw new AppError(404, 'That API route does not exist.', 'not_found');
       const user = userFromToken(db, bearer(req));
       const limit = url.pathname === '/api/admin/restore' ? 20_000_000 : 1_000_000;
+      if (match.route.admin?.rejectBeforeBody) {
+        if (!user || !user.active) {
+          await discardBody(req, limit);
+          throw new AppError(401, 'Sign in is required.', 'unauthorized');
+        }
+        if (user.role !== 'administrator') {
+          try {
+            await discardBody(req, limit);
+          } catch (error) {
+            if (isAppError(error) && error.status === 413) auditCrewForbidden(db, user, match.route, match.params);
+            throw error;
+          }
+          auditCrewForbidden(db, user, match.route, match.params);
+        }
+      }
       if (match.route.admin && user && user.role !== 'administrator') {
         let text: string | null;
         try {
@@ -237,6 +259,71 @@ export function buildRoutes(): Route[] {
     route('GET', '/api/cars/:id/component-status', ({ db, res, user, params }) => {
       requireUser(user);
       send(res, 200, componentStatus(db, params.id));
+    }),
+    route('GET', '/api/cars/:id/components', ({ db, res, user, url, params }) => {
+      requireUser(user);
+      const depth = readDepth(url.searchParams.get('depth'));
+      const includeRetired = url.searchParams.get('includeRetired') === '1';
+      send(res, 200, listComponentTree(db, params.id, depth, includeRetired));
+    }),
+    route('GET', '/api/cars/:id/components/:nodeId', ({ db, res, user, url, params }) => {
+      requireUser(user);
+      const includeRetired = url.searchParams.get('includeRetired') === '1';
+      send(res, 200, getComponentNode(db, params.id, params.nodeId, includeRetired));
+    }),
+    route('POST', '/api/cars/:id/components', ({ db, res, user, body, params }) => {
+      const actor = rejectUnlessAdmin(
+        db,
+        user,
+        'node_create_rejected',
+        'vehicle_node',
+        'components',
+        'Only an administrator can add a component-tree node.',
+      );
+      const obj = asObject(body);
+      const allowed = new Set(['stableKey', 'kind', 'displayName', 'position', 'parentId', 'categoryId']);
+      for (const key of Object.keys(obj)) {
+        if (!allowed.has(key)) throw new AppError(400, `${key} is not a create field.`, 'validation');
+      }
+      const position = obj.position === undefined || obj.position === null ? null : reqString(obj, 'position');
+      const parentId = obj.parentId === undefined || obj.parentId === null ? null : reqString(obj, 'parentId');
+      const categoryId = obj.categoryId === undefined || obj.categoryId === null ? null : reqString(obj, 'categoryId');
+      const result = createVehicleNode(db, actor, params.id, {
+        stableKey: reqString(obj, 'stableKey'),
+        kind: reqString(obj, 'kind'),
+        displayName: reqString(obj, 'displayName'),
+        position,
+        parentId,
+        categoryId,
+      });
+      send(res, result.created ? 201 : 200, { node: result.node });
+    }, {
+      action: 'node_create_rejected',
+      entityType: 'vehicle_node',
+      entity: 'components',
+      message: 'Only an administrator can add a component-tree node.',
+      rejectBeforeBody: true,
+    }),
+    route('POST', '/api/cars/:id/components/:nodeId/kind', ({ db, res, user, body, params }) => {
+      const actor = rejectUnlessAdmin(
+        db,
+        user,
+        'vehicle_node_kind_rejected',
+        'vehicle_node',
+        params.nodeId,
+        'Only an administrator can change a component kind.',
+      );
+      const obj = asObject(body);
+      for (const key of Object.keys(obj)) {
+        if (key !== 'kind') throw new AppError(400, 'Only kind can be changed on this route.', 'validation');
+      }
+      send(res, 200, { node: changeNodeKind(db, actor, params.id, params.nodeId, obj.kind) });
+    }, {
+      action: 'vehicle_node_kind_rejected',
+      entityType: 'vehicle_node',
+      entity: 'nodeId',
+      message: 'Only an administrator can change a component kind.',
+      rejectBeforeBody: true,
     }),
     route('GET', '/api/users', ({ db, res, user }) => {
       const actor = requireUser(user);
@@ -888,6 +975,7 @@ function rejectUnlessAdmin(
 }
 
 function adminEntityId(admin: { entity: string }, params: Record<string, string>): string {
+  if (Object.prototype.hasOwnProperty.call(params, admin.entity)) return params[admin.entity];
   if (admin.entity === 'id') return params.id ?? params.key ?? admin.entity;
   return admin.entity;
 }
@@ -911,7 +999,7 @@ function route(
   method: string,
   pathname: string,
   handler: Handler,
-  admin?: { action: string; entityType?: string; entity: string; message?: string },
+  admin?: { action: string; entityType?: string; entity: string; message?: string; rejectBeforeBody?: boolean },
 ): Route {
   const keys: string[] = [];
   const pattern = new RegExp(
