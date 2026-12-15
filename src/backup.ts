@@ -240,6 +240,16 @@ export function validateSnapshot(snapshot: Snapshot): void {
       throw new AppError(400, `Backup is missing table ${name}.`, 'backup');
     }
   }
+  const allowed = new Set<string>(required);
+  for (const name of Object.keys(snapshot.tables)) {
+    if (!allowed.has(name)) {
+      throw new AppError(
+        400,
+        `Backup has an unexpected table ${name}. Restore was not applied. Nothing was written.`,
+        'backup',
+      );
+    }
+  }
   const actual = checksumTables(snapshot.tables);
   if (actual !== snapshot.checksum) {
     throw new AppError(400, 'Backup checksum did not match. Restore was not applied.', 'backup_checksum');

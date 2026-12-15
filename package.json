@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/server.ts",
-    "test": "node --disable-warning=ExperimentalWarning --test --test-reporter=spec test/*.test.ts",
+    "test": "NODE_ENV=test node --disable-warning=ExperimentalWarning --test --test-reporter=spec test/*.test.ts",
     "backup:export": "node --disable-warning=ExperimentalWarning src/backup-cli.ts export",
     "backup:restore": "node --disable-warning=ExperimentalWarning src/backup-cli.ts restore",
     "password": "node --disable-warning=ExperimentalWarning src/password-cli.ts",

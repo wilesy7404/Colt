@@ -45,6 +45,18 @@ export class SqliteStore implements Store {
   }
 }
 
+type SqliteOpenObserver = (dbPath: string, readOnly: boolean) => void;
+
+let sqliteOpenObserver: SqliteOpenObserver | undefined;
+
+/** Records open mode for tests. Ignored unless NODE_ENV is test. */
+export function setSqliteOpenObserverForTest(observer: SqliteOpenObserver | undefined): void {
+  if (process.env.NODE_ENV !== 'test') return;
+  sqliteOpenObserver = observer;
+}
+
 export function openSqlite(dbPath: string, options?: { readOnly?: boolean }): SqliteStore {
-  return new SqliteStore(new DatabaseSync(dbPath, { readOnly: options?.readOnly === true }));
+  const readOnly = options?.readOnly === true;
+  if (process.env.NODE_ENV === 'test') sqliteOpenObserver?.(dbPath, readOnly);
+  return new SqliteStore(new DatabaseSync(dbPath, { readOnly }));
 }
