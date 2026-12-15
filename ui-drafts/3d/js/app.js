@@ -10,6 +10,11 @@ import { DOT, LEGEND, PANEL_FOOTER, PARTS, openItemsLine, partById } from './vie
 
 const GLIDE_MS = cameraPresets.glideMs;
 
+function directionFrom(azimuth, elevation) {
+  const pose = orbitPose(1, azimuth, elevation, [0, 0, 0]);
+  return new THREE.Vector3(...pose.position);
+}
+
 function orbitPose(dist, azimuthDeg, elevationDeg, target) {
   const az = (azimuthDeg * Math.PI) / 180;
   const el = (elevationDeg * Math.PI) / 180;
@@ -181,6 +186,25 @@ function modelCorners() {
   return pts;
 }
 
+function projectCanvas(cam, points) {
+  const vw = Math.max(1, stage.clientWidth);
+  const vh = Math.max(1, stage.clientHeight);
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const corner of points) {
+    const p = corner.clone().project(cam);
+    const sx = (p.x * 0.5 + 0.5) * vw;
+    const sy = (-p.y * 0.5 + 0.5) * vh;
+    minX = Math.min(minX, sx);
+    maxX = Math.max(maxX, sx);
+    minY = Math.min(minY, sy);
+    maxY = Math.max(maxY, sy);
+  }
+  return { minX, maxX, minY, maxY, w: maxX - minX, h: maxY - minY };
+}
+
 function projectInto(cam, points, frame) {
   let minX = Infinity;
   let maxX = -Infinity;
@@ -235,43 +259,126 @@ function fitOrbit(azimuth, elevation, phone, open) {
 }
 
 let holdFrame = true;
+let dragging = false;
 
-function syncCarFrame() {
+function visibleRect() {
+  const vw = Math.max(1, stage.clientWidth);
+  const vh = Math.max(1, stage.clientHeight);
+  const stageBox = stage.getBoundingClientRect();
+  let top = 8;
+  const crumbBox = crumb.getBoundingClientRect();
+  const crumbBottom = crumbBox.bottom - stageBox.top;
+  if (crumbBottom > 0 && crumbBottom < vh * 0.4) top = Math.max(top, crumbBottom + 8);
+  let bottom = vh - 8;
+  let left = 8;
+  let right = vw - 8;
+  const panelOpen = panel.classList.contains('open');
+  if (panelOpen && vw >= 800) {
+    const box = panel.getBoundingClientRect();
+    const edge = box.left - stageBox.left;
+    if (edge > vw * 0.35 && edge < vw) right = Math.min(right, edge - 8);
+  }
+  if (!panelOpen || vw < 800) {
+    for (const id of ['cams', 'open-items', 'hint']) {
+      const el = document.getElementById(id);
+      if (!el || el.hidden) continue;
+      const box = el.getBoundingClientRect();
+      const y = box.top - stageBox.top;
+      if (y > 40 && y < vh) bottom = Math.min(bottom, y - 8);
+    }
+  }
+  if (panelOpen && vw < 800) bottom = Math.min(bottom, vh * 0.46);
+  if (bottom < top + 80) bottom = vh - 8;
+  if (right < left + 80) right = Math.min(vw - 8, left + 80);
+  return { vw, vh, top, bottom, left, right };
+}
+
+function sphereFitDistance(fovDeg, visible, radius) {
+  const v = (fovDeg * Math.PI) / 180;
+  const aspect = visible.vw / visible.vh;
+  const halfH = Math.atan(Math.tan(v / 2) * aspect);
+  const widthFrac = Math.max(0.25, (visible.right - visible.left) / visible.vw);
+  const heightFrac = Math.max(0.25, (visible.bottom - visible.top) / visible.vh);
+  const fitV = Math.atan(Math.tan(v / 2) * heightFrac);
+  const fitH = Math.atan(Math.tan(halfH) * widthFrac);
+  return Math.max(radius / Math.sin(fitV), radius / Math.sin(fitH)) * 1.08;
+}
+
+function aimVisible(camera, visible) {
+  const goalX = (visible.left + visible.right) / 2;
+  const goalY = (visible.top + visible.bottom) / 2;
+  let ox = 0;
+  let oy = 0;
+  camera.aspect = visible.vw / visible.vh;
+  for (let i = 0; i < 8; i += 1) {
+    camera.setViewOffset(visible.vw, visible.vh, ox, oy, visible.vw, visible.vh);
+    const box = projectCanvas(camera, modelCorners());
+    const ex = (box.minX + box.maxX) / 2 - goalX;
+    const ey = (box.minY + box.maxY) / 2 - goalY;
+    ox += ex * 0.85;
+    oy += ey * 0.85;
+    if (Math.abs(ex) < 1 && Math.abs(ey) < 1) break;
+  }
+}
+
+function frameCar(dir) {
   if (!sceneBits) return;
   const { camera, controls } = sceneBits;
-  if (!holdFrame) {
-    sceneBits.free = null;
-    camera.clearViewOffset();
-    camera.aspect = Math.max(1, stage.clientWidth) / Math.max(1, stage.clientHeight);
-    camera.updateProjectionMatrix();
+  const visible = visibleRect();
+  sceneBits.free = visible;
+  const sphere = carSphere();
+  const direction = dir && dir.lengthSq() > 1e-6
+    ? dir.clone().normalize()
+    : camera.position.clone().sub(sphere.center).normalize();
+  if (direction.lengthSq() < 1e-6) direction.set(0.7, 0.35, 0.8).normalize();
+  camera.fov = visible.vw < 800 ? 30 : 26;
+  let dist = sphereFitDistance(camera.fov, visible, sphere.radius);
+  controls.target.copy(sphere.center);
+  camera.up.set(0, 1, 0);
+  const visW = Math.max(40, visible.right - visible.left);
+  const visH = Math.max(40, visible.bottom - visible.top);
+  for (let i = 0; i < 6; i += 1) {
+    camera.position.copy(sphere.center).add(direction.clone().multiplyScalar(dist));
+    camera.lookAt(sphere.center);
+    aimVisible(camera, visible);
+    const box = projectCanvas(camera, modelCorners());
+    const scale = Math.max(box.w / (visW * 0.88), box.h / (visH * 0.9));
+    if (!Number.isFinite(scale) || scale <= 0) break;
+    dist *= scale;
+    if (Math.abs(scale - 1) < 0.04) break;
+  }
+  camera.position.copy(sphere.center).add(direction.clone().multiplyScalar(dist));
+  camera.lookAt(sphere.center);
+  aimVisible(camera, visible);
+  controls.minDistance = dist * 0.98;
+  controls.maxDistance = dist * 2.3;
+  window.__fitDistance = dist;
+  window.__frame = visible;
+}
+
+function syncCarFrame() {
+  if (!sceneBits || !holdFrame) {
+    if (sceneBits) {
+      sceneBits.camera.clearViewOffset();
+      sceneBits.camera.aspect = Math.max(1, stage.clientWidth) / Math.max(1, stage.clientHeight);
+      sceneBits.camera.updateProjectionMatrix();
+    }
     return;
   }
-  const phone = stage.clientWidth < 800;
-  const frame = safeFrame(phone, Boolean(openId));
-  sceneBits.free = frame;
-  camera.clearViewOffset();
-  camera.fov = phone ? 30 : 26;
-  camera.aspect = frameAspect(frame);
-  camera.updateProjectionMatrix();
-  const dist = sphereDistance(camera.fov, camera.aspect, carSphere().radius);
-  controls.minDistance = dist * 0.98;
-  controls.maxDistance = dist * 2.15;
-  window.__fitDistance = dist;
-  const offset = camera.position.clone().sub(controls.target);
-  const current = Math.max(0.001, offset.length());
-  const clamped = Math.min(controls.maxDistance, Math.max(controls.minDistance, current));
-  if (Math.abs(clamped - current) > 0.02) {
-    offset.setLength(clamped);
-    camera.position.copy(controls.target).add(offset);
+  const { camera, controls } = sceneBits;
+  const visible = visibleRect();
+  sceneBits.free = visible;
+  if (!dragging && !glide) {
+    const sphere = carSphere();
+    const offset = camera.position.clone().sub(sphere.center);
+    const dist = Math.max(controls.minDistance || 1, offset.length());
+    if (offset.lengthSq() > 1e-6) {
+      controls.target.copy(sphere.center);
+      camera.position.copy(sphere.center).add(offset.normalize().multiplyScalar(dist));
+      camera.lookAt(sphere.center);
+    }
   }
-  const key = [frame.left, frame.right, frame.top, frame.bottom].map((n) => Math.round(n)).join(':');
-  if (viewName !== 'custom' && !glide && key !== sceneBits.frameKey) {
-    const fitted = viewName === 'iso' ? isoView(phone, Boolean(openId)) : namedView(viewName, phone, Boolean(openId));
-    applyPose(viewPose(fitted));
-    controls.minDistance = fitted.fitDistance * 0.98;
-    controls.maxDistance = fitted.fitDistance * 2.15;
-    sceneBits.frameKey = key;
-  }
+  aimVisible(camera, visible);
 }
 
 function paintView() {
@@ -279,23 +386,8 @@ function paintView() {
   const pr = renderer.getPixelRatio();
   const w = Math.max(1, Math.round(stage.clientWidth * pr));
   const h = Math.max(1, Math.round(stage.clientHeight * pr));
-  const frame = holdFrame ? sceneBits.free : null;
-  renderer.setScissorTest(true);
-  if (!frame) {
-    renderer.setViewport(0, 0, w, h);
-    renderer.setScissor(0, 0, w, h);
-    renderer.render(scene, camera);
-    return;
-  }
+  renderer.setScissorTest(false);
   renderer.setViewport(0, 0, w, h);
-  renderer.setScissor(0, 0, w, h);
-  renderer.clear(true, true, true);
-  const x = Math.max(0, Math.round(frame.left * pr));
-  const y = Math.max(0, Math.round((stage.clientHeight - frame.bottom) * pr));
-  const vw = Math.max(1, Math.min(w - x, Math.round((frame.right - frame.left) * pr)));
-  const vh = Math.max(1, Math.min(h - y, Math.round((frame.bottom - frame.top) * pr)));
-  renderer.setViewport(x, y, vw, vh);
-  renderer.setScissor(x, y, vw, vh);
   renderer.render(scene, camera);
 }
 
@@ -448,32 +540,56 @@ const CATEGORIES = [
 ];
 let openSystem = null;
 let lookMode = 'clear';
-let orderSig = '';
-let orderHold = 0;
+let selectedId = null;
+let hoverId = null;
+let blockHoverUntil = 0;
+const STATUS_RANK = { failed_inspection: 6, overdue: 5, due: 4, unknown: 3, approaching: 2, not_due: 1 };
+function categoryStatus(cat) {
+  let best = 'unknown';
+  for (const entry of cat.parts) {
+    const part = partById(entry.part);
+    const status = part ? part.status : 'unknown';
+    if ((STATUS_RANK[status] || 0) > (STATUS_RANK[best] || 0)) best = status;
+  }
+  return best;
+}
 const calloutMarks = CATEGORIES.map((cat) => {
+  const status = categoryStatus(cat);
   const btn = document.createElement('button');
   btn.type = 'button';
-  btn.className = `callout ${cat.column}`;
-  btn.textContent = cat.label;
-  btn.addEventListener('click', () => enterSystem(cat.id));
+  btn.className = 'float-tag';
+  const row = document.createElement('span');
+  row.className = 'tag-row';
+  const dot = document.createElement('i');
+  dot.className = `dot ${DOT[status].key}`;
+  const name = document.createElement('b');
+  name.textContent = cat.label;
+  row.append(dot, name);
+  const pills = document.createElement('span');
+  pills.className = 'pills';
+  const pill = document.createElement('span');
+  pill.className = 'pill';
+  pill.textContent = status === 'unknown' ? 'No data' : `${cat.parts.length} parts`;
+  pills.append(pill);
+  const stem = document.createElement('span');
+  stem.className = 'stem';
+  stem.append(document.createElement('i'));
+  btn.append(row, pills, stem);
+  btn.addEventListener('click', (event) => {
+    event.stopPropagation();
+    selectCategory(cat.id);
+  });
+  btn.addEventListener('pointerenter', (event) => {
+    if (!mouseHover(event)) return;
+    setHover(cat.id);
+  });
+  btn.addEventListener('pointerleave', (event) => {
+    if (event.pointerType && event.pointerType !== 'mouse') return;
+    if (hoverId === cat.id) setHover(null);
+  });
   labels.append(btn);
-  const halo = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-  halo.setAttribute('stroke', '#ffffff');
-  halo.setAttribute('stroke-width', '4');
-  halo.setAttribute('stroke-linecap', 'round');
-  const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-  line.setAttribute('stroke', '#E10600');
-  line.setAttribute('stroke-width', '1.5');
-  line.setAttribute('stroke-linecap', 'round');
-  const ring = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-  ring.setAttribute('r', '5');
-  ring.setAttribute('fill', '#ffffff');
-  const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-  dot.setAttribute('r', '3');
-  dot.setAttribute('fill', '#E10600');
-  leaders.append(halo, line, ring, dot);
   return {
-    ...cat, el: btn, halo, line, ring, dot, ax: null, ay: null, opacity: 1, vis: 1, hold: 0, side: cat.column, rank: 0,
+    ...cat, el: btn, sx: null, sy: null, opacity: 1, want: 1, hidden: false, depth: 0,
   };
 });
 const systemPinMarks = [];
@@ -686,11 +802,9 @@ function onCameraClick(event) {
   if (!btn || openId || !sceneBits) return;
   viewName = btn.dataset.view;
   autoOn = false;
-  const framed = namedView(viewName, phoneLayout());
-  const pose = viewPose(framed);
-  pose.viewName = viewName;
-  lockFit(framed);
-  glideTo(pose);
+  glide = null;
+  const view = presetById(viewName);
+  frameCar(directionFrom(view.azimuth, view.elevation));
   paintCams();
   kick();
 }
@@ -931,46 +1045,64 @@ async function startWebGL() {
       triangles: renderer.info.render.triangles,
     };
   };
-  const opening = isoView(stage.clientWidth < 800);
-  applyPose(viewPose(opening));
-  lockFit(opening);
+  const phoneOpen = stage.clientWidth < 800;
+  frameCar(directionFrom(phoneOpen ? 62 : 36, phoneOpen ? 20 : 28));
   controls.update();
   paintCams();
 
   const raycaster = new THREE.Raycaster();
   const pointer = new THREE.Vector2();
   let down = null;
+  let hoverPoint = null;
+  function categoryAt(clientX, clientY) {
+    const box = canvas.getBoundingClientRect();
+    pointer.x = ((clientX - box.left) / box.width) * 2 - 1;
+    pointer.y = -((clientY - box.top) / box.height) * 2 + 1;
+    raycaster.setFromCamera(pointer, camera);
+    const hits = raycaster.intersectObject(model.group, true);
+    for (const hit of hits) {
+      let obj = hit.object;
+      while (obj) {
+        if (obj.userData && obj.userData.category) return obj.userData.category;
+        obj = obj.parent;
+      }
+    }
+    return null;
+  }
   canvas.addEventListener('pointerdown', (event) => {
     down = { x: event.clientX, y: event.clientY };
   });
   canvas.addEventListener('pointerup', (event) => {
+    if (event.pointerType !== 'mouse') blockHoverUntil = performance.now() + 700;
     if (!down) return;
     const dx = event.clientX - down.x;
     const dy = event.clientY - down.y;
     down = null;
     if (dx * dx + dy * dy > 64) return;
-    const rect = canvas.getBoundingClientRect();
-    pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
-    pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
-    raycaster.setFromCamera(pointer, camera);
-    const hits = raycaster.intersectObject(model.group, true);
-    if (hits.length === 0) return;
-    const picked = pickZone(model.group, model.zones, hits[0].point);
-    if (sceneBits.editAnchors) {
-      const point = picked.local.toArray().map((value) => Math.round(value * 1000) / 1000);
-      console.log('anchor point', point);
-      modelNote.hidden = false;
-      modelNote.textContent = point.join(', ');
-      return;
-    }
-    if (picked.zone) openPart(picked.zone.part);
+    const category = categoryAt(event.clientX, event.clientY);
+    if (sceneBits.editAnchors) return;
+    if (category) selectCategory(category);
+    else clearSelection();
+  });
+  canvas.addEventListener('pointermove', (event) => {
+    if (!mouseHover(event)) return;
+    hoverPoint = { x: event.clientX, y: event.clientY };
+  });
+  canvas.addEventListener('pointerleave', (event) => {
+    if (event.pointerType && event.pointerType !== 'mouse') return;
+    hoverPoint = null;
+    setHover(null);
   });
   controls.addEventListener('start', () => {
+    dragging = true;
     glide = null;
     viewName = 'custom';
     autoOn = false;
     paintCams();
     kick();
+  });
+  controls.addEventListener('end', () => {
+    dragging = false;
   });
   controls.addEventListener('change', () => {
     syncCarFrame();
@@ -984,19 +1116,17 @@ async function startWebGL() {
   let sampleT = 0;
 
   function resize() {
-    const width = Math.max(1, stage.clientWidth);
-    const height = Math.max(1, stage.clientHeight);
-    camera.aspect = width / height;
-    camera.fov = width < 800 ? 30 : 26;
-    if (viewName === 'iso' && !openId && !glide) applyPose(viewPose(isoView(width < 800, false)));
-    sceneBits.frameKey = '';
-    syncCarFrame();
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(width, height, false);
+    renderer.setSize(Math.max(1, stage.clientWidth), Math.max(1, stage.clientHeight), false);
+    const phone = stage.clientWidth < 800;
+    if (viewName === 'iso' && !glide) frameCar(directionFrom(phone ? 62 : 36, phone ? 20 : 28));
+    else frameCar(camera.position.clone().sub(carSphere().center));
     kick();
   }
   resize();
   new ResizeObserver(resize).observe(stage);
+  window.addEventListener('orientationchange', () => resize());
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', () => resize());
 
   function frame() {
     if (window.__pause) {
@@ -1020,10 +1150,25 @@ async function startWebGL() {
     if (busy && !reduceMotion) {
       for (const wheel of model.wheels) wheel.rotation.z += dt * 0.08;
     }
+    if (hoverPoint && performance.now() >= blockHoverUntil) {
+      setHover(categoryAt(hoverPoint.x, hoverPoint.y));
+      hoverPoint = null;
+    }
     paintView();
-    if (sceneBits.free) {
-      const box = projectInto(camera, modelCorners(), sceneBits.free);
+    {
+      const box = projectCanvas(camera, modelCorners());
+      const visible = sceneBits.free || visibleRect();
       window.__carWidth = box.w / Math.max(1, stage.clientWidth);
+      window.__center = {
+        carX: (box.minX + box.maxX) / 2,
+        carY: (box.minY + box.maxY) / 2,
+        viewX: stage.clientWidth / 2,
+        viewY: stage.clientHeight / 2,
+        visibleX: (visible.left + visible.right) / 2,
+        visibleY: (visible.top + visible.bottom) / 2,
+        width: box.w,
+        height: box.h,
+      };
     }
     if (!openId) layoutLabels(camera, model.anchors, world, ndc, forward);
     else clearLeaders();
@@ -1060,11 +1205,7 @@ async function startWebGL() {
     glide = null;
     viewName = 'custom';
     holdFrame = true;
-    const fitted = fitOrbit(azimuth, elevation == null ? 24 : elevation, stage.clientWidth < 800, false);
-    applyPose(viewPose(fitted));
-    controls.minDistance = fitted.fitDistance * 0.98;
-    controls.maxDistance = fitted.fitDistance * 2.15;
-    syncCarFrame();
+    frameCar(directionFrom(azimuth, elevation == null ? 20 : elevation));
     kick();
   };
   window.__holdFrame = (on) => {
@@ -1319,12 +1460,55 @@ function lockFit(view) {
   window.__fitDistance = view.fitDistance;
 }
 
+function mouseHover(event) {
+  if (performance.now() < blockHoverUntil) return false;
+  if (event && event.pointerType && event.pointerType !== 'mouse') return false;
+  return window.matchMedia('(hover: hover) and (pointer: fine)').matches || (event && event.pointerType === 'mouse');
+}
+
+function refreshFocus() {
+  if (sceneBits) applyLook(THREE, sceneBits.model.group, lookMode, { selected: selectedId, hovered: hoverId });
+  for (const item of calloutMarks) {
+    item.el.classList.toggle('is-selected', item.id === selectedId);
+    item.el.classList.toggle('is-hover', item.id === hoverId && item.id !== selectedId);
+  }
+}
+
+function selectCategory(id) {
+  if (selectedId === id) {
+    selectedId = null;
+    hoverId = null;
+    if (openSystem) leaveSystem();
+    refreshFocus();
+    return;
+  }
+  selectedId = id;
+  hoverId = null;
+  enterSystem(id);
+  refreshFocus();
+}
+
+function clearSelection() {
+  if (!selectedId && !openSystem && !hoverId) return;
+  selectedId = null;
+  hoverId = null;
+  if (openSystem) leaveSystem();
+  refreshFocus();
+}
+
+function setHover(id) {
+  const next = id && id !== selectedId ? id : null;
+  if (next === hoverId) return;
+  hoverId = next;
+  refreshFocus();
+}
+
 function setLook(modeName) {
   lookMode = modeName === 'highlight' ? 'highlight' : 'clear';
   for (const node of document.querySelectorAll('#look button')) {
     node.setAttribute('aria-pressed', String(node.dataset.look === lookMode));
   }
-  if (sceneBits) applyLook(THREE, sceneBits.model.group, lookMode);
+  refreshFocus();
   kick();
 }
 
@@ -1342,305 +1526,86 @@ function nearerAnchor(a, b, camera) {
 
 function layoutCallouts(camera, world, ndc, forward, rect) {
   for (const pin of systemPinMarks) pin.el.hidden = true;
-  const top = Math.max(topLimit(rect, 'left'), topLimit(rect, 'right'));
-  const bot = bottomLimit(rect);
-  const rails = railsMode(rect.width, rect.height);
-  document.body.classList.toggle('callout-rails', rails);
-  const centerX = rect.width / 2;
-  const centerY = (top + bot) / 2;
+  camera.getWorldDirection(forward);
+  const stageW = Math.max(1, stage.clientWidth);
+  const stageH = Math.max(1, stage.clientHeight);
+  const placed = [];
   for (const item of calloutMarks) {
-    const node = item.id === 'front-brakes'
-      ? nearerAnchor('lf', 'rf', camera)
-      : item.id === 'rear-brakes'
-        ? nearerAnchor('lr', 'rr', camera)
-        : anchorNode(item.id);
-    item.el.hidden = false;
-    const width = item.el.offsetWidth || 120;
-    const height = item.el.offsetHeight || 40;
-    item.w = width;
-    item.h = height;
+    const node = anchorNode(item.id);
     if (!node) {
-      item.vis = 0;
+      item.want = 0;
       continue;
     }
     node.getWorldPosition(world);
-    const behindCam = world.clone().sub(camera.position).dot(forward) <= 0.08;
+    world.y += 0.16;
+    const behind = world.clone().sub(camera.position).dot(forward) <= 0.05;
     ndc.copy(world).project(camera);
-    const projected = ndcToStage(ndc);
-    const tx = projected.x;
-    const ty = projected.y;
-    if (item.ax == null) {
-      item.ax = tx;
-      item.ay = ty;
+    const tx = (ndc.x * 0.5 + 0.5) * stageW;
+    const ty = (-ndc.y * 0.5 + 0.5) * stageH;
+    if (item.sx == null) {
+      item.sx = tx;
+      item.sy = ty;
     } else {
-      item.ax += (tx - item.ax) * 0.22;
-      item.ay += (ty - item.ay) * 0.22;
+      item.sx += (tx - item.sx) * 0.45;
+      item.sy += (ty - item.sy) * 0.45;
     }
-    const want = behindCam || ndc.z > 1 || ndc.z < -1 ? 0 : 1;
-    if (want !== item.vis) {
-      item.hold += 1;
-      if (item.hold >= 8) {
-        item.vis = want;
-        item.hold = 0;
-      }
-    } else item.hold = 0;
-    item.opacity += (item.vis - item.opacity) * 0.15;
-    const desired = rails ? (item.ay < centerY ? 'top' : 'bottom') : (item.ax < centerX ? 'left' : 'right');
-    const railSide = item.side === 'top' || item.side === 'bottom';
-    if (rails && !railSide) item.side = desired;
-    if (!rails && railSide) item.side = desired;
-    if (item.rankAy == null) item.rankAy = item.ay;
-    if (item.rankAx == null) item.rankAx = item.ax;
-    if (desired !== item.side) {
-      item.sideHold = (item.sideHold || 0) + 1;
-      if (item.sideHold >= 4) {
-        item.side = desired;
-        item.sideHold = 0;
-      }
-    } else item.sideHold = 0;
+    const x = Math.round(item.sx);
+    const y = Math.round(item.sy);
+    item.el.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, calc(-100% - 12px))`;
+    const width = item.el.offsetWidth || 96;
+    const height = item.el.offsetHeight || 40;
+    item.w = width;
+    item.h = height;
+    item.depth = world.distanceTo(camera.position);
+    const occluded = behind || ndc.z < -1 || ndc.z > 1 || tagOccluded(camera, world);
+    item.rect = { left: x - width / 2, right: x + width / 2, top: y - height - 12, bottom: y };
+    item.occluded = selectedId && item.id !== selectedId ? true : (item.id === selectedId ? (behind || ndc.z < -1 || ndc.z > 1) : occluded);
+    placed.push(item);
   }
-  const liveOrder = calloutMarks.slice().sort((a, b) => (rails ? a.ax - b.ax : a.ay - b.ay) || a.id.localeCompare(b.id)).map((item) => item.id).join('|');
-  if (liveOrder !== orderSig) {
-    orderHold += 1;
-    if (orderHold >= 5) {
-      orderSig = liveOrder;
-      orderHold = 0;
-      for (const item of calloutMarks) {
-        item.rankAy = item.ay;
-        item.rankAx = item.ax;
-      }
-    }
-  } else {
-    orderHold = 0;
-    for (const item of calloutMarks) {
-      item.rankAy = item.ay;
-      item.rankAx = item.ax;
-    }
-  }
-  const placeColumn = (rows, side) => {
-    const sorted = rows.slice().sort((a, b) => a.rankAy - b.rankAy || a.id.localeCompare(b.id));
-    for (const item of sorted) {
-      item.column = side;
-      item.targetX = side === 'left' ? 8 : rect.width - 8;
-      item.targetY = Math.min(bot - item.h / 2, Math.max(top + item.h / 2, item.rankAy));
-      item.el.classList.toggle('left', side === 'left');
-      item.el.classList.toggle('right', side !== 'left');
-    }
-    for (let pass = 0; pass < 8; pass += 1) {
-      for (let i = 1; i < sorted.length; i += 1) {
-        const prev = sorted[i - 1];
-        const item = sorted[i];
-        const gap = (prev.h + item.h) / 2 + 8;
-        if (item.targetY - prev.targetY < gap) {
-          const mid = (prev.targetY + item.targetY) / 2;
-          prev.targetY = mid - gap / 2;
-          item.targetY = mid + gap / 2;
+  placed.sort((a, b) => a.depth - b.depth);
+  const owners = [];
+  for (const item of placed) {
+    let blocked = item.occluded;
+    const pad = item.hidden ? 8 : 0;
+    if (!blocked) {
+      for (const other of owners) {
+        if (rectsOverlap(item.rect, other.rect, pad)) {
+          blocked = true;
+          break;
         }
       }
-      if (!sorted.length) break;
-      const first = sorted[0];
-      const last = sorted[sorted.length - 1];
-      if (first.targetY < top + first.h / 2) {
-        const shift = top + first.h / 2 - first.targetY;
-        for (const item of sorted) item.targetY += shift;
-      }
-      if (last.targetY > bot - last.h / 2) {
-        const shift = last.targetY - (bot - last.h / 2);
-        for (const item of sorted) item.targetY -= shift;
-      }
     }
-    uncrossColumn(sorted);
-  };
-function uncrossColumn(rows) {
-  if (rows.length < 2) return;
-  const segmentCount = () => {
-    const segs = rows.map((item) => ({
-      p: { x: item.column === 'left' ? item.targetX + item.w : item.targetX - item.w, y: item.targetY },
-      q: { x: item.ax ?? 0, y: item.ay ?? 0 },
-    }));
-    let count = 0;
-    for (let i = 0; i < segs.length; i += 1) {
-      for (let j = i + 1; j < segs.length; j += 1) {
-        if (segmentsCross(segs[i], segs[j])) count += 1;
-      }
-    }
-    return count;
-  };
-  const slots = rows.map((item) => item.targetY);
-  let best = slots.slice();
-  let bestCount = segmentCount();
-  const used = new Array(rows.length).fill(false);
-  const current = new Array(rows.length);
-  const search = (n) => {
-    if (n === rows.length) {
-      const count = segmentCount();
-      if (count < bestCount) {
-        bestCount = count;
-        best = rows.map((item) => item.targetY);
-      }
-      return;
-    }
-    for (let i = 0; i < slots.length; i += 1) {
-      if (used[i]) continue;
-      used[i] = true;
-      rows[n].targetY = slots[i];
-      current[n] = slots[i];
-      search(n + 1);
-      used[i] = false;
-    }
-  };
-  if (bestCount === 0 || rows.length > 5) return;
-  search(0);
-  rows.forEach((item, index) => { item.targetY = best[index]; });
-}
-  const placeRail = (rows, which) => {
-    const sorted = rows.slice().sort((a, b) => a.rankAx - b.rankAx || a.id.localeCompare(b.id));
-    if (!sorted.length) return;
-    const rowH = Math.max(40, ...sorted.map((item) => item.h || 40));
-    const frame = sceneBits && sceneBits.free;
-    const y = which === 'top'
-      ? Math.max(rowH / 2 + 2, (frame ? frame.top : top) - rowH / 2 - 6)
-      : Math.min(rect.height - rowH / 2 - 2, (frame ? frame.bottom : bot) + rowH / 2 + 6);
-    const edge = 6;
-    sorted.forEach((item) => {
-      item.column = which;
-      item.targetY = y;
-      item.targetX = Math.min(rect.width - edge - item.w / 2, Math.max(edge + item.w / 2, item.rankAx));
-      item.el.classList.toggle('top', which === 'top');
-      item.el.classList.toggle('bottom', which === 'bottom');
-      item.el.classList.remove('left', 'right');
-    });
-    for (let pass = 0; pass < 8; pass += 1) {
-      for (let i = 1; i < sorted.length; i += 1) {
-        const need = (sorted[i - 1].w + sorted[i].w) / 2 + 6;
-        if (sorted[i].targetX - sorted[i - 1].targetX < need) {
-          const mid = (sorted[i].targetX + sorted[i - 1].targetX) / 2;
-          sorted[i - 1].targetX = mid - need / 2;
-          sorted[i].targetX = mid + need / 2;
-        }
-      }
-      const first = sorted[0];
-      const last = sorted[sorted.length - 1];
-      if (first.targetX < edge + first.w / 2) {
-        const shift = edge + first.w / 2 - first.targetX;
-        for (const item of sorted) item.targetX += shift;
-      }
-      if (last.targetX > rect.width - edge - last.w / 2) {
-        const shift = last.targetX - (rect.width - edge - last.w / 2);
-        for (const item of sorted) item.targetX -= shift;
-      }
-    }
-    const railSegs = () => sorted.map((item) => ({
-      p: { x: item.targetX, y: which === 'top' ? item.targetY + item.h / 2 : item.targetY - item.h / 2 },
-      q: { x: item.ax ?? item.targetX, y: item.ay ?? item.targetY },
-    }));
-    const railCross = () => {
-      const segs = railSegs();
-      let count = 0;
-      for (let i = 0; i < segs.length; i += 1) {
-        for (let j = i + 1; j < segs.length; j += 1) {
-          if (segmentsCross(segs[i], segs[j])) count += 1;
-        }
-      }
-      return count;
-    };
-    for (let pass = 0; pass < 6 && railCross() > 0; pass += 1) {
-      let improved = false;
-      for (let i = 0; i < sorted.length && !improved; i += 1) {
-        for (let j = i + 1; j < sorted.length; j += 1) {
-          const before = railCross();
-          const ax = sorted[i].targetX;
-          sorted[i].targetX = sorted[j].targetX;
-          sorted[j].targetX = ax;
-          if (railCross() >= before) {
-            sorted[j].targetX = sorted[i].targetX;
-            sorted[i].targetX = ax;
-          } else improved = true;
-        }
-      }
-      if (!improved) break;
-    }
-  };
-  const balanceRails = () => {
-    const tops = calloutMarks.filter((item) => item.side === 'top');
-    const bots = calloutMarks.filter((item) => item.side === 'bottom');
-    while (tops.length > 4) {
-      tops.sort((a, b) => b.ay - a.ay);
-      const moved = tops.shift();
-      moved.side = 'bottom';
-      bots.push(moved);
-    }
-    while (bots.length > 4) {
-      bots.sort((a, b) => a.ay - b.ay);
-      const moved = bots.shift();
-      moved.side = 'top';
-      tops.push(moved);
-    }
-  };
-  if (rails) {
-    balanceRails();
-    placeRail(calloutMarks.filter((item) => item.side === 'top'), 'top');
-    placeRail(calloutMarks.filter((item) => item.side === 'bottom'), 'bottom');
-  } else {
-    placeColumn(calloutMarks.filter((item) => item.side === 'left'), 'left');
-    placeColumn(calloutMarks.filter((item) => item.side === 'right'), 'right');
-  }
-  for (const item of calloutMarks) {
-    if (item.targetY == null) continue;
-    if (item.slotY == null) {
-      item.slotY = item.targetY;
-      item.slotX = item.targetX;
-    } else {
-      const ease = Math.abs(item.targetX - item.slotX) > 80 ? 0.55 : 0.28;
-      item.slotY += (item.targetY - item.slotY) * ease;
-      item.slotX += (item.targetX - item.slotX) * ease;
-    }
-  }
-  const drawn = [];
-  let crossings = 0;
-  for (const item of calloutMarks) {
-    item.el.style.left = `${item.slotX}px`;
-    item.el.style.top = `${item.slotY}px`;
+    item.hidden = blocked;
+    item.want = blocked ? 0 : 1;
+    if (!blocked) owners.push(item);
+    const step = 0.016 / 0.15;
+    const delta = item.want - item.opacity;
+    item.opacity += Math.sign(delta) * Math.min(Math.abs(delta), step);
     item.el.style.opacity = String(item.opacity);
-    item.el.style.pointerEvents = item.opacity > 0.45 ? 'auto' : 'none';
-    const from = item.column === 'top'
-      ? { x: item.slotX, y: item.slotY + item.h / 2 }
-      : item.column === 'bottom'
-        ? { x: item.slotX, y: item.slotY - item.h / 2 }
-        : { x: item.column === 'left' ? item.slotX + item.w : item.slotX - item.w, y: item.slotY };
-    const to = { x: item.ax ?? from.x, y: item.ay ?? from.y };
-    for (const node of [item.halo, item.line]) {
-      node.setAttribute('x1', String(from.x));
-      node.setAttribute('y1', String(from.y));
-      node.setAttribute('x2', String(to.x));
-      node.setAttribute('y2', String(to.y));
-      node.setAttribute('opacity', String(item.opacity));
-    }
-    item.ring.setAttribute('cx', String(to.x));
-    item.ring.setAttribute('cy', String(to.y));
-    item.dot.setAttribute('cx', String(to.x));
-    item.dot.setAttribute('cy', String(to.y));
-    item.ring.setAttribute('opacity', String(item.opacity));
-    item.dot.setAttribute('opacity', String(item.opacity));
-    item.from = from;
-    item.to = to;
-    if (item.opacity > 0.4) drawn.push(item);
+    item.el.style.pointerEvents = item.opacity > 0.55 && !item.hidden ? 'auto' : 'none';
   }
-  for (let i = 0; i < drawn.length; i += 1) {
-    for (let j = i + 1; j < drawn.length; j += 1) {
-      if (segmentsCross({ p: drawn[i].from, q: drawn[i].to }, { p: drawn[j].from, q: drawn[j].to })) crossings += 1;
-    }
-  }
-  window.__leaderCrossings = crossings;
   window.__calloutState = calloutMarks.map((item) => ({
     id: item.id,
-    x: Math.round(item.slotX || 0),
-    y: Math.round(item.slotY || 0),
-    ax: Math.round(item.ax || 0),
-    ay: Math.round(item.ay || 0),
+    x: Math.round(item.sx || 0),
+    y: Math.round(item.sy || 0),
     opacity: Number((item.opacity || 0).toFixed(3)),
-    side: item.side,
+    hidden: Boolean(item.hidden),
   }));
+  window.__leaderCrossings = 0;
+}
+
+function rectsOverlap(a, b, pad) {
+  return a.left - pad < b.right + pad && a.right + pad > b.left - pad && a.top - pad < b.bottom + pad && a.bottom + pad > b.top - pad;
+}
+
+function tagOccluded(camera, point) {
+  const center = carSphere().center;
+  const toCam = camera.position.clone().sub(center);
+  const toAnchor = point.clone().sub(center);
+  toCam.y = 0;
+  toAnchor.y = 0;
+  if (toAnchor.length() > 0.45 && toCam.dot(toAnchor) < -0.05) return true;
+  return false;
 }
 
 function segmentHitsBox(a, b, box) {
@@ -1658,13 +1623,7 @@ function segmentHitsBox(a, b, box) {
 }
 
 function layoutSystemPins(camera, world, ndc, forward, rect) {
-  for (const item of calloutMarks) {
-    item.el.hidden = true;
-    item.halo.setAttribute('opacity', '0');
-    item.line.setAttribute('opacity', '0');
-    item.ring.setAttribute('opacity', '0');
-    item.dot.setAttribute('opacity', '0');
-  }
+  for (const item of calloutMarks) item.el.hidden = item.id !== selectedId;
   const active = new Set((CATEGORIES.find((item) => item.id === openSystem) || { parts: [] }).parts.map((item) => item.part));
   for (const chip of chipHost.children) chip.hidden = !active.has(chip.dataset.part);
   for (const pin of systemPinMarks) {
@@ -1719,6 +1678,8 @@ function layoutLabels(camera, anchors, world, ndc, forward) {
     for (const item of readouts) item.el.hidden = true;
     for (const pin of pinMarks) pin.el.hidden = true;
     bayBtn.hidden = true;
+    document.body.classList.add('callout-layout');
+    layoutCallouts(camera, world, ndc, forward, rect);
     layoutSystemPins(camera, world, ndc, forward, rect);
     clearLeaders();
     return;

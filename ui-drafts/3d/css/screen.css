@@ -177,7 +177,77 @@ body.callout-rails .callout {
 }
 body.callout-layout .tag,
 body.callout-layout .pin,
-body.callout-layout .chips { display: none !important; }
+body.callout-layout .chips,
+body.callout-layout #leaders { display: none !important; }
+.float-tag {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-height: 36px;
+  min-width: 40px;
+  padding: 7px 10px 7px 8px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: #fff;
+  color: #3a3a3a;
+  box-shadow: 0 6px 16px rgba(17, 17, 17, 0.14);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.15;
+  text-align: left;
+  pointer-events: auto;
+  will-change: transform;
+  transform: translate3d(0, 0, 0) translate(-50%, calc(-100% - 12px));
+}
+.float-tag .tag-row { display: flex; align-items: center; gap: 6px; }
+.float-tag .tag-row b { font-size: 13px; font-weight: 700; letter-spacing: 0; }
+.float-tag .pills { display: flex; gap: 4px; }
+.float-tag .pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #f0f0f0;
+  color: #8a8a8a;
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.float-tag .stem {
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  width: 2px;
+  height: 10px;
+  background: #d5d5d5;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.float-tag .stem i {
+  position: absolute;
+  left: 50%;
+  bottom: -3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #bdbdbd;
+  transform: translateX(-50%);
+}
+.float-tag.is-selected {
+  background: #E10600;
+  color: #fff;
+  border-color: #E10600;
+}
+.float-tag.is-selected .pill { background: rgba(255, 255, 255, 0.22); color: #fff; }
+.float-tag.is-selected .dot { background: #fff; }
+.float-tag.is-selected .stem,
+.float-tag.is-selected .stem i { background: #E10600; }
+.float-tag.is-hover { border-color: #FF6B63; }
+.float-tag.is-hover .stem,
+.float-tag.is-hover .stem i { background: #FF6B63; }
 body.system-layout .callout { display: none !important; }
 body.system-layout .pin.system { display: grid; color: #E10600; }
 body.system-layout .pin.system[hidden] { display: none !important; }

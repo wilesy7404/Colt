@@ -545,8 +545,10 @@ function rearFaceX(THREE, root) {
   return box.min.x;
 }
 
-export function applyLook(THREE, root, mode) {
+export function applyLook(THREE, root, mode, focus = {}) {
   const highlight = mode === 'highlight';
+  const selected = focus.selected || null;
+  const hovered = focus.hovered && focus.hovered !== selected ? focus.hovered : null;
   const shell = root.userData.shellMat;
   if (shell) {
     shell.uniforms.uOpacity.value = highlight ? 0.5 : (root.userData.shellClearOpacity ?? 0.3);
@@ -558,8 +560,31 @@ export function applyLook(THREE, root, mode) {
   root.traverse((obj) => {
     if (!obj.isMesh || !obj.userData.system || !obj.material || !obj.material.emissive) return;
     const system = obj.userData.system;
+    const category = obj.userData.category || system;
     if (!obj.userData.baseMat) obj.userData.baseMat = obj.material;
-    if (highlight) {
+    const hot = category === selected ? 'select' : (category === hovered ? 'hover' : '');
+    if (hot) {
+      const mats = root.userData.focusMats || (root.userData.focusMats = {});
+      const key = `${category}:${hot}`;
+      if (!mats[key]) {
+        mats[key] = obj.userData.baseMat.clone();
+        mats[key].transparent = true;
+        mats[key].opacity = 1;
+        mats[key].depthTest = false;
+        mats[key].depthWrite = false;
+        if (hot === 'select') {
+          mats[key].color.set(0x2a2a2a);
+          mats[key].emissive.set(0xe10600);
+          mats[key].emissiveIntensity = 1.05;
+        } else {
+          mats[key].color.set(0x5a5a5a);
+          mats[key].emissive.set(0xff6b63);
+          mats[key].emissiveIntensity = 0.48;
+        }
+      }
+      obj.material = mats[key];
+      obj.renderOrder = 5;
+    } else if (highlight) {
       let mat = lookMats[system];
       if (!mat) {
         mat = obj.userData.baseMat.clone();
@@ -581,9 +606,15 @@ export function applyLook(THREE, root, mode) {
       obj.renderOrder = 0;
     }
   });
-  if (highlight && !root.userData.outlines) buildLookOutlines(THREE, root);
+  if ((highlight || selected || hovered) && !root.userData.outlines) buildLookOutlines(THREE, root);
   const outlines = root.userData.outlines || {};
-  for (const lines of Object.values(outlines)) lines.visible = highlight;
+  for (const [key, lines] of Object.entries(outlines)) {
+    const hot = key === selected ? 'select' : (key === hovered ? 'hover' : '');
+    lines.visible = Boolean(hot) || highlight;
+    if (hot === 'select') lines.material.color.set(0xe10600);
+    else if (hot === 'hover') lines.material.color.set(0xff6b63);
+    else lines.material.color.set(0x2a3036);
+  }
 }
 
 function buildLookOutlines(THREE, root) {
@@ -597,8 +628,9 @@ function buildLookOutlines(THREE, root) {
     const edges = new THREE.EdgesGeometry(geo, 28);
     const parentInv = new THREE.Matrix4().copy(root.matrixWorld).invert();
     edges.applyMatrix4(parentInv.multiply(mesh.matrixWorld));
-    if (!buckets.has(mesh.userData.system)) buckets.set(mesh.userData.system, []);
-    buckets.get(mesh.userData.system).push(edges);
+    const key = mesh.userData.category || mesh.userData.system;
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key).push(edges);
   });
   const outlines = {};
   for (const [system, geos] of buckets) {
@@ -1125,6 +1157,13 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
     const geo = obj.geometry;
     const tris = geo && (geo.index ? geo.index.count / 3 : (geo.attributes.position?.count || 0) / 3);
     obj.userData.outline = tris > 0 && tris < 2800;
+    const spot = new THREE.Vector3();
+    obj.getWorldPosition(spot);
+    const front = root.worldToLocal(spot.clone()).x >= 0;
+    if (obj.userData.system === 'suspension') obj.userData.category = front ? 'front-suspension' : 'rear-suspension';
+    else if (obj.userData.system === 'brakes') obj.userData.category = (part === 'lr' || part === 'rr' || !front) ? 'rear-brakes' : 'front-brakes';
+    else if (obj.userData.system === 'engine') obj.userData.category = 'engine';
+    else obj.userData.category = obj.userData.system;
   });
 
   const midNode = (a, b, lift) => {
@@ -1138,8 +1177,8 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
     engine: tags.engine,
     'front-suspension': midNode(tags.lf, tags.rf, 0),
     'rear-suspension': midNode(tags.lr, tags.rr, 0),
-    'front-brakes': tags.lf,
-    'rear-brakes': tags.lr,
+    'front-brakes': midNode(tags.lf, tags.rf, 0),
+    'rear-brakes': midNode(tags.lr, tags.rr, 0),
     fuel: root.getObjectByName('part-fuel'),
     exhaust: exhaust.userData.anchor,
     drivetrain: root.getObjectByName('drivetrain-trans'),
