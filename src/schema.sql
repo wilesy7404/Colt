@@ -315,6 +315,7 @@ CREATE TABLE vehicle_nodes (
   ),
   replaced_by_node_id TEXT REFERENCES vehicle_nodes(id),
   retired_at TEXT,
+  replace_at_miles REAL,
   created_at TEXT NOT NULL,
   UNIQUE (vehicle_id, stable_key),
   CHECK (parent_id IS NULL OR parent_id != id),
@@ -333,7 +334,8 @@ CREATE TABLE vehicle_nodes (
   CHECK (substr(stable_key, -2) != '.l' OR position IS 'L'),
   CHECK (substr(stable_key, -2) != '.r' OR position IS 'R'),
   CHECK (position IS NOT 'L' OR substr(stable_key, -2) = '.l'),
-  CHECK (position IS NOT 'R' OR substr(stable_key, -2) = '.r')
+  CHECK (position IS NOT 'R' OR substr(stable_key, -2) = '.r'),
+  CHECK (replace_at_miles IS NULL OR replace_at_miles >= 0)
 );
 
 CREATE INDEX idx_vehicle_nodes_parent ON vehicle_nodes(parent_id);
@@ -628,4 +630,72 @@ CREATE UNIQUE INDEX idx_defects_idempotency_key ON defects(idempotency_key) WHER
 CREATE UNIQUE INDEX idx_spec_values_supersedes ON spec_values(supersedes_id) WHERE supersedes_id IS NOT NULL;
 CREATE UNIQUE INDEX idx_spec_values_one_root ON spec_values(value_key) WHERE supersedes_id IS NULL;
 
-INSERT INTO schema_meta (key, value) VALUES ('schema_version', '9');
+-- Append-only limit revisions. new_value and min_usable_value stay null until an administrator sets them.
+-- day_max_age and mile_max_age live on this same revision. Nothing here is seeded.
+CREATE TABLE measurement_limits (
+  id TEXT PRIMARY KEY,
+  vehicle_node_id TEXT NOT NULL REFERENCES vehicle_nodes(id),
+  kind TEXT NOT NULL CHECK (length(trim(kind)) > 0),
+  unit TEXT NOT NULL CHECK (length(trim(unit)) > 0),
+  new_value REAL,
+  min_usable_value REAL,
+  day_max_age INTEGER,
+  mile_max_age REAL,
+  series_event_id TEXT NOT NULL REFERENCES vehicle_node_events(id),
+  actor_user_id TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  CHECK (day_max_age IS NULL OR (day_max_age = CAST(day_max_age AS INTEGER) AND day_max_age >= 1)),
+  CHECK (mile_max_age IS NULL OR mile_max_age > 0),
+  CHECK (new_value IS NULL OR min_usable_value IS NULL OR new_value >= min_usable_value)
+);
+
+CREATE INDEX idx_measurement_limits_node ON measurement_limits(vehicle_node_id, kind, series_event_id);
+
+-- Append-only red and amber thresholds for one node and kind. Null stays null. Nothing is seeded.
+CREATE TABLE measurement_thresholds (
+  id TEXT PRIMARY KEY,
+  vehicle_node_id TEXT NOT NULL REFERENCES vehicle_nodes(id),
+  kind TEXT NOT NULL CHECK (length(trim(kind)) > 0),
+  series_event_id TEXT NOT NULL REFERENCES vehicle_node_events(id),
+  red_percent REAL,
+  amber_percent REAL,
+  actor_user_id TEXT NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL,
+  CHECK (red_percent IS NULL OR (red_percent >= 0 AND red_percent <= 1)),
+  CHECK (amber_percent IS NULL OR (amber_percent >= 0 AND amber_percent <= 1)),
+  CHECK (red_percent IS NULL OR amber_percent IS NULL OR red_percent <= amber_percent)
+);
+
+CREATE INDEX idx_measurement_thresholds_node ON measurement_thresholds(vehicle_node_id, kind, series_event_id);
+
+-- Append-only. seq orders a node's readings. created_at does not. A correction points at the row it supersedes.
+CREATE TABLE measurement_readings (
+  id TEXT PRIMARY KEY,
+  vehicle_node_id TEXT NOT NULL REFERENCES vehicle_nodes(id),
+  kind TEXT NOT NULL CHECK (length(trim(kind)) > 0),
+  -- 10000 and 1000000 are input-sanity caps, not wear limits and not specifications.
+  value REAL NOT NULL CHECK (value >= 0 AND value <= 10000),
+  unit TEXT NOT NULL CHECK (length(trim(unit)) > 0),
+  odometer_miles REAL NOT NULL CHECK (odometer_miles >= 0 AND odometer_miles <= 1000000),
+  measured_at TEXT NOT NULL,
+  recorded_by_user_id TEXT NOT NULL REFERENCES users(id),
+  session_id TEXT REFERENCES sessions(id),
+  event_id TEXT REFERENCES events(id),
+  seq INTEGER NOT NULL CHECK (seq >= 1),
+  created_at TEXT NOT NULL,
+  supersedes_reading_id TEXT REFERENCES measurement_readings(id),
+  reason TEXT,
+  idempotency_key TEXT,
+  request_hash TEXT,
+  CHECK (supersedes_reading_id IS NULL OR supersedes_reading_id != id),
+  CHECK (supersedes_reading_id IS NULL OR length(trim(reason)) > 0),
+  CHECK (supersedes_reading_id IS NOT NULL OR reason IS NULL)
+);
+
+CREATE INDEX idx_measurement_readings_node ON measurement_readings(vehicle_node_id, seq);
+CREATE INDEX idx_measurement_readings_idempotency ON measurement_readings(idempotency_key);
+CREATE UNIQUE INDEX idx_measurement_readings_supersedes
+ON measurement_readings(supersedes_reading_id)
+WHERE supersedes_reading_id IS NOT NULL;
+
+INSERT INTO schema_meta (key, value) VALUES ('schema_version', '10');

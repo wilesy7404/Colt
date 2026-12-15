@@ -49,7 +49,7 @@ test('opening a version 8 file does not write, and names backup and migrate', ()
   assert.throws(() => openDatabase(dbPath), (error: unknown) => {
     assert.ok(error instanceof SchemaOptInRequired);
     assert.match(error.message, /schema version 8/);
-    assert.match(error.message, /schema version 9/);
+    assert.match(error.message, /schema version 10/);
     assert.match(error.message, /Nothing was changed/);
     assert.match(error.message, /backup:export/);
     assert.match(error.message, /npm run migrate -- --dry-run/);
@@ -156,7 +156,7 @@ test('backup export of a version 8 file stays version 8 and does not write the d
   } finally {
     restored.close();
   }
-  const newer = { ...snapshot, schemaVersion: '10', checksum: checksumTables(snapshot.tables) };
+  const newer = { ...snapshot, schemaVersion: '11', checksum: checksumTables(snapshot.tables) };
   const afterRestore = sha256(target);
   assert.throws(() => disasterRestore(target, newer), /newer than this build/);
   assert.equal(sha256(target), afterRestore);

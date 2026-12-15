@@ -6,6 +6,7 @@ import type { Store } from './db.ts';
 import { many, newId, nowIso, one, rethrowSqlite, withTransaction } from './db.ts';
 import { AppError } from './errors.ts';
 import { assertCatalogApprovedForConsume, getPart, mapPart, onHand } from './inventory.ts';
+import { recordInstallBoundary } from './measurements.ts';
 import { ruleUsesSealedStudSet } from './stud-rules.ts';
 
 export { ruleUsesSealedStudSet };
@@ -277,6 +278,7 @@ export function applyGenericWork(
       typeof body.notes === 'string' ? body.notes : '',
       transactionId,
       createdAt,]);
+    recordInstallBoundary(db, actor.id, vehicleId, position, part.category_id);
     db.run(`UPDATE components SET status = 'installed', updated_at = ? WHERE id = ?`, [createdAt, body.componentId]);
   }
   assertCatalogApprovedForConsume(db, part.id);

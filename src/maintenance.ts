@@ -8,6 +8,7 @@ import { AppError } from './errors.ts';
 import { applyGenericWork, applyTopUp, ruleUsesSealedStudSet, validateGenericPayload, validateTopUpPayload } from './component-work.ts';
 import { assertCatalogApprovedForConsume, getKit, getPart } from './inventory.ts';
 import { recordKitInstallEvent } from './ledger.ts';
+import { recordInstallBoundary } from './measurements.ts';
 import { assertWritableSourceType } from './provenance.ts';
 import type { RuleAction } from './status.ts';
 import { findUsageByClientRequestId, usageMatches } from './usage.ts';
@@ -888,6 +889,7 @@ function applyStudWork(
       createdAt,
     ],
   );
+  recordInstallBoundary(db, actor.id, vehicleId, corner, null);
   const consumed = db.run(
     `UPDATE kits SET status = 'consumed', consumed_at = ?, consumed_by_transaction_id = ?, updated_at = ? WHERE id = ? AND status = 'sealed'`,
   [payload.performedAt, transactionId, createdAt, payload.kitId]);

@@ -142,8 +142,8 @@ test('a version 8 seed migrates to the section 13 tree and a second migrate is a
   insertActiveInstall(db, 'LF', 'active', 'kit');
   const vehicle = vehicleId(db);
   migrate(db);
-  assert.equal(schemaVersion(db), '9');
-  assert.equal(userVersion(db), 9);
+  assert.equal(schemaVersion(db), SCHEMA_VERSION);
+  assert.equal(userVersion(db), Number(SCHEMA_VERSION));
   assert.equal((db.one('PRAGMA integrity_check') as { integrity_check: string }).integrity_check, 'ok');
   db.exec('PRAGMA foreign_keys = ON');
   assert.equal(db.many('PRAGMA foreign_key_check').length, 0);

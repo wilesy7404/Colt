@@ -49,7 +49,7 @@ const version = readSchemaVersion(database);
 const userVersion = (database.one('PRAGMA user_version') as { user_version: number }).user_version;
 const nodes = database.one("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'vehicle_nodes'");
 database.close();
-if (version !== '9' || userVersion !== 9 || !nodes) {
+if (version !== '10' || userVersion !== 10 || !nodes) {
   console.error(`production migrate stamped ${version ?? 'missing'} / user_version ${userVersion}`);
   process.exit(1);
 }

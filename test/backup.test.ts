@@ -296,6 +296,37 @@ test('export and restore round-trip every table except the new restore audit row
     reasonCode: 'fixture',
     reasonText: 'Round trip fixture only',
   });
+  const wearNode = db.one(
+    `SELECT id FROM vehicle_nodes WHERE vehicle_id = ? AND stable_key = 'front-brakes.lf.pads'`,
+    [fixture.vehicle.id],
+  ) as { id: string };
+  const wearAt = new Date().toISOString();
+  const seriesId = randomUUID();
+  db.run(
+    `INSERT INTO vehicle_node_events (
+      id, vehicle_node_id, event_type, event_seq, actor_user_id, system_generated, before_json, after_json, created_at
+    ) VALUES (?, ?, 'unit_change', (SELECT COALESCE(MAX(event_seq), 0) + 1 FROM vehicle_node_events), ?, 0, NULL, '{}', ?)`,
+    [seriesId, wearNode.id, admin.id, wearAt],
+  );
+  db.run(
+    `INSERT INTO measurement_limits (
+      id, vehicle_node_id, kind, unit, new_value, min_usable_value, day_max_age, mile_max_age,
+      series_event_id, actor_user_id, created_at
+    ) VALUES (?, ?, 'SAMPLE pad thickness', 'mm', 10, 2, 30, NULL, ?, ?, ?)`,
+    [randomUUID(), wearNode.id, seriesId, admin.id, wearAt],
+  );
+  db.run(
+    `INSERT INTO measurement_thresholds (
+      id, vehicle_node_id, kind, series_event_id, red_percent, amber_percent, actor_user_id, created_at
+    ) VALUES (?, ?, 'SAMPLE pad thickness', ?, 0.2, 0.5, ?, ?)`,
+    [randomUUID(), wearNode.id, seriesId, admin.id, wearAt],
+  );
+  db.run(
+    `INSERT INTO measurement_readings (
+      id, vehicle_node_id, kind, value, unit, odometer_miles, measured_at, recorded_by_user_id, seq, created_at
+    ) VALUES (?, ?, 'SAMPLE pad thickness', 8, 'mm', 100, ?, ?, 1, ?)`,
+    [randomUUID(), wearNode.id, wearAt, admin.id, wearAt],
+  );
   const before = exportSnapshot(db);
   for (const name of BACKUP_TABLES) {
     assert.ok(before.tables[name].length > 0, `${name} should contain a row`);

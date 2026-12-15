@@ -233,6 +233,17 @@ type InstallLink = {
   category_id: string | null;
 };
 
+function categoryMismatch(
+  db: Store,
+  row: { id: string; position: string; category_id: string | null },
+  mapped: { stableKey: string; categoryId?: string },
+): string | null {
+  if (!mapped.categoryId) return null;
+  const exists = db.one('SELECT id FROM component_categories WHERE id = ?', [mapped.categoryId]);
+  if (!exists || row.category_id === mapped.categoryId) return null;
+  return `installation ${row.id} at position ${row.position} is mapped onto ${mapped.stableKey} and must have category_id '${mapped.categoryId}' when that category row exists.`;
+}
+
 function linkInstallations(db: Store): void {
   const rows = db.many<InstallLink>(
     `SELECT i.id AS id, i.vehicle_id AS vehicle_id, i.position AS position, i.status AS status,
@@ -246,11 +257,8 @@ function linkInstallations(db: Store): void {
   for (const row of rows) {
     const mapped = INSTALL_POSITION_MAP.find((entry) => entry.position === row.position);
     if (mapped) {
-      if (mapped.categoryId && row.category_id !== mapped.categoryId) {
-        throw new Error(
-          `Refusing to migrate: installation ${row.id} at position ${row.position} is not category ${mapped.categoryId}.`,
-        );
-      }
+      const categoryProblem = categoryMismatch(db, row, mapped);
+      if (categoryProblem) throw new Error(`Refusing to migrate: ${categoryProblem}`);
       db.run(`UPDATE installations SET vehicle_node_id = ?, legacy_position = 0 WHERE id = ?`, [
         nodeIdFor(row.vehicle_id, mapped.stableKey),
         row.id,
@@ -299,9 +307,8 @@ export function migrationBlockers(db: Store): string[] {
     for (const row of rows) {
       const mapped = INSTALL_POSITION_MAP.find((entry) => entry.position === row.position);
       if (mapped) {
-        if (mapped.categoryId && row.category_id !== mapped.categoryId) {
-          problems.push(`installation ${row.id} at position ${row.position} is not category ${mapped.categoryId}.`);
-        }
+        const categoryProblem = categoryMismatch(db, row, mapped);
+        if (categoryProblem) problems.push(categoryProblem);
         continue;
       }
       if (row.status !== 'active') continue;
