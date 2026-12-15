@@ -1,6 +1,6 @@
 # Component tree
 
-Status: the running schema is version 9 (`SCHEMA_VERSION` in `src/db.ts`). Version 7 is the inventory ledger. Version 8 is checklist closeout, fluid top-ups, and safety-check defects. Version 9 is the component tree. A version 8 file stays at version 8 until `npm run migrate`.
+Status: the running schema is version 9 (`SCHEMA_VERSION` in `src/db.ts`). Version 7 is the inventory ledger. Version 8 is checklist closeout, fluid top-ups, and safety-check defects. Version 9 is the component tree. A version 8 file stays at version 8 until `npm run migrate`. Stop the server before migrating. Version 2 through 7 files still auto-upgrade to version 8 on start, and the real file's version is unconfirmed, so run the dry-run first. WAL side files (`-wal`/`-shm`) may change even on a read-only open, so judge unchanged by the main file and by its logical content. The seeded `engine.oil` node has `category_id` `engine-oil`.
 
 The car is a 2003 Nissan 350Z. A later 3D view can tap a system and expand it. This document is the data and API contract for that tree. It does not choose a renderer, mesh, or coordinate. The software still does not certify the car.
 
@@ -190,7 +190,7 @@ A migration or other system action stores `actor_user_id` null. Domain rows that
 
 ## 4. Migration path
 
-The running schema is version 9 (`src/db.ts`). The tree upgrade is version 9. It accepts a version 8 file only through `npm run migrate`, after a backup copy. Startup does not apply it. Container tracking is not given a schema number on this design.
+The running schema is version 9 (`src/db.ts`). The tree upgrade is version 9. It accepts a version 8 file only through `npm run migrate`, after a backup copy. Stop the server before migrating. Startup does not apply version 9. Version 2 through 7 files still auto-upgrade to version 8 on start, and the real file's version is unconfirmed, so run `npm run migrate -- --dry-run` first. WAL side files (`-wal`/`-shm`) may change even on a read-only open, so judge unchanged by the main file and by its logical content. Container tracking is not given a schema number on this design.
 
 One `withTransaction`, same shape as the version 7 upgrade (`upgradeFrom7` in `src/db.ts`). `schema_meta.schema_version` and `PRAGMA user_version` change together at the end, in `finishMigration`. A `failAt` injection throws before that write. SQLite rolls the transaction back. Tests assert the prior version, the absent new table, and unchanged prior rows, then migrate successfully. An unknown version is refused.
 
@@ -198,7 +198,7 @@ Parity: the existing `assertMigratedMatchesFresh` comparison of table, trigger, 
 
 No data loss means those rows stay. The upgrade does not rerun the version 7 `LF-1`…`LF-5` collapse. It does not invent intervals, dates, quantities, or part numbers.
 
-The version 9 seed is the section 13 tree, including the other side of every L row (`RF` and `RR`), one copy per vehicle. `fitment` is `unknown`. `wear_type` is `unset`. No OEM number, brand, limit, or threshold is inserted. Category rows such as `brake-pads` and `engine-oil` stay category rows. They are not tree nodes.
+The version 9 seed is the section 13 tree, including the other side of every L row (`RF` and `RR`), one copy per vehicle. `fitment` is `unknown`. `wear_type` is `unset`. No OEM number, brand, limit, or threshold is inserted. Category rows such as `brake-pads` and `engine-oil` stay category rows. They are not tree nodes. The seeded `engine.oil` node has `category_id` `engine-oil` when that category row is present.
 
 **Install position to node.** Every position string used by master's tests and seeds is listed. A string that is not in this table aborts the upgrade. The column is not left null.
 

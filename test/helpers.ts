@@ -1,5 +1,4 @@
-import { migrate, migrationHooks, type Store } from '../src/db.ts';
-import type { InjectedVehicleNode } from '../src/component-tree-migrate.ts';
+import { migrate, setMigrationHooksForTest, type MigrationHookState, type Store } from '../src/db.ts';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import { createApp } from '../src/app.ts';
@@ -8,17 +7,12 @@ import { prepareDatabase } from '../src/bootstrap.ts';
 import { approveCatalogItem, createKit, createPart } from '../src/inventory.ts';
 import { createRule, listVehicles, type StudWorkPayload } from '../src/maintenance.ts';
 
-export function migrateForTest(
-  db: Store,
-  options: { failAt?: (typeof migrationHooks)['failAt']; injectNode?: InjectedVehicleNode } = {},
-): void {
-  migrationHooks.failAt = options.failAt;
-  migrationHooks.injectNode = options.injectNode;
+export function migrateForTest(db: Store, options: MigrationHookState = {}): void {
+  setMigrationHooksForTest({ failAt: options.failAt, injectNode: options.injectNode });
   try {
     migrate(db);
   } finally {
-    migrationHooks.failAt = undefined;
-    migrationHooks.injectNode = undefined;
+    setMigrationHooksForTest({});
   }
 }
 

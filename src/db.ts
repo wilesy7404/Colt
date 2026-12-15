@@ -9,11 +9,24 @@ export type { Store } from './data/sqlite-store.ts';
 
 export const SCHEMA_VERSION = '9';
 
-/** Test-only. Production scripts never set these. Tests clear them in a finally block. */
-export const migrationHooks: {
+export type MigrationHookState = {
   failAt?: 'after_drop_parts' | 'after_v6_categories' | 'after_v7_drop_triggers' | 'during_v8' | 'during_v9';
   injectNode?: InjectedVehicleNode;
-} = {};
+};
+
+const migrationHookState: MigrationHookState = {};
+
+function activeMigrationHooks(): MigrationHookState {
+  if (process.env.NODE_ENV !== 'test') return {};
+  return migrationHookState;
+}
+
+/** Enables failure and seed injection. Ignored unless NODE_ENV is test. Production paths never read a hook that was set from outside a test. */
+export function setMigrationHooksForTest(hooks: MigrationHookState): void {
+  if (process.env.NODE_ENV !== 'test') return;
+  migrationHookState.failAt = hooks.failAt;
+  migrationHookState.injectNode = hooks.injectNode;
+}
 
 export class SchemaOptInRequired extends Error {
   readonly version: string;
@@ -31,6 +44,14 @@ export function schemaOptInMessage(version: string, olderUpgradeApplied = false)
     : `This database is schema version ${version}. This build needs schema version 9. Nothing was changed.`;
   return [
     lead,
+    '',
+    'Stop the server before migrating.',
+    '',
+    'Versions 2 through 7 still auto-upgrade to version 8 on start. The real file\'s version is unconfirmed, so run the dry-run first.',
+    '',
+    'WAL side files (-wal/-shm) may change even on a read-only open. Judge unchanged by the main file and by its logical content.',
+    '',
+    'The seeded engine.oil node has category_id \'engine-oil\'.',
     '',
     'Back up the file first:',
     '  npm run backup:export -- backup.json',
@@ -105,12 +126,17 @@ const triggersV9Sql = fs.readFileSync(new URL('./triggers-v9.sql', import.meta.u
 export function openDatabase(dbPath: string): Store {
   if (dbPath !== ':memory:' && fs.existsSync(dbPath)) refuseV9WithoutOptIn(dbPath);
   const db = openSqlite(dbPath);
-  db.exec('PRAGMA foreign_keys = ON');
-  if (dbPath !== ':memory:') {
-    db.exec('PRAGMA journal_mode = WAL');
-    db.exec('PRAGMA busy_timeout = 5000');
+  try {
+    db.exec('PRAGMA foreign_keys = ON');
+    if (dbPath !== ':memory:') {
+      db.exec('PRAGMA journal_mode = WAL');
+      db.exec('PRAGMA busy_timeout = 5000');
+    }
+    migrateInternal(db, { upgradeToV9: false });
+  } catch (error) {
+    db.close();
+    throw error;
   }
-  migrateInternal(db, { upgradeToV9: false });
   return db;
 }
 
@@ -291,7 +317,7 @@ function upgradeFrom2(db: Store, options: MigrateOptions = {}): void {
         FROM parts
       `);
       db.exec('DROP TABLE parts');
-      if (migrationHooks.failAt === 'after_drop_parts') {
+      if (activeMigrationHooks().failAt === 'after_drop_parts') {
         throw new Error('forced upgrade failure');
       }
       db.exec('ALTER TABLE parts_v3 RENAME TO parts');
@@ -390,7 +416,7 @@ function upgradeFrom5(db: Store, options: MigrateOptions = {}): void {
     `);
   }
   insertCategoryRows(db, nowIso());
-  if (migrationHooks.failAt === 'after_v6_categories') {
+  if (activeMigrationHooks().failAt === 'after_v6_categories') {
     throw new Error('forced upgrade failure');
   }
   const partColumns = db.many<{ name: string }>('PRAGMA table_info(parts)');
@@ -865,7 +891,7 @@ function upgradeFrom7(db: Store, options: MigrateOptions = {}): void {
     ON checklist_runs(close_idempotency_key)
     WHERE close_idempotency_key IS NOT NULL
   `);
-  if (migrationHooks.failAt === 'during_v8') throw new Error('forced upgrade failure');
+  if (activeMigrationHooks().failAt === 'during_v8') throw new Error('forced upgrade failure');
   rebuildSpecValues(db);
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_defects_idempotency_key
@@ -1424,8 +1450,8 @@ function finishUpgrade(db: Store, options: MigrateOptions): void {
 }
 
 function upgradeFrom8(db: Store): void {
-  migrateVehicleTree(db, schemaSql, triggersSql, triggersV9Sql, migrationHooks.injectNode);
-  if (migrationHooks.failAt === 'during_v9') throw new Error('forced upgrade failure');
+  migrateVehicleTree(db, schemaSql, triggersSql, triggersV9Sql, activeMigrationHooks().injectNode);
+  if (activeMigrationHooks().failAt === 'during_v9') throw new Error('forced upgrade failure');
 }
 
 function finishMigration(db: Store): void {
@@ -1543,7 +1569,7 @@ function upgradeFrom3(db: Store): void {
 /** Schema 7. Version 6 is the rest-of-car catalog. Inventory tables come after it. */
 function upgradeInventory(db: Store, options: MigrateOptions = {}): void {
   dropTriggers(db);
-  if (migrationHooks.failAt === 'after_v7_drop_triggers') {
+  if (activeMigrationHooks().failAt === 'after_v7_drop_triggers') {
     throw new Error('forced upgrade failure');
   }
   db.exec(`
