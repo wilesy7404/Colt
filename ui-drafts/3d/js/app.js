@@ -1632,11 +1632,7 @@ function rectsOverlap(a, b, pad) {
 }
 
 function tagOnStage(box, stageW, stageH) {
-  const w = Math.max(1, box.right - box.left);
-  const h = Math.max(1, box.bottom - box.top);
-  const ix = Math.min(box.right, stageW - 2) - Math.max(box.left, 2);
-  const iy = Math.min(box.bottom, stageH - 2) - Math.max(box.top, 2);
-  return ix > w * 0.7 && iy > h * 0.7;
+  return box.left >= 4 && box.top >= 4 && box.right <= stageW - 4 && box.bottom <= stageH - 4;
 }
 
 function farOfCenter(camera, point) {
