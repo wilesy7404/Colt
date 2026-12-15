@@ -7,10 +7,10 @@ import { openSqlite, type Store } from './data/sqlite-store.ts';
 
 export type { Store } from './data/sqlite-store.ts';
 
-export const SCHEMA_VERSION = '9';
+export const SCHEMA_VERSION = '10';
 
 export type MigrationHookState = {
-  failAt?: 'after_drop_parts' | 'after_v6_categories' | 'after_v7_drop_triggers' | 'during_v8' | 'during_v9';
+  failAt?: 'after_drop_parts' | 'after_v6_categories' | 'after_v7_drop_triggers' | 'during_v8' | 'during_v9' | 'during_v10';
   injectNode?: InjectedVehicleNode;
 };
 
@@ -40,8 +40,8 @@ export class SchemaOptInRequired extends Error {
 
 export function schemaOptInMessage(version: string, olderUpgradeApplied = false): string {
   const lead = olderUpgradeApplied
-    ? `Automatic upgrades stop at schema version ${version}. This build needs schema version 9. Version 9 was not applied.`
-    : `This database is schema version ${version}. This build needs schema version 9. Nothing was changed.`;
+    ? `Automatic upgrades stop at schema version ${version}. This build needs schema version 10. Versions 9 and 10 were not applied.`
+    : `This database is schema version ${version}. This build needs schema version 10. Nothing was changed.`;
   return [
     lead,
     '',
@@ -51,7 +51,7 @@ export function schemaOptInMessage(version: string, olderUpgradeApplied = false)
     '',
     'WAL side files (-wal/-shm) may change even on a read-only open. Judge unchanged by the main file and by its logical content.',
     '',
-    'The seeded engine.oil node has category_id \'engine-oil\'.',
+    'The seeded engine.oil node has category_id \'engine-oil\' when that category row exists.',
     '',
     'Back up the file first:',
     '  npm run backup:export -- backup.json',
@@ -117,11 +117,19 @@ export const TRIGGER_NAMES = [
   'vehicle_node_events_no_delete',
   'vehicle_node_events_no_update',
   'vehicle_node_events_event_seq_monotonic',
+  'measurement_limits_no_delete',
+  'measurement_limits_no_update',
+  'measurement_thresholds_no_delete',
+  'measurement_thresholds_no_update',
+  'measurement_readings_no_delete',
+  'measurement_readings_no_update',
+  'measurement_readings_odometer_high_water',
 ] as const;
 
 const schemaSql = fs.readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
 const triggersSql = fs.readFileSync(new URL('./triggers.sql', import.meta.url), 'utf8');
 const triggersV9Sql = fs.readFileSync(new URL('./triggers-v9.sql', import.meta.url), 'utf8');
+const triggersV10Sql = fs.readFileSync(new URL('./triggers-v10.sql', import.meta.url), 'utf8');
 
 export function openDatabase(dbPath: string): Store {
   if (dbPath !== ':memory:' && fs.existsSync(dbPath)) refuseV9WithoutOptIn(dbPath);
@@ -149,7 +157,7 @@ function refuseV9WithoutOptIn(dbPath: string): void {
   const probe = openSqlite(dbPath, { readOnly: true });
   try {
     const version = readSchemaVersion(probe);
-    if (version === '8') throw new SchemaOptInRequired('8');
+    if (version === '8' || version === '9') throw new SchemaOptInRequired(version);
     if (version && version !== SCHEMA_VERSION && !['2', '3', '4', '5', '6', '7'].includes(version)) {
       throw new Error(
         `Database schema version is ${version}; this build expects ${SCHEMA_VERSION}. Refusing to guess a migration.`,
@@ -187,6 +195,7 @@ function migrateInternal(db: Store, options: MigrateOptions = {}): void {
     db.exec(schemaSql);
     db.exec(triggersSql);
     db.exec(triggersV9Sql);
+    db.exec(triggersV10Sql);
     db.exec(`PRAGMA user_version = ${Number(SCHEMA_VERSION)}`);
     return;
   }
@@ -237,6 +246,16 @@ function migrateInternal(db: Store, options: MigrateOptions = {}): void {
     withForeignKeysOff(db, () =>
       withTransaction(db, () => {
         finishUpgrade(db, options);
+      }),
+    );
+    return;
+  }
+  if (version?.value === '9') {
+    if (!wantsV9(options)) throw new SchemaOptInRequired('9');
+    withForeignKeysOff(db, () =>
+      withTransaction(db, () => {
+        upgradeFrom9(db);
+        finishMigration(db);
       }),
     );
     return;
@@ -1446,12 +1465,102 @@ function finishUpgrade(db: Store, options: MigrateOptions): void {
     return;
   }
   upgradeFrom8(db);
+  upgradeFrom9(db);
   finishMigration(db);
 }
 
 function upgradeFrom8(db: Store): void {
   migrateVehicleTree(db, schemaSql, triggersSql, triggersV9Sql, activeMigrationHooks().injectNode);
   if (activeMigrationHooks().failAt === 'during_v9') throw new Error('forced upgrade failure');
+}
+
+function statementEndingAtSemicolon(source: string, startToken: string): string {
+  const start = source.indexOf(startToken);
+  if (start < 0) throw new Error(`Missing SQL: ${startToken}`);
+  const end = source.indexOf(';', start);
+  if (end < 0) throw new Error(`Unterminated SQL: ${startToken}`);
+  return source.slice(start, end + 1);
+}
+
+function triggerStatement(source: string, name: string): string {
+  const token = `CREATE TRIGGER ${name}\n`;
+  const start = source.indexOf(token);
+  if (start < 0) throw new Error(`Missing trigger ${name}`);
+  const end = source.indexOf('\nEND;', start);
+  if (end < 0) throw new Error(`Unterminated trigger ${name}`);
+  return source.slice(start, end + '\nEND;'.length);
+}
+
+function upgradeFrom9(db: Store): void {
+  if (activeMigrationHooks().failAt === 'during_v10') throw new Error('forced upgrade failure');
+  const columns = db.many<{ name: string }>('PRAGMA table_info(vehicle_nodes)');
+  if (columns.length > 0 && !columns.some((column) => column.name === 'replace_at_miles')) {
+    for (const name of [
+      'vehicle_nodes_no_delete',
+      'vehicle_nodes_stable_key_immutable',
+      'vehicle_nodes_vehicle_immutable',
+      'vehicle_nodes_retire_once',
+      'vehicle_nodes_parent_guard_insert',
+      'vehicle_nodes_parent_guard_update',
+    ]) {
+      db.exec(`DROP TRIGGER IF EXISTS ${name}`);
+    }
+    db.exec('DROP INDEX IF EXISTS idx_vehicle_nodes_parent');
+    db.exec('DROP INDEX IF EXISTS idx_vehicle_nodes_vehicle');
+    db.exec('ALTER TABLE vehicle_nodes RENAME TO vehicle_nodes_v9');
+    db.exec(statementEndingAtSemicolon(schemaSql, 'CREATE TABLE vehicle_nodes ('));
+    db.exec(`
+      INSERT INTO vehicle_nodes (
+        id, vehicle_id, parent_id, stable_key, kind, position, display_name, category_id, catalog_node_id,
+        fitment, wear_type, replaced_by_node_id, retired_at, replace_at_miles, created_at
+      )
+      SELECT
+        id, vehicle_id, parent_id, stable_key, kind, position, display_name, category_id, catalog_node_id,
+        fitment, wear_type, replaced_by_node_id, retired_at, NULL, created_at
+      FROM vehicle_nodes_v9
+    `);
+    db.exec('DROP TABLE vehicle_nodes_v9');
+    db.exec(statementEndingAtSemicolon(schemaSql, 'CREATE INDEX idx_vehicle_nodes_parent'));
+    db.exec(statementEndingAtSemicolon(schemaSql, 'CREATE INDEX idx_vehicle_nodes_vehicle'));
+    for (const name of [
+      'vehicle_nodes_no_delete',
+      'vehicle_nodes_stable_key_immutable',
+      'vehicle_nodes_vehicle_immutable',
+      'vehicle_nodes_retire_once',
+      'vehicle_nodes_parent_guard_insert',
+      'vehicle_nodes_parent_guard_update',
+    ]) {
+      db.exec(triggerStatement(triggersV9Sql, name));
+    }
+  }
+  const objects: [string, string][] = [
+    ['measurement_limits', 'CREATE TABLE measurement_limits ('],
+    ['idx_measurement_limits_node', 'CREATE INDEX idx_measurement_limits_node'],
+    ['measurement_thresholds', 'CREATE TABLE measurement_thresholds ('],
+    ['idx_measurement_thresholds_node', 'CREATE INDEX idx_measurement_thresholds_node'],
+    ['measurement_readings', 'CREATE TABLE measurement_readings ('],
+    ['idx_measurement_readings_node', 'CREATE INDEX idx_measurement_readings_node'],
+    ['idx_measurement_readings_idempotency', 'CREATE INDEX idx_measurement_readings_idempotency'],
+    ['idx_measurement_readings_supersedes', 'CREATE UNIQUE INDEX idx_measurement_readings_supersedes'],
+  ];
+  for (const [name, token] of objects) {
+    if (!db.one('SELECT name FROM sqlite_master WHERE name = ?', [name])) {
+      db.exec(statementEndingAtSemicolon(schemaSql, token));
+    }
+  }
+  for (const name of [
+    'measurement_limits_no_delete',
+    'measurement_limits_no_update',
+    'measurement_thresholds_no_delete',
+    'measurement_thresholds_no_update',
+    'measurement_readings_no_delete',
+    'measurement_readings_no_update',
+    'measurement_readings_odometer_high_water',
+  ]) {
+    if (!db.one('SELECT name FROM sqlite_master WHERE type = \'trigger\' AND name = ?', [name])) {
+      db.exec(triggerStatement(triggersV10Sql, name));
+    }
+  }
 }
 
 function finishMigration(db: Store): void {
@@ -2046,6 +2155,7 @@ export function dropTriggers(db: Store): void {
 export function createTriggers(db: Store): void {
   db.exec(triggersSql);
   db.exec(triggersV9Sql);
+  db.exec(triggersV10Sql);
 }
 
 export function rethrowSqlite(error: unknown): never {
@@ -2100,6 +2210,9 @@ export function rethrowSqlite(error: unknown): never {
   }
   if (/UNIQUE constraint failed/i.test(message)) {
     throw new AppError(409, 'A record with that identity already exists.', 'conflict');
+  }
+  if (/odometer is below the latest reading/i.test(message)) {
+    throw new AppError(409, 'odometer is below the latest reading on this vehicle.', 'conflict');
   }
   if (/vehicle node parent would cycle|subtree exceeds depth|parent is retired|parent is a different vehicle|parent does not exist|stable_key is immutable|retired only once|vehicle_id is immutable|event_seq must be the next integer/i.test(message)) {
     throw new AppError(409, message, 'conflict');

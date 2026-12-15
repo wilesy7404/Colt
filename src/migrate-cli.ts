@@ -19,14 +19,14 @@ function main(): void {
       } finally {
         probe.close();
       }
-      if (version === '9') {
-        console.log('This database is already schema version 9. Nothing was changed.');
+      if (version === '10') {
+        console.log('This database is already schema version 10. Nothing was changed.');
         return;
       }
     }
     const copyPath = migrateFile(dbPath);
     console.log(`Copied the database to ${copyPath}`);
-    console.log('Migrated the database to schema version 9.');
+    console.log('Migrated the database to schema version 10.');
   } catch (error) {
     const message = error instanceof SchemaOptInRequired || error instanceof Error ? error.message : 'Migration failed.';
     console.error(message);
@@ -44,17 +44,21 @@ export function runDryRun(file: string): number {
   const db = openReadOnly(file);
   try {
     const version = readSchemaVersion(db);
+    if (version === '10') {
+      console.log('This database is already schema version 10. Nothing was changed.');
+      return 0;
+    }
     if (version === '9') {
-      console.log('This database is already schema version 9. Nothing was changed.');
+      console.log('Dry-run: version 10 would apply. Measurement readings and limits would be added. No wear limits are seeded. Nothing was changed.');
       return 0;
     }
     if (version !== '8') {
-      console.error(`This database is schema version ${version ?? 'missing'}. Dry-run only reads a version 8 file. Nothing was changed.`);
+      console.error(`This database is schema version ${version ?? 'missing'}. Dry-run only reads a version 8 or version 9 file. Nothing was changed.`);
       return 1;
     }
     const problems = migrationBlockers(db);
     if (problems.length === 0) {
-      console.log('Dry-run: version 9 would apply. No active installation is outside the position map, and the spec chain is a single line per key.');
+      console.log('Dry-run: version 9 would apply, then version 10 would add measurement readings and limits. No wear limits are seeded. No active installation is outside the position map, and the spec chain is a single line per key.');
       return 0;
     }
     console.error('Dry-run: version 9 would abort. Nothing was changed.');
@@ -94,8 +98,28 @@ export function logicalContentDigest(db: Store): string {
   return createHash('sha256').update(JSON.stringify({ userVersion, payload })).digest('hex');
 }
 
+function assertWriteLockAvailable(file: string): void {
+  const probe = openSqlite(file);
+  try {
+    probe.exec('PRAGMA busy_timeout = 0');
+    probe.exec('BEGIN IMMEDIATE');
+    probe.exec('ROLLBACK');
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/locked|busy/i.test(message)) {
+      throw new Error(
+        'Stop the server before migrating. A write lock is held, so the upgrade was not applied. Nothing was changed.',
+      );
+    }
+    throw error;
+  } finally {
+    probe.close();
+  }
+}
+
 export function copyDatabaseBeforeMigrate(file: string, hooks?: ((from: string, to: string) => void) | CopyHooks): string {
   if (!fs.existsSync(file)) throw new Error(`Database file was not found at ${file}. Nothing was created.`);
+  assertWriteLockAvailable(file);
   const copyFile = typeof hooks === 'function' ? hooks : hooks?.copyFile ?? fs.copyFileSync;
   const afterHashMatched = typeof hooks === 'function' ? undefined : hooks?.afterHashMatched;
   const checkpoint = openSqlite(file);
@@ -116,7 +140,7 @@ export function copyDatabaseBeforeMigrate(file: string, hooks?: ((from: string, 
   } catch (error) {
     removeDatabaseCopy(dest);
     const message = error instanceof Error ? error.message : 'The database copy failed.';
-    throw new Error(`The database was not copied, so version 9 was not applied. Nothing was changed in ${file}. ${message}`);
+    throw new Error(`The database was not copied, so the upgrade was not applied. Nothing was changed in ${file}. ${message}`);
   }
   const sourceStat = fs.statSync(file);
   const copyStat = fs.statSync(dest);
@@ -124,7 +148,7 @@ export function copyDatabaseBeforeMigrate(file: string, hooks?: ((from: string, 
   const copyHash = sha256(dest);
   if (sourceStat.size !== copyStat.size || sourceHash !== copyHash) {
     removeDatabaseCopy(dest);
-    throw new Error(`The database copy does not match ${file}, so version 9 was not applied. Nothing was changed in the original.`);
+    throw new Error(`The database copy does not match ${file}, so the upgrade was not applied. Nothing was changed in the original.`);
   }
   let check: Store | undefined;
   try {
@@ -143,10 +167,11 @@ export function copyDatabaseBeforeMigrate(file: string, hooks?: ((from: string, 
     check = undefined;
     removeDatabaseCopy(dest);
     const message = error instanceof Error ? error.message : 'integrity_check failed';
-    throw new Error(`The database copy failed its check, so version 9 was not applied. Nothing was changed in ${file}. ${message}`);
+    throw new Error(`The database copy failed its check, so the upgrade was not applied. Nothing was changed in ${file}. ${message}`);
   } finally {
     check?.close();
   }
+  removeEmptySidecars(dest);
   return dest;
 }
 
@@ -157,6 +182,14 @@ function quoteIdent(name: string): string {
 
 function removeDatabaseCopy(dest: string): void {
   for (const suffix of ['', '-wal', '-shm']) fs.rmSync(`${dest}${suffix}`, { force: true });
+}
+
+function removeEmptySidecars(dest: string): void {
+  const wal = `${dest}-wal`;
+  const shm = `${dest}-shm`;
+  const walEmpty = !fs.existsSync(wal) || fs.statSync(wal).size === 0;
+  if (fs.existsSync(wal) && fs.statSync(wal).size === 0) fs.rmSync(wal);
+  if (walEmpty && fs.existsSync(shm)) fs.rmSync(shm);
 }
 
 function sha256(file: string): string {

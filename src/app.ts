@@ -13,6 +13,22 @@ import {
   listComponentTree,
   readDepth,
 } from './component-tree.ts';
+import {
+  carryMeasurementLimits,
+  correctReading,
+  listMeasurements,
+  parseCarryBody,
+  parseCheckBody,
+  parseCorrectionBody,
+  parseLimitBody,
+  parsePitBody,
+  parseThresholdBody,
+  parseUnitBody,
+  recordReadings,
+  reviseMeasurementLimits,
+  reviseMeasurementThresholds,
+  setMeasurementUnit,
+} from './measurements.ts';
 import { changePassword, createUser, listUsers, login, logout, requireUser, userFromToken, type User } from './auth.ts';
 import { exportSnapshot, restoreSnapshot, type Snapshot } from './backup.ts';
 import { createCategory, listCategories } from './categories.ts';
@@ -103,6 +119,7 @@ type Route = {
   keys: string[];
   handler: Handler;
   admin?: { action: string; entityType?: string; entity: string; message?: string; rejectBeforeBody?: boolean };
+  signInBeforeBody?: boolean;
 };
 
 export function createApp(db: Store): http.Server {
@@ -133,6 +150,10 @@ export function createApp(db: Store): http.Server {
           }
           auditCrewForbidden(db, user, match.route, match.params);
         }
+      }
+      if (match.route.signInBeforeBody && (!user || !user.active)) {
+        await discardBody(req, limit);
+        throw new AppError(401, 'Sign in is required.', 'unauthorized');
       }
       if (match.route.admin && user && user.role !== 'administrator') {
         let text: string | null;
@@ -325,6 +346,109 @@ export function buildRoutes(): Route[] {
       message: 'Only an administrator can change a component kind.',
       rejectBeforeBody: true,
     }),
+    route('GET', '/api/cars/:id/components/:nodeId/measurements', ({ db, res, user, params }) => {
+      requireUser(user);
+      send(res, 200, listMeasurements(db, params.id, params.nodeId));
+    }),
+    route('POST', '/api/cars/:id/components/:nodeId/measurement-unit', ({ db, res, user, body, params }) => {
+      const actor = rejectUnlessAdmin(
+        db,
+        user,
+        'measurement_unit_rejected',
+        'vehicle_node',
+        params.nodeId,
+        'Only an administrator can set a measurement unit.',
+      );
+      const result = setMeasurementUnit(db, actor, params.id, params.nodeId, parseUnitBody(body));
+      send(res, result.created ? 201 : 200, { limit: result.limit });
+    }, {
+      action: 'measurement_unit_rejected',
+      entityType: 'vehicle_node',
+      entity: 'nodeId',
+      message: 'Only an administrator can set a measurement unit.',
+      rejectBeforeBody: true,
+    }),
+    route('POST', '/api/cars/:id/components/:nodeId/measurement-limits/carry-over', ({ db, res, user, body, params }) => {
+      const actor = rejectUnlessAdmin(
+        db,
+        user,
+        'measurement_limit_carry_rejected',
+        'vehicle_node',
+        params.nodeId,
+        'Only an administrator can carry measurement limits forward.',
+      );
+      parseCarryBody(body);
+      send(res, 201, { carry: carryMeasurementLimits(db, actor, params.id, params.nodeId) });
+    }, {
+      action: 'measurement_limit_carry_rejected',
+      entityType: 'vehicle_node',
+      entity: 'nodeId',
+      message: 'Only an administrator can carry measurement limits forward.',
+      rejectBeforeBody: true,
+    }),
+    route('POST', '/api/cars/:id/components/:nodeId/measurement-limits', ({ db, res, user, body, params }) => {
+      const actor = rejectUnlessAdmin(
+        db,
+        user,
+        'measurement_limit_rejected',
+        'vehicle_node',
+        params.nodeId,
+        'Only an administrator can set measurement limits.',
+      );
+      send(res, 201, { limit: reviseMeasurementLimits(db, actor, params.id, params.nodeId, parseLimitBody(body)) });
+    }, {
+      action: 'measurement_limit_rejected',
+      entityType: 'vehicle_node',
+      entity: 'nodeId',
+      message: 'Only an administrator can set measurement limits.',
+      rejectBeforeBody: true,
+    }),
+    route('POST', '/api/cars/:id/components/:nodeId/measurement-thresholds', ({ db, res, user, body, params }) => {
+      const actor = rejectUnlessAdmin(
+        db,
+        user,
+        'measurement_threshold_rejected',
+        'vehicle_node',
+        params.nodeId,
+        'Only an administrator can set measurement thresholds.',
+      );
+      send(res, 201, { threshold: reviseMeasurementThresholds(db, actor, params.id, params.nodeId, parseThresholdBody(body)) });
+    }, {
+      action: 'measurement_threshold_rejected',
+      entityType: 'vehicle_node',
+      entity: 'nodeId',
+      message: 'Only an administrator can set measurement thresholds.',
+      rejectBeforeBody: true,
+    }),
+    route('POST', '/api/cars/:id/components/:nodeId/measurements/:readingId/corrections', ({ db, res, user, body, params }) => {
+      const actor = rejectUnlessAdmin(
+        db,
+        user,
+        'measurement_correct_rejected',
+        'measurement_reading',
+        params.readingId,
+        'Only an administrator can correct a measurement.',
+      );
+      send(res, 201, {
+        reading: correctReading(db, actor, params.id, params.nodeId, params.readingId, parseCorrectionBody(body)),
+      });
+    }, {
+      action: 'measurement_correct_rejected',
+      entityType: 'measurement_reading',
+      entity: 'readingId',
+      message: 'Only an administrator can correct a measurement.',
+      rejectBeforeBody: true,
+    }),
+    route('POST', '/api/cars/:id/measurements/pit', ({ db, res, user, body, params }) => {
+      const actor = requireUser(user);
+      const result = recordReadings(db, actor, params.id, parsePitBody(body));
+      send(res, result.created ? 201 : 200, { readings: result.readings });
+    }, undefined, { signInBeforeBody: true }),
+    route('POST', '/api/cars/:id/measurements/check', ({ db, res, user, body, params }) => {
+      const actor = requireUser(user);
+      const result = recordReadings(db, actor, params.id, parseCheckBody(body));
+      send(res, result.created ? 201 : 200, { readings: result.readings });
+    }, undefined, { signInBeforeBody: true }),
     route('GET', '/api/users', ({ db, res, user }) => {
       const actor = requireUser(user);
       if (actor.role !== 'administrator') throw new AppError(403, 'Only an administrator can list users.', 'forbidden');
@@ -1000,6 +1124,7 @@ function route(
   pathname: string,
   handler: Handler,
   admin?: { action: string; entityType?: string; entity: string; message?: string; rejectBeforeBody?: boolean },
+  flags?: { signInBeforeBody?: boolean },
 ): Route {
   const keys: string[] = [];
   const pattern = new RegExp(
@@ -1008,7 +1133,7 @@ function route(
       return '([^/]+)';
     })}$`,
   );
-  return { method, pathname, pattern, keys, handler, admin };
+  return { method, pathname, pattern, keys, handler, admin, signInBeforeBody: flags?.signInBeforeBody };
 }
 
 function auditCrewForbidden(db: Store, user: User, route: Route, params: Record<string, string>): never {

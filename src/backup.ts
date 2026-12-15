@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { audit } from './audit.ts';
 import { assertVehicleNodeGraph } from './component-tree-migrate.ts';
-import { SCHEMA_VERSION, createTriggers, dropTriggers, many, one, openDatabase, openReadOnly, readSchemaVersion, withTransaction } from './db.ts';
+import { SCHEMA_VERSION, SchemaOptInRequired, createTriggers, dropTriggers, many, one, openDatabase, openReadOnly, readSchemaVersion, withTransaction } from './db.ts';
 import { openSqlite } from './data/sqlite-store.ts';
 import { AppError } from './errors.ts';
 
@@ -16,6 +16,9 @@ export const BACKUP_TABLES = [
   'component_categories',
   'vehicle_nodes',
   'vehicle_node_events',
+  'measurement_limits',
+  'measurement_thresholds',
+  'measurement_readings',
   'parts',
   'events',
   'maintenance_rules',
@@ -42,7 +45,17 @@ export const BACKUP_TABLES = [
   'audit_records',
 ] as const;
 
-const V8_BACKUP_TABLES = BACKUP_TABLES.filter((name) => name !== 'vehicle_nodes' && name !== 'vehicle_node_events');
+const V9_AND_V10_TABLES = [
+  'vehicle_nodes',
+  'vehicle_node_events',
+  'measurement_limits',
+  'measurement_thresholds',
+  'measurement_readings',
+] as const;
+
+const V8_BACKUP_TABLES = BACKUP_TABLES.filter(
+  (name) => !(V9_AND_V10_TABLES as readonly string[]).includes(name),
+);
 
 const INSERT_ORDER: (typeof BACKUP_TABLES)[number][] = [
   'vehicles',
@@ -62,6 +75,9 @@ const INSERT_ORDER: (typeof BACKUP_TABLES)[number][] = [
   'stock_movements',
   'components',
   'sessions',
+  'measurement_limits',
+  'measurement_thresholds',
+  'measurement_readings',
   'checklist_templates',
   'checklist_template_items',
   'checklist_runs',
@@ -109,6 +125,7 @@ function assertTableName(name: string): void {
 
 export function exportSnapshot(db: Store): Snapshot {
   const version = readSchemaVersion(db);
+  if (version === '9') throw new SchemaOptInRequired('9');
   const names = version === '8' ? V8_BACKUP_TABLES : version === SCHEMA_VERSION ? BACKUP_TABLES : null;
   if (!names) {
     throw new AppError(
@@ -121,7 +138,12 @@ export function exportSnapshot(db: Store): Snapshot {
   for (const name of names) {
     if (version === SCHEMA_VERSION) assertTableName(name);
     // Current-row ties use rowid. Export spec_values in that order so a restore keeps it.
-    const sql = name === 'spec_values' ? `SELECT * FROM ${name} ORDER BY rowid` : `SELECT * FROM ${name}`;
+    const byRowid =
+      name === 'spec_values'
+      || name === 'measurement_limits'
+      || name === 'measurement_thresholds'
+      || name === 'measurement_readings';
+    const sql = byRowid ? `SELECT * FROM ${name} ORDER BY rowid` : `SELECT * FROM ${name}`;
     tables[name] = many<Record<string, unknown>>(db, sql);
   }
   return {
@@ -158,7 +180,7 @@ export function restoreSnapshot(
     if (v9) {
       throw new AppError(
         400,
-        'A version 8 backup restores as version 8 with npm run backup:restore. It was not loaded into this version 9 store. Nothing was written.',
+        'A version 8 backup restores as version 8 with npm run backup:restore. It was not loaded into this version 10 store. Nothing was written.',
         'backup',
       );
     }
@@ -574,7 +596,7 @@ function createEmptyV8(dbPath: string): Store {
   return db;
 }
 
-const V8_INSERT_ORDER = INSERT_ORDER.filter((name) => name !== 'vehicle_nodes' && name !== 'vehicle_node_events');
+const V8_INSERT_ORDER = INSERT_ORDER.filter((name) => !(V9_AND_V10_TABLES as readonly string[]).includes(name));
 
 function restoreV8Snapshot(
   db: Store,

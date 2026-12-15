@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { checksumTables, exportSnapshot, restoreSnapshot } from '../src/backup.ts';
 import { exportDatabaseFile } from '../src/backup-cli.ts';
 import { nodeIdFor } from '../src/component-tree-migrate.ts';
-import { openSqlite, setSqliteOpenObserverForTest } from '../src/data/sqlite-store.ts';
+import { openSqlite, setSqliteCloseObserverForTest, setSqliteOpenObserverForTest } from '../src/data/sqlite-store.ts';
 import {
   migrate,
   openDatabase,
@@ -77,7 +77,8 @@ function assertCleanRefusal(result: ReturnType<typeof runCli>, dbPath: string): 
   assert.equal(result.status, 1, result.stderr || result.stdout);
   assert.match(result.stderr, /Stop the server before migrating/);
   assert.match(result.stderr, /schema version 8/);
-  assert.match(result.stderr, /schema version 9/);
+  assert.match(result.stderr, /schema version 10/);
+  assert.match(result.stderr, /category_id 'engine-oil' when that category row exists/);
   assert.equal(result.stderr.includes('    at '), false, result.stderr);
   assert.equal(versionOf(dbPath).schema, '8');
   assert.equal(versionOf(dbPath).userVersion, 8);
@@ -97,7 +98,7 @@ describe('v9 migration safety', { concurrency: 1 }, () => {
     }
     const result = runCli('src/migrate-cli.ts', [], { DB_PATH: dbPath });
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /Migrated the database to schema version 9/);
+    assert.match(result.stdout, /Migrated the database to schema version 10/);
     const backupDir = path.join(path.dirname(dbPath), 'backups');
     const names = fs.readdirSync(backupDir);
     assert.equal(names.length, 1);
@@ -111,8 +112,8 @@ describe('v9 migration safety', { concurrency: 1 }, () => {
     } finally {
       backup.close();
     }
-    assert.equal(versionOf(dbPath).schema, '9');
-    assert.equal(versionOf(dbPath).userVersion, 9);
+    assert.equal(versionOf(dbPath).schema, '10');
+    assert.equal(versionOf(dbPath).userVersion, 10);
   });
 
   test('a backup keeps committed rows that are still only in the wal', () => {
@@ -141,6 +142,8 @@ describe('v9 migration safety', { concurrency: 1 }, () => {
       fs.copyFileSync(dbPath, stalePath);
       assert.equal(staleHasWalRow(stalePath), false);
       const copyPath = copyDatabaseBeforeMigrate(dbPath);
+      assert.equal(fs.existsSync(`${copyPath}-wal`), false);
+      assert.equal(fs.existsSync(`${copyPath}-shm`), false);
       const backup = openReadOnly(copyPath);
       try {
         assert.equal((backup.one(`SELECT id FROM vehicles WHERE id = 'SAMPLE-wal'`) as { id: string }).id, 'SAMPLE-wal');
@@ -212,11 +215,11 @@ describe('v9 migration safety', { concurrency: 1 }, () => {
     assert.equal((live.one(`SELECT COUNT(*) AS c FROM users`) as { c: number }).c, 0);
     assert.throws(
       () => restoreSnapshot(live, snapshot, { actorUserId: null, note: 'SAMPLE' }),
-      /was not loaded into this version 9 store/,
+      /was not loaded into this version 10 store/,
     );
     assert.equal((live.one(`SELECT COUNT(*) AS c FROM users`) as { c: number }).c, 0);
-    assert.equal(readSchemaVersion(live), '9');
-    assert.equal((live.one('PRAGMA user_version') as { user_version: number }).user_version, 9);
+    assert.equal(readSchemaVersion(live), '10');
+    assert.equal((live.one('PRAGMA user_version') as { user_version: number }).user_version, 10);
     assert.ok(live.one("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'vehicle_nodes'"));
     assert.equal((live.one(`SELECT COUNT(*) AS c FROM audit_records WHERE action = 'backup_restored'`) as { c: number }).c, 0);
     live.close();
@@ -237,7 +240,7 @@ describe('v9 migration safety', { concurrency: 1 }, () => {
       /unexpected table sample_extra/,
     );
     assert.equal((live.one(`SELECT name FROM vehicles WHERE id = 'sample-car'`) as { name: string }).name, 'SAMPLE');
-    assert.equal(readSchemaVersion(live), '9');
+    assert.equal(readSchemaVersion(live), '10');
     assert.equal((live.one(`SELECT COUNT(*) AS c FROM audit_records WHERE action = 'backup_restored'`) as { c: number }).c, 0);
     live.close();
   });
@@ -426,7 +429,7 @@ describe('v9 migration safety', { concurrency: 1 }, () => {
     });
   });
 
-  test('migrate on an already version 9 file does not write a backup', () => {
+  test('migrate on an already version 10 file does not write a backup', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'colt-v9-noop-'));
     const dbPath = path.join(directory, 'maint.sqlite');
     const created = openDatabase(dbPath);
@@ -441,7 +444,7 @@ describe('v9 migration safety', { concurrency: 1 }, () => {
     }
     const result = runCli('src/migrate-cli.ts', [], { DB_PATH: dbPath });
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /already schema version 9/);
+    assert.match(result.stdout, /already schema version 10/);
     assert.match(result.stdout, /Nothing was changed/);
     assert.equal(sha256(dbPath), before);
     const after = openReadOnly(dbPath);
@@ -451,6 +454,121 @@ describe('v9 migration safety', { concurrency: 1 }, () => {
       after.close();
     }
     assert.equal(fs.existsSync(path.join(directory, 'backups')), false);
+  });
+
+  test('a non-oil engine install aborts migrate and the dry-run', () => {
+    const dbPath = v8File();
+    const db = openUnmigrated(dbPath);
+    const now = '2020-01-01T00:00:00.000Z';
+    const admin = (db.one(`SELECT id FROM users WHERE username = 'admin'`) as { id: string }).id;
+    const vehicle = (db.one('SELECT id FROM vehicles') as { id: string }).id;
+    db.run(
+      `INSERT INTO parts (
+        id, catalog_number, description, unit_of_measure, category, kit_kind, sealed_set_size, category_id, created_at, updated_at
+      ) VALUES ('SAMPLE-coolant', 'SAMPLE-COOLANT', 'SAMPLE coolant', 'each', '', 'none', NULL, 'coolant', ?, ?)`,
+      [now, now],
+    );
+    db.run(
+      `INSERT INTO components (id, part_id, status, physical_mark, notes, created_at, updated_at)
+       VALUES ('SAMPLE-coolant-unit', 'SAMPLE-coolant', 'installed', '', '', ?, ?)`,
+      [now, now],
+    );
+    db.run(
+      `INSERT INTO maintenance_transactions (
+        id, idempotency_key, vehicle_id, kind, status, payload_json, created_by_user_id, created_at, committed_at, committed_by_user_id
+      ) VALUES ('SAMPLE-coolant-txn', 'SAMPLE-coolant-txn', ?, 'initial_installation', 'committed', '{}', ?, ?, ?, ?)`,
+      [vehicle, admin, now, now, admin],
+    );
+    db.run(
+      `INSERT INTO installations (
+        id, component_id, vehicle_id, position, installed_at, installed_by_user_id, measurements_json,
+        notes, status, maintenance_transaction_id, created_at
+      ) VALUES ('SAMPLE-coolant-inst', 'SAMPLE-coolant-unit', ?, 'engine', ?, ?, '{}', '', 'active', 'SAMPLE-coolant-txn', ?)`,
+      [vehicle, now, admin, now],
+    );
+    db.close();
+    const before = sha256(dbPath);
+    const logs: string[] = [];
+    const error = console.error;
+    console.error = (...args: unknown[]) => {
+      logs.push(args.map(String).join(' '));
+    };
+    let dry: number;
+    try {
+      dry = runDryRun(dbPath);
+    } finally {
+      console.error = error;
+    }
+    assert.equal(dry, 1);
+    assert.match(logs.join('\n'), /category_id 'engine-oil' when that category row exists/);
+    assert.equal(sha256(dbPath), before);
+    assert.throws(() => migrateFile(dbPath), /category_id 'engine-oil' when that category row exists/);
+    assert.equal(versionOf(dbPath).schema, '8');
+    assert.equal(sha256(dbPath), before);
+  });
+
+  test('a copy whose rows change after the hash check is refused', () => {
+    const dbPath = v8File();
+    const before = sha256(dbPath);
+    assert.throws(
+      () =>
+        copyDatabaseBeforeMigrate(dbPath, {
+          afterHashMatched(dest) {
+            const opened = openSqlite(dest);
+            opened.run(`UPDATE users SET display_name = 'SAMPLE changed' WHERE username = 'admin'`);
+            opened.close();
+          },
+        }),
+      /checkpointed logical content/,
+    );
+    assert.equal(sha256(dbPath), before);
+    assert.equal(versionOf(dbPath).schema, '8');
+    assert.equal(fs.readdirSync(path.join(path.dirname(dbPath), 'backups')).length, 0);
+  });
+
+  test('migrate refuses a held write lock before it copies', () => {
+    const dbPath = v8File();
+    const before = sha256(dbPath);
+    const holder = openSqlite(dbPath);
+    holder.exec('BEGIN IMMEDIATE');
+    try {
+      assert.throws(() => copyDatabaseBeforeMigrate(dbPath), /Stop the server before migrating/);
+      assert.throws(() => copyDatabaseBeforeMigrate(dbPath), /write lock is held/);
+    } finally {
+      holder.exec('ROLLBACK');
+      holder.close();
+    }
+    assert.equal(sha256(dbPath), before);
+    assert.equal(versionOf(dbPath).schema, '8');
+    assert.equal(fs.existsSync(path.join(path.dirname(dbPath), 'backups')), false);
+  });
+
+  test('openDatabase closes the handle when an older file is refused', () => {
+    const dbPath = historicalFile('7');
+    const closed: string[] = [];
+    setSqliteCloseObserverForTest((opened) => {
+      if (opened === dbPath) closed.push(opened);
+    });
+    try {
+      assert.throws(() => openDatabase(dbPath), (error: unknown) => error instanceof SchemaOptInRequired);
+    } finally {
+      setSqliteCloseObserverForTest(undefined);
+    }
+    assert.equal(closed.length, 2);
+    assert.equal(versionOf(dbPath).schema, '8');
+  });
+
+  test('production code ignores migration hooks when NODE_ENV is unset', () => {
+    const env = { ...process.env };
+    delete env.NODE_ENV;
+    const result = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', 'test/prod-migration-hooks.ts'], {
+      cwd: repoRoot,
+      env,
+      encoding: 'utf8',
+      timeout: 20000,
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /production migrate ignored test hooks/);
   });
 
   test('production code ignores migration hooks', () => {

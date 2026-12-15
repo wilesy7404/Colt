@@ -13,6 +13,7 @@ import { many, one, rethrowSqlite, withTransaction } from './db.ts';
 import { AppError } from './errors.ts';
 import type { User } from './auth.ts';
 import type { OverallStatus } from './status.ts';
+import { loadWearByNode, type WearView } from './wear.ts';
 
 export type RollupWord = 'needs_action' | 'no_data' | 'watch' | 'ok';
 
@@ -85,6 +86,9 @@ type TreeNode = {
   } | null;
   childCount: number;
   children: TreeNode[];
+  wear: WearView | null;
+  measuredCount: { n: number; m: number };
+  measuredAverage: number | null;
 };
 
 function worst(words: RollupWord[]): RollupWord {
@@ -96,13 +100,12 @@ function excluded(node: NodeRow): boolean {
   return node.retired_at !== null || node.fitment === 'removed' || node.fitment === 'replaced' || node.fitment === 'not_fitted';
 }
 
-function wordFromRule(status: OverallStatus, wearType: string, approved: boolean): RollupWord {
+function wordFromRule(status: OverallStatus, _wearType: string, approved: boolean): RollupWord {
   let word: RollupWord = 'no_data';
   if (status === 'failed_inspection' || status === 'due' || status === 'overdue') word = 'needs_action';
   else if (status === 'approaching') word = 'watch';
   else if (status === 'not_due') word = 'ok';
   if (!approved && word !== 'needs_action') word = 'no_data';
-  if (word === 'ok' && wearType === 'measured') word = 'no_data';
   return word;
 }
 
@@ -137,6 +140,7 @@ function buildTree(db: Store, vehicleId: string, includeRetired: boolean): TreeN
   const rows = many<NodeRow>(db, 'SELECT * FROM vehicle_nodes WHERE vehicle_id = ?', [vehicleId]);
   const installs = loadInstalls(db, vehicleId);
   const assessment = assessVehicle(db, vehicleId);
+  const wearByNode = loadWearByNode(db, vehicleId);
   const byParent = new Map<string | null, NodeRow[]>();
   for (const row of rows) {
     const key = row.parent_id;
@@ -146,7 +150,7 @@ function buildTree(db: Store, vehicleId: string, includeRetired: boolean): TreeN
   }
   const visible = (row: NodeRow) => includeRetired || row.retired_at === null;
 
-  function walk(row: NodeRow): TreeNode {
+  function walk(row: NodeRow): TreeNode & { measuredPercents: number[] } {
     const kids = (byParent.get(row.id) ?? []).filter(visible).map(walk);
     const countedKids = kids.filter(
       (child) =>
@@ -167,8 +171,16 @@ function buildTree(db: Store, vehicleId: string, includeRetired: boolean): TreeN
       reasons.push(...item.reasons);
       if (label === null && item.label) label = item.label;
     }
+    const wear = row.wear_type === 'measured' ? wearByNode.get(row.id) ?? {
+      word: 'no_data' as const,
+      label: 'NO DATA',
+      percent: null,
+      ratePerMile: null,
+      milesLeft: null,
+      includeInAverage: false,
+    } : null;
     let own: RollupWord = words.length === 0 ? 'no_data' : worst(words);
-    if (words.length === 0 && row.wear_type === 'measured') own = 'no_data';
+    if (wear) own = words.length === 0 ? wear.word : worst([wear.word, ...words]);
     const childWords = countedKids.map((child) => child.rollup);
     let rollup = worst([own, ...childWords]);
     if (excluded(row)) {
@@ -176,6 +188,18 @@ function buildTree(db: Store, vehicleId: string, includeRetired: boolean): TreeN
       rollup = notOk(worst([own, ...childWords]));
     }
     const install = installationFor(row, installs);
+    const selfMeasured = wear !== null && !excluded(row);
+    const measuredPercents = [
+      ...(selfMeasured && wear.includeInAverage && wear.percent !== null ? [wear.percent] : []),
+      ...countedKids.flatMap((child) => child.measuredPercents),
+    ];
+    const measuredCount = {
+      m: (selfMeasured ? 1 : 0) + countedKids.reduce((sum, child) => sum + child.measuredCount.m, 0),
+      n: measuredPercents.length,
+    };
+    const measuredAverage = measuredPercents.length
+      ? measuredPercents.reduce((sum, value) => sum + value, 0) / measuredPercents.length
+      : null;
     return {
       id: row.id,
       vehicleId: row.vehicle_id,
@@ -203,11 +227,15 @@ function buildTree(db: Store, vehicleId: string, includeRetired: boolean): TreeN
           }
         : null,
       childCount: kids.length,
-      children: kids,
+      children: kids.map(({ measuredPercents: _percents, ...child }) => child),
+      wear,
+      measuredCount,
+      measuredAverage,
+      measuredPercents,
     };
   }
 
-  return (byParent.get(null) ?? []).filter(visible).map(walk);
+  return (byParent.get(null) ?? []).filter(visible).map(walk).map(({ measuredPercents: _percents, ...node }) => node);
 }
 
 function prune(node: TreeNode, depth: number, maxDepth: number): TreeNode {

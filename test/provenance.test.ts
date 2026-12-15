@@ -296,8 +296,8 @@ test('torque carries its own provenance and an admin edit is a new revision', as
 test('a fresh database stores the 2004 lug citation as history and the approved 2003 revision as current', () => {
   const db = tempDb();
   const admin = actor(db, 'admin');
-  assert.equal(SCHEMA_VERSION, '9');
-  assert.equal((db.one(`SELECT value FROM schema_meta WHERE key = 'schema_version'`) as { value: string }).value, '9');
+  assert.equal(SCHEMA_VERSION, '10');
+  assert.equal((db.one(`SELECT value FROM schema_meta WHERE key = 'schema_version'`) as { value: string }).value, '10');
   const rows = lugRows(db);
   assert.equal(rows.length, 2);
   const v1 = rows.find((row) => row.revision === 'v1');
@@ -597,7 +597,7 @@ test('startup leaves the ac00880 lug-torque row as the only current revision', (
     ) VALUES (?, 'Wheel studs', NULL, 'wheel-stud', 'inspect_and_replace', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, '[]', '[]', ?, ?, ?, ?, 'none required', 'sealed_stud_set', 1, 'active', 0, ?, ?, ?)`,
     [newId(), WHEEL_STUD_PROCEDURE_SOURCE, WHEEL_STUD_PROCEDURE_REVISION, WHEEL_STUD_SOURCE_TYPE, WHEEL_STUD_POLICY_TEXT, admin.id, createdAt, createdAt],
   );
-  assert.equal((db.one(`SELECT value FROM schema_meta WHERE key = 'schema_version'`) as { value: string }).value, '9');
+  assert.equal((db.one(`SELECT value FROM schema_meta WHERE key = 'schema_version'`) as { value: string }).value, '10');
   db.exec(fs.readFileSync(new URL('./fixtures/seed-ac00880.sql', import.meta.url), 'utf8'));
   const loaded = lugRows(db);
   assert.equal(loaded.length, 1);
@@ -617,7 +617,7 @@ test('startup leaves the ac00880 lug-torque row as the only current revision', (
 
   const current = prepareDatabase(dbPath);
   migrate(current.db);
-  assert.equal((current.db.one(`SELECT value FROM schema_meta WHERE key = 'schema_version'`) as { value: string }).value, '9');
+  assert.equal((current.db.one(`SELECT value FROM schema_meta WHERE key = 'schema_version'`) as { value: string }).value, '10');
   const rows = lugRows(current.db);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].revision, 'v1');

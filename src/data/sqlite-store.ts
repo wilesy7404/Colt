@@ -16,9 +16,11 @@ export interface Store {
 
 export class SqliteStore implements Store {
   #db: DatabaseSync;
+  #path: string;
 
-  constructor(db: DatabaseSync) {
+  constructor(db: DatabaseSync, dbPath: string) {
     this.#db = db;
+    this.#path = dbPath;
   }
 
   one<T extends object>(sql: string, params: unknown[] = []): T | undefined {
@@ -42,12 +44,15 @@ export class SqliteStore implements Store {
 
   close(): void {
     this.#db.close();
+    if (process.env.NODE_ENV === 'test') sqliteCloseObserver?.(this.#path);
   }
 }
 
 type SqliteOpenObserver = (dbPath: string, readOnly: boolean) => void;
+type SqliteCloseObserver = (dbPath: string) => void;
 
 let sqliteOpenObserver: SqliteOpenObserver | undefined;
+let sqliteCloseObserver: SqliteCloseObserver | undefined;
 
 /** Records open mode for tests. Ignored unless NODE_ENV is test. */
 export function setSqliteOpenObserverForTest(observer: SqliteOpenObserver | undefined): void {
@@ -55,8 +60,14 @@ export function setSqliteOpenObserverForTest(observer: SqliteOpenObserver | unde
   sqliteOpenObserver = observer;
 }
 
+/** Records handle close for tests. Ignored unless NODE_ENV is test. */
+export function setSqliteCloseObserverForTest(observer: SqliteCloseObserver | undefined): void {
+  if (process.env.NODE_ENV !== 'test') return;
+  sqliteCloseObserver = observer;
+}
+
 export function openSqlite(dbPath: string, options?: { readOnly?: boolean }): SqliteStore {
   const readOnly = options?.readOnly === true;
   if (process.env.NODE_ENV === 'test') sqliteOpenObserver?.(dbPath, readOnly);
-  return new SqliteStore(new DatabaseSync(dbPath, { readOnly }));
+  return new SqliteStore(new DatabaseSync(dbPath, { readOnly }), dbPath);
 }
