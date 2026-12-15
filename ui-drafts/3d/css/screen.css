@@ -581,27 +581,24 @@ body.pin-layout .chips {
 .fallback-row small { display: block; color: var(--muted); font-size: 12px; }
 .noscript { margin: 0; padding: 12px 16px; color: var(--muted); font-size: 14px; }
 
-body[data-mode="tel"] .open-items { display: none; }
-body[data-mode="tel"] .checklist { display: none; }
-body[data-mode="pre"] .cams,
-body[data-mode="pre"] .hint,
-body[data-mode="pre"] .open-items,
-body[data-mode="pre"] .float-tag,
-body[data-mode="pre"] .crumb,
-body[data-mode="pre"] #leaders { display: none !important; }
-body[data-mode="pre"] canvas { pointer-events: none; }
-body[data-mode="pre"] .shell {
+#labels, #pins, #leaders, .hint, .crumb, .open-items, .float-tag,
+body:not([data-mode="pre"]) #checklist,
+body:not([data-mode="tel"]) #telemetry,
+body:not([data-mode="overview"]) #overview,
+body:not([data-mode="overview"]) #fallback-list { display:none !important; }
+body:not([data-mode="overview"]) canvas { pointer-events:none; }
+.shell {
   display: flex;
   flex-direction: column;
   min-height: 0;
 }
-body[data-mode="pre"] .stage {
+.stage {
   position: relative;
   inset: auto;
   flex: 1 1 46%;
-  min-height: 240px;
+  min-height: 0;
 }
-body[data-mode="pre"] .checklist {
+.checklist {
   flex: 1 1 54%;
   min-height: 0;
   overflow: auto;
@@ -638,9 +635,9 @@ body[data-mode="pre"] .checklist {
 }
 .check-row b { margin-left: auto; font-size: 12px; font-weight: 650; color: var(--muted); }
 @media (min-width: 768px) {
-  body[data-mode="pre"] .shell { flex-direction: row; }
-  body[data-mode="pre"] .stage { flex: 1 1 auto; min-height: 0; }
-  body[data-mode="pre"] .checklist {
+  .shell { flex-direction: row; }
+  .stage { flex: 1 1 0; min-width:0; min-height: 0; }
+  .checklist {
     flex: 0 0 min(400px, 38vw);
     border-top: 0;
     border-left: 1px solid var(--line);
@@ -731,3 +728,53 @@ body.no-webgl .hint { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .panel { transition: none; }
 }
+body { height:100dvh; }
+.bar {flex:none; border-bottom:1px solid var(--line)}
+.stage {overflow:hidden}
+.checklist {padding:18px clamp(14px,2vw,28px) 32px; overscroll-behavior:contain}
+.checklist h2 {font-size:22px; margin:0 0 5px; letter-spacing:-.035em}
+#summary {display:block; padding:10px 0 14px; font-size:14px}
+.check-group h3 {background:#f4f5f6; padding:10px; border-radius:6px}
+.check-group .spec {margin:7px 0}
+.check-row {font-size:15px}
+.check-row b {white-space:nowrap}
+.check-row:hover {background:#f7f7f7}
+.dot.watch {background:#e9ae00}
+.dot.ok {background:#169349}
+.check-row[aria-expanded]::after {content:'+'; margin-left:auto}
+.check-row[aria-expanded=true] {color:var(--red)}
+.check-row[aria-expanded=true]::after {content:'−'}
+.component {padding-left:18px;background:#f6f7f8}
+#telemetry .readout {position:static;transform:none;width:100%;box-shadow:none;border-radius:0;border-top:1px solid var(--line);padding:14px 0;font-variant-numeric:tabular-nums}
+#telemetry .readout-top b {font-size:17px}
+#telemetry .sample {display:none}
+#telemetry .unit {font-size:12px;color:var(--muted);margin-top:8px}
+#telemetry .temps, #telemetry .more {justify-content:space-between;font-size:15px}
+#telemetry .more {font-weight:700;margin-top:6px}
+#cams {top:auto;bottom:0;left:0;right:0;max-width:none;display:grid;grid-template-columns:repeat(6,minmax(0,auto));justify-content:center;padding:6px;gap:4px}
+#cams button {padding:0 clamp(5px,1vw,14px);box-shadow:none}
+@media(max-width:520px){
+  .tabs button {padding:0 3px;letter-spacing:.05em}
+  #cams {justify-content:stretch;grid-template-columns:1fr 1fr 1fr 1.5fr 1fr 1fr}
+  #cams button {min-width:0;padding:0;font-size:11px}
+  .mode-note {font-size:9px}
+}
+@media(min-width:600px) and (max-height:500px){
+  .shell {flex-direction:row}
+  .stage {flex:1 1 0; min-width:0}
+  .checklist {flex:0 0 40%;border-left:1px solid var(--line)}
+  .bar {flex-wrap:nowrap;padding:0 8px}
+  .mode-note {display:none}
+  .tabs {width:auto;margin-left:auto}
+  #cams button {padding:0 4px}
+}
+body.is-open #cams {visibility:hidden}
+.panel {width:min(400px,38vw);box-shadow:none}
+@media(max-width:767px) and (min-height:501px), (max-width:599px){
+  .panel {width:100%;height:54%;border-radius:0}
+}
+@media(min-width:768px), (min-width:600px) and (max-height:500px){
+  .panel {top:0;bottom:0;height:100%;left:auto;right:0;border-radius:0}
+  .sheet-grab {display:none}
+}
+body.no-webgl #cams { display:none }

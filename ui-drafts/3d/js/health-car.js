@@ -3,7 +3,7 @@ import { TORQUE_SOURCE } from './view.js';
 export const HEALTH = {
   nodata: { key: 'nodata', label: 'No data', color: 0x6e6e6e, emit: 0x8d8d8d },
   ok: { key: 'ok', label: 'OK', color: 0x146c36, emit: 0x1c9a48 },
-  watch: { key: 'watch', label: 'Watch', color: 0x8a5a00, emit: 0xd08912 },
+  watch: { key: 'watch', label: 'Watch', color: 0x8a5a00, emit: 0xffc400 },
   fail: { key: 'fail', label: 'Needs action', color: 0x8d120e, emit: 0xe10600 },
 };
 
@@ -171,6 +171,7 @@ export function applyHealth(THREE, root, byCategory) {
       mat.depthWrite = false;
       mats[key] = mat;
     }
+    obj.userData.beforeHealth ??= {material: obj.material, renderOrder: obj.renderOrder};
     obj.material = mats[key];
     obj.renderOrder = 5;
   });

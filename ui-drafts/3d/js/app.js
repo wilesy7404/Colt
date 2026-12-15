@@ -273,23 +273,8 @@ function visibleRect() {
   let bottom = vh - 8;
   let left = 8;
   let right = vw - 8;
-  const panelOpen = panel.classList.contains('open');
-  if (panelOpen && vw >= 800) {
-    const box = panel.getBoundingClientRect();
-    const edge = box.left - stageBox.left;
-    if (edge > vw * 0.35 && edge < vw) right = Math.min(right, edge - 8);
-  }
-  if (!panelOpen || vw < 800) {
-    const chrome = vw < 800 ? ['cams', 'open-items'] : ['cams', 'open-items', 'hint'];
-    for (const id of chrome) {
-      const el = document.getElementById(id);
-      if (!el || el.hidden) continue;
-      const box = el.getBoundingClientRect();
-      const y = box.top - stageBox.top;
-      if (y > 40 && y < vh) bottom = Math.min(bottom, y - 8);
-    }
-  }
-  if (panelOpen && vw < 800) bottom = Math.min(bottom, vh * 0.46);
+  const controlsBox = document.getElementById('cams').getBoundingClientRect();
+  if (controlsBox.height) bottom = Math.min(bottom, controlsBox.top - stageBox.top - 6);
   if (bottom < top + 80) bottom = vh - 8;
   if (right < left + 80) right = Math.min(vw - 8, left + 80);
   return { vw, vh, top, bottom, left, right };
@@ -341,7 +326,7 @@ function frameCar(dir) {
   const visH = Math.max(40, visible.bottom - visible.top);
   const phoneFit = visible.vw < 800;
   const widthGoal = phoneFit ? visible.vw * 0.88 : visW * 0.88;
-  const heightGoal = phoneFit ? visH * 1.15 : visH * 0.9;
+  const heightGoal = visH * 0.9;
   for (let i = 0; i < 8; i += 1) {
     camera.position.copy(sphere.center).add(direction.clone().multiplyScalar(dist));
     camera.lookAt(sphere.center);
@@ -429,7 +414,7 @@ let openId = null;
 let returnFocus = null;
 let viewName = 'iso';
 let autoOn = false;
-let savedPose = null;
+
 let glide = null;
 let sceneBits = null;
 let loopOn = false;
@@ -450,64 +435,6 @@ for (const line of PANEL_FOOTER) {
   panelFoot.append(p);
 }
 
-const tags = PARTS.map((part) => makeTag(part));
-const pinHost = document.getElementById('pins');
-const chipHost = document.getElementById('chips');
-const pinMarks = PARTS.map((part, index) => {
-  const n = index + 1;
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'pin';
-  btn.dataset.part = part.id;
-  const dot = document.createElement('i');
-  dot.className = `dot ${DOT[part.status].key}`;
-  btn.append(dot, document.createTextNode(String(n)));
-  btn.addEventListener('click', () => openPart(part.id));
-  pinHost.append(btn);
-  const chip = document.createElement('button');
-  chip.type = 'button';
-  chip.className = 'chip';
-  chip.dataset.part = part.id;
-  const chipDot = document.createElement('i');
-  chipDot.className = `dot ${DOT[part.status].key}`;
-  const num = document.createElement('b');
-  num.textContent = String(n);
-  chip.append(chipDot, num, document.createTextNode(` ${part.tag}`));
-  chip.addEventListener('click', () => openPart(part.id));
-  chipHost.append(chip);
-  return { partId: part.id, n, el: btn };
-});
-const BAY_IDS = ['coolant', 'brake-fluid', 'oil', 'suspension', 'engine'];
-let bayOpen = false;
-const bayBtn = document.createElement('button');
-bayBtn.type = 'button';
-bayBtn.className = 'pin bay';
-bayBtn.textContent = '5–9';
-const bayMenu = document.createElement('div');
-bayMenu.className = 'bay-menu';
-bayMenu.hidden = true;
-for (const id of BAY_IDS) {
-  const part = partById(id);
-  const mark = pinMarks.find((item) => item.partId === id);
-  const row = document.createElement('button');
-  row.type = 'button';
-  row.className = 'chip';
-  row.textContent = `${mark.n} ${part.tag}`;
-  row.addEventListener('click', (event) => {
-    event.stopPropagation();
-    bayOpen = false;
-    bayMenu.hidden = true;
-    openPart(id);
-  });
-  bayMenu.append(row);
-}
-bayBtn.addEventListener('click', (event) => {
-  event.stopPropagation();
-  bayOpen = !bayOpen;
-  bayMenu.hidden = !bayOpen;
-});
-pinHost.append(bayBtn, bayMenu);
-
 const CATEGORIES = [
   { id: 'engine', label: 'Engine', column: 'left', parts: [
     { part: 'engine', anchor: 'engine', name: 'Engine' },
@@ -519,6 +446,7 @@ const CATEGORIES = [
     { part: 'suspension', anchor: 'rf', name: 'RF' },
   ] },
   { id: 'front-brakes', label: 'Front Brakes', column: 'left', parts: [
+    { part: 'brake-fluid', name: 'Brake fluid' },
     { part: 'lf', anchor: 'lf', name: 'LF brake' },
     { part: 'rf', anchor: 'rf', name: 'RF brake' },
   ] },
@@ -539,122 +467,17 @@ const CATEGORIES = [
   { id: 'exhaust', label: 'Exhaust', column: 'right', parts: [
     { part: 'exhaust', anchor: 'exhaust', name: 'Catback exhaust' },
   ] },
+  { id: 'wheels', label: 'Wheels & tires', parts: PARTS.filter(p => p.corner).map(p => ({part:p.id, name:p.title})) },
+  { id: 'equipment', label: 'Safety & recovery', parts: PARTS.filter(p => ['kill','fire','tow-front','tow-rear'].includes(p.id)).map(p => ({part:p.id, name:p.title})) },
 ];
 let openSystem = null;
 let lookMode = 'clear';
 let selectedId = null;
 let hoverId = null;
 let blockHoverUntil = 0;
-const STATUS_RANK = { failed_inspection: 6, overdue: 5, due: 4, unknown: 3, approaching: 2, not_due: 1 };
-function categoryStatus(cat) {
-  let best = 'unknown';
-  for (const entry of cat.parts) {
-    const part = partById(entry.part);
-    const status = part ? part.status : 'unknown';
-    if ((STATUS_RANK[status] || 0) > (STATUS_RANK[best] || 0)) best = status;
-  }
-  return best;
-}
-const calloutMarks = CATEGORIES.map((cat) => {
-  const status = categoryStatus(cat);
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'float-tag';
-  const row = document.createElement('span');
-  row.className = 'tag-row';
-  const dot = document.createElement('i');
-  dot.className = `dot ${DOT[status].key}`;
-  const name = document.createElement('b');
-  name.textContent = cat.label;
-  row.append(dot, name);
-  const pills = document.createElement('span');
-  pills.className = 'pills';
-  const pill = document.createElement('span');
-  pill.className = 'pill';
-  pill.textContent = status === 'unknown' ? 'No data' : `${cat.parts.length} parts`;
-  pills.append(pill);
-  const stem = document.createElement('span');
-  stem.className = 'stem';
-  stem.append(document.createElement('i'));
-  btn.append(row, pills, stem);
-  btn.addEventListener('click', (event) => {
-    event.stopPropagation();
-    selectCategory(cat.id);
-  });
-  btn.addEventListener('pointerenter', (event) => {
-    if (!mouseHover(event)) return;
-    setHover(cat.id);
-  });
-  btn.addEventListener('pointerleave', (event) => {
-    if (event.pointerType && event.pointerType !== 'mouse') return;
-    if (hoverId === cat.id) setHover(null);
-  });
-  labels.append(btn);
-  return {
-    ...cat, el: btn, sx: null, sy: null, opacity: 1, want: 1, hidden: false, depth: 0,
-  };
-});
-const systemPinMarks = [];
-for (const cat of CATEGORIES) {
-  cat.parts.forEach((entry, index) => {
-    const pin = document.createElement('button');
-    pin.type = 'button';
-    pin.className = 'pin system';
-    pin.hidden = true;
-    pin.textContent = String(index + 1);
-    pin.addEventListener('click', () => openPart(entry.part));
-    pinHost.append(pin);
-    systemPinMarks.push({ ...entry, cat: cat.id, el: pin, ax: null, ay: null });
-  });
-}
-document.getElementById('system-back').addEventListener('click', () => leaveSystem());
-document.getElementById('look').addEventListener('click', (event) => {
-  const btn = event.target.closest('button[data-look]');
-  if (!btn) return;
-  setLook(btn.dataset.look);
-});
 const readouts = PARTS.filter((part) => part.corner).map((part) => makeReadout(part));
-const leaderLines = new Map();
-const leaderRay = new THREE.Raycaster();
-for (const item of [...tags, ...readouts]) {
-  const halo = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-  halo.setAttribute('stroke', '#ffffff');
-  halo.setAttribute('stroke-width', '4');
-  halo.setAttribute('stroke-linecap', 'round');
-  halo.setAttribute('vector-effect', 'non-scaling-stroke');
-  halo.setAttribute('opacity', '0');
-  const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-  line.setAttribute('stroke', '#111111');
-  line.setAttribute('stroke-width', '1.25');
-  line.setAttribute('stroke-linecap', 'round');
-  line.setAttribute('vector-effect', 'non-scaling-stroke');
-  line.setAttribute('opacity', '0');
-  const dashHalo = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-  dashHalo.setAttribute('stroke', '#ffffff');
-  dashHalo.setAttribute('stroke-width', '4');
-  dashHalo.setAttribute('stroke-linecap', 'round');
-  dashHalo.setAttribute('stroke-dasharray', '5 4');
-  dashHalo.setAttribute('vector-effect', 'non-scaling-stroke');
-  dashHalo.setAttribute('opacity', '0');
-  const dash = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-  dash.setAttribute('stroke', '#111111');
-  dash.setAttribute('stroke-width', '1.25');
-  dash.setAttribute('stroke-linecap', 'round');
-  dash.setAttribute('stroke-dasharray', '5 4');
-  dash.setAttribute('vector-effect', 'non-scaling-stroke');
-  dash.setAttribute('opacity', '0');
-  const ring = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-  ring.setAttribute('r', '4.5');
-  ring.setAttribute('fill', '#ffffff');
-  ring.setAttribute('opacity', '0');
-  const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-  dot.setAttribute('r', '2.4');
-  dot.setAttribute('fill', '#111111');
-  dot.setAttribute('opacity', '0');
-  leaders.append(halo, line, dashHalo, dash, ring, dot);
-  leaderLines.set(item, { halo, line, dashHalo, dash, ring, dot });
-}
-
+const tabOverview = document.getElementById('tab-overview');
+tabOverview.addEventListener('click', () => setMode('overview'));
 tabPre.addEventListener('click', () => setMode('pre'));
 tabTel.addEventListener('click', () => setMode('tel'));
 backBtn.addEventListener('click', () => closePart());
@@ -710,39 +533,14 @@ function showFallback(message) {
   window.__ready = true;
 }
 
-function makeTag(part) {
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'tag';
-  btn.dataset.part = part.id;
-  const dot = document.createElement('i');
-  dot.className = `dot ${DOT[part.status].key}`;
-  const text = document.createElement('span');
-  const name = document.createElement('b');
-  name.textContent = part.tag;
-  text.append(name);
-  if (part.line) {
-    const small = document.createElement('small');
-    small.textContent = part.line;
-    text.append(small);
-  }
-  btn.append(dot, text);
-  btn.addEventListener('click', () => openPart(part.id));
-  labels.append(btn);
-  return blankItem(btn, part.id, 'pre');
-}
-
 function makeReadout(part) {
-  const btn = document.createElement('button');
-  btn.type = 'button';
+  const btn = document.createElement('section');
   btn.className = 'readout';
   btn.dataset.part = part.id;
-  btn.hidden = true;
-  btn.setAttribute('aria-label', `${part.corner} sample tire and brake readings`);
   const top = document.createElement('span');
   top.className = 'readout-top';
   const name = document.createElement('b');
-  name.textContent = part.corner;
+  name.textContent = {LF:'Left front', RF:'Right front', LR:'Left rear', RR:'Right rear'}[part.corner];
   const chip = document.createElement('span');
   chip.className = 'sample';
   chip.textContent = 'SAMPLE';
@@ -765,8 +563,7 @@ function makeReadout(part) {
     more.append(span);
   }
   btn.append(top, unit, temps, more);
-  btn.addEventListener('click', () => openPart(part.id));
-  labels.append(btn);
+  document.getElementById('telemetry').append(btn);
   return blankItem(btn, part.id, 'tel');
 }
 
@@ -787,15 +584,32 @@ function paintInspection() {
   applyHealth(THREE, sceneBits.model.group, healthMap());
 }
 
-function lockInspection() {
-  if (!sceneBits || mode !== 'pre') return;
-  const phone = stage.clientWidth < 800;
-  viewName = 'iso';
-  glide = null;
-  frameCar(directionFrom(phone ? 62 : 36, phone ? 20 : 28));
-  sceneBits.controls.enabled = false;
-  paintInspection();
-  kick();
+function updateSummary() {
+  const counts = {ok:0, watch:0, fail:0, nodata:0};
+  for (const group of CHECKLIST) for (const item of group.items) counts[checkState[item.id] || 'nodata']++;
+  document.getElementById('summary').textContent =
+    `${counts.ok} OK · ${counts.watch} watch · ${counts.fail} need action · ${counts.nodata} unchecked`;
+}
+
+function renderSystems() {
+  const host = document.getElementById('systems');
+  host.replaceChildren();
+  for (const cat of CATEGORIES) {
+    const btn = document.createElement('button');
+    btn.className = 'check-row';
+    btn.textContent = cat.label;
+    btn.setAttribute('aria-expanded', String(openSystem === cat.id));
+    btn.addEventListener('click', () => selectCategory(cat.id));
+    host.append(btn);
+    if (openSystem !== cat.id) continue;
+    for (const entry of cat.parts) {
+      const part = document.createElement('button');
+      part.className = 'check-row component';
+      part.textContent = entry.name;
+      part.addEventListener('click', () => openPart(entry.part));
+      host.append(part);
+    }
+  }
 }
 
 function renderChecklist() {
@@ -810,6 +624,7 @@ function renderChecklist() {
     const spec = document.createElement('p');
     spec.className = 'spec';
     spec.textContent = group.spec;
+    spec.hidden = !group.spec || group.spec === 'No spec entered';
     section.append(title, spec);
     for (const item of group.items) {
       const btn = document.createElement('button');
@@ -831,6 +646,7 @@ function renderChecklist() {
         const index = HEALTH_CYCLE.indexOf(key);
         checkState[item.id] = HEALTH_CYCLE[(index + 1) % HEALTH_CYCLE.length];
         paint();
+        updateSummary();
         paintInspection();
         kick();
       });
@@ -840,27 +656,60 @@ function renderChecklist() {
   }
 }
 renderChecklist();
+updateSummary();
+renderSystems();
+paintSamples(0);
+
+setInterval(() => {
+  if (mode === 'tel' && !document.hidden) paintSamples(performance.now() / 1000);
+}, 500);
 
 function setMode(next) {
   if (mode === next) return;
   mode = next;
   document.body.dataset.mode = next;
   const telemetry = next === 'tel';
-  tabPre.setAttribute('aria-selected', String(!telemetry));
+  tabPre.setAttribute('aria-selected', String(next === 'pre'));
   tabTel.setAttribute('aria-selected', String(telemetry));
   modeNote.textContent = telemetry ? 'SAMPLE DATA - NOT LIVE' : 'EXAMPLE DATA · SAMPLE BUILD';
+  tabOverview.setAttribute('aria-selected', String(next === 'overview'));
   if (openId) closePart();
-  selectedId = null;
-  hoverId = null;
-  openSystem = null;
-  if (next === 'pre') {
-    viewName = 'iso';
-    glide = null;
-    requestAnimationFrame(() => lockInspection());
-  } else if (sceneBits && viewName === 'iso' && !openId) {
-    glideTo(viewPose(isoView(phoneLayout(), false)));
-  }
-  paintInspection();
+  selectedId = hoverId = openSystem = null;
+  renderSystems();
+  glide = null;
+  cameraTurn = null;
+  viewName = 'iso';
+  paintCams();
+  if (!sceneBits) return;
+  sceneBits.model.group.traverse(obj => {
+    if (obj.userData.beforeHealth) {
+      Object.assign(obj, obj.userData.beforeHealth);
+      delete obj.userData.beforeHealth;
+    }
+  });
+  refreshFocus();
+  frameCar(presetDirection());
+  kick();
+}
+
+let cameraTurn = null;
+function presetDirection() {
+  if (viewName === 'iso' && stage.clientWidth < 800) return directionFrom(62, 20);
+  const view = presetById(viewName);
+  return directionFrom(view.azimuth, view.elevation);
+}
+
+// Interpolate angles along the shorter arc, fitting the projected car at every step.
+function stepTurn() {
+  if (!cameraTurn) return false;
+  const t = Math.min(1, (performance.now() - cameraTurn.start) / GLIDE_MS);
+  const eased = easeInOutCubic(t);
+  const {from, to} = cameraTurn;
+  const delta = to.theta - from.theta;
+  const theta = from.theta + Math.atan2(Math.sin(delta), Math.cos(delta)) * eased;
+  frameCar(new THREE.Vector3().setFromSphericalCoords(1, from.phi + (to.phi - from.phi) * eased, theta));
+  if (t === 1) cameraTurn = null;
+  return true;
 }
 
 function buildCameraButtons() {
@@ -882,8 +731,13 @@ function onCameraClick(event) {
   viewName = btn.dataset.view;
   autoOn = false;
   glide = null;
-  const view = presetById(viewName);
-  frameCar(directionFrom(view.azimuth, view.elevation));
+  const { camera, controls } = sceneBits;
+  cameraTurn = {
+    start: performance.now(),
+    from: new THREE.Spherical().setFromVector3(camera.position.clone().sub(controls.target)),
+    to: new THREE.Spherical().setFromVector3(presetDirection()),
+  };
+  if (reduceMotion) { cameraTurn = null; frameCar(presetDirection()); }
   paintCams();
   kick();
 }
@@ -898,17 +752,11 @@ function paintCams() {
 function openPart(id) {
   const part = partById(id);
   if (!part) return;
-  if (!sceneBits) {
-    showPanel(part);
-    document.body.classList.add('is-open');
-    return;
-  }
-  if (!openId) savedPose = livePose();
   openId = id;
   showPanel(part);
   document.body.classList.add('is-open');
-  sceneBits.model.setFocus(id);
-  glideTo(frameOpen(savedPose));
+  if (sceneBits) sceneBits.model.setFocus(id);
+  kick();
 }
 
 function closePart() {
@@ -919,14 +767,8 @@ function closePart() {
   hidePanel();
   document.body.classList.remove('is-open');
   if (sceneBits) sceneBits.model.setFocus(null);
-  if (sceneBits && savedPose) {
-    const pose = savedPose;
-    viewName = pose.viewName || 'iso';
-    autoOn = !!pose.auto;
-    savedPose = null;
-    glideTo(pose);
-    paintCams();
-  }
+  refreshFocus();
+  kick();
   if (backTo && typeof backTo.focus === 'function') backTo.focus();
 }
 
@@ -969,6 +811,8 @@ function showPanel(part) {
   panel.classList.add('open');
   panel.setAttribute('aria-hidden', 'false');
   stage.inert = true;
+  document.getElementById('overview').inert = true;
+  panel.querySelector('.panel-scroll').scrollTop = 0;
   backBtn.focus();
 }
 
@@ -976,6 +820,7 @@ function hidePanel() {
   panel.classList.remove('open');
   panel.setAttribute('aria-hidden', 'true');
   stage.inert = false;
+  document.getElementById('overview').inert = false;
   crumb.textContent = 'Car';
 }
 
@@ -1057,7 +902,9 @@ async function startWebGL() {
   renderer.setClearColor(0xffffff, 1);
   const camera = new THREE.PerspectiveCamera(30, 1, 0.02, 200);
   const controls = new OrbitControls(camera, canvas);
-  controls.enableDamping = true;
+  controls.enabled = false;
+  controls.enableZoom = false;
+  controls.enableDamping = false;
   controls.dampingFactor = 0.08;
   controls.enablePan = false;
   controls.enableRotate = cameraPresets.allowOrbit;
@@ -1163,7 +1010,6 @@ async function startWebGL() {
     };
   };
   window.__renderer = renderer;
-  window.__setLook = setLook;
   window.__renderOnce = () => {
     renderer.info.reset();
     const t0 = performance.now();
@@ -1174,8 +1020,7 @@ async function startWebGL() {
       triangles: renderer.info.render.triangles,
     };
   };
-  const phoneOpen = stage.clientWidth < 800;
-  frameCar(directionFrom(phoneOpen ? 62 : 36, phoneOpen ? 20 : 28));
+  frameCar(presetDirection());
   controls.update();
   paintCams();
 
@@ -1208,7 +1053,7 @@ async function startWebGL() {
     const dy = event.clientY - down.y;
     down = null;
     if (dx * dx + dy * dy > 64) return;
-    if (mode === 'pre') return;
+    if (mode !== 'overview') return;
     const category = categoryAt(event.clientX, event.clientY);
     if (sceneBits.editAnchors) return;
     if (category) selectCategory(category);
@@ -1216,7 +1061,9 @@ async function startWebGL() {
   });
   canvas.addEventListener('pointermove', (event) => {
     if (!mouseHover(event)) return;
+    if (mode !== 'overview' || event.buttons) return;
     hoverPoint = { x: event.clientX, y: event.clientY };
+    kick();
   });
   canvas.addEventListener('pointerleave', (event) => {
     if (event.pointerType && event.pointerType !== 'mouse') return;
@@ -1239,22 +1086,17 @@ async function startWebGL() {
     kick();
   });
 
-  const world = new THREE.Vector3();
-  const ndc = new THREE.Vector3();
-  const forward = new THREE.Vector3();
   let frames = 0;
-  let sampleT = 0;
+
 
   function resize() {
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(Math.max(1, stage.clientWidth), Math.max(1, stage.clientHeight), false);
-    const phone = stage.clientWidth < 800;
-    if (mode === 'pre' || (viewName === 'iso' && !glide)) frameCar(directionFrom(phone ? 62 : 36, phone ? 20 : 28));
-    else frameCar(camera.position.clone().sub(carSphere().center));
+    if (!cameraTurn) frameCar(presetDirection());
     kick();
   }
   resize();
-  paintInspection();
+  refreshFocus();
   new ResizeObserver(resize).observe(stage);
   window.addEventListener('orientationchange', () => resize());
   if (window.visualViewport) window.visualViewport.addEventListener('resize', () => resize());
@@ -1264,11 +1106,11 @@ async function startWebGL() {
       loopOn = false;
       return;
     }
-    const dt = 0.016;
-    sampleT += dt;
-    const gliding = stepGlide();
+
+
+    const gliding = stepTurn();
     if (!gliding) syncCarFrame();
-    else sceneBits.free = safeFrame(stage.clientWidth < 800, Boolean(openId));
+    else sceneBits.free = visibleRect();
     controls.autoRotate = autoOn && !openId && !gliding && cameraPresets.allowOrbit;
     controls.autoRotateSpeed = 0.45;
     controls.enabled = mode !== 'pre' && cameraPresets.allowOrbit && !openId;
@@ -1276,12 +1118,9 @@ async function startWebGL() {
     const under = camera.position.y < 0.02;
     floor.visible = !under;
     shadow.material.opacity = under ? 0 : 1;
-    const busy = moved || gliding || autoOn || mode === 'tel' || frames < 4 || (window.__pump || 0) > 0;
+    const busy = moved || gliding || autoOn || frames < 4 || (window.__pump || 0) > 0;
     if (window.__pump > 0) window.__pump -= 1;
-    if (busy && !reduceMotion) {
-      for (const wheel of model.wheels) wheel.rotation.z += dt * 0.08;
-    }
-    if (hoverPoint && mode !== 'pre' && performance.now() >= blockHoverUntil) {
+    if (hoverPoint && mode === 'overview' && performance.now() >= blockHoverUntil) {
       setHover(categoryAt(hoverPoint.x, hoverPoint.y));
       hoverPoint = null;
     }
@@ -1301,19 +1140,12 @@ async function startWebGL() {
         height: box.h,
       };
     }
-    if (!openId) layoutLabels(camera, model.anchors, world, ndc, forward);
-    else clearLeaders();
-    const layoutMoving = calloutMarks.some((item) => (
-      item.targetY != null && item.slotY != null
-      && (Math.abs(item.slotY - item.targetY) > 1.5 || Math.abs((item.slotX || 0) - (item.targetX || 0)) > 1.5)
-    ));
-    if (mode === 'tel') paintSamples(sampleT);
     frames += 1;
     if (frames === 1) canvas.classList.add('is-shown');
     if (frames === 3) window.__ready = true;
     window.__eyeY = camera.position.y;
     placeModelNote();
-    if (busy || layoutMoving) requestAnimationFrame(frame);
+    if (busy) requestAnimationFrame(frame);
     else loopOn = false;
   }
   kick = () => {
@@ -1421,197 +1253,18 @@ function applyPose(pose) {
   camera.lookAt(controls.target);
 }
 
-function glideTo(pose) {
-  if (!sceneBits) return;
-  const from = glide ? clonePose(glide.to) : livePose();
-  glide = {
-    from,
-    to: clonePose(pose),
-    start: performance.now(),
-    ms: reduceMotion ? 1 : GLIDE_MS,
-  };
-  kick();
-}
-
-function stepGlide() {
-  if (!glide || !sceneBits) return false;
-  const { camera, controls, rig, yaw } = sceneBits;
-  const t = Math.min(1, (performance.now() - glide.start) / glide.ms);
-  const eased = easeInOutCubic(t);
-  camera.position.lerpVectors(glide.from.cam, glide.to.cam, eased);
-  controls.target.lerpVectors(glide.from.target, glide.to.target, eased);
-  rig.position.lerpVectors(glide.from.rig, glide.to.rig, eased);
-  yaw.rotation.y = glide.from.yaw + (glide.to.yaw - glide.from.yaw) * eased;
-  camera.lookAt(controls.target);
-  if (t < 1) return true;
-  applyPose(glide.to);
-  glide = null;
-  controls.update();
-  return false;
-}
-
 function easeInOutCubic(t) {
   return t < 0.5 ? 4 * t * t * t : 1 - ((-2 * t + 2) ** 3) / 2;
 }
 
-function frameOpen(base) {
-  const phone = phoneLayout();
-  const fitted = isoView(phone, true);
-  return {
-    cam: new THREE.Vector3(...fitted.position),
-    target: new THREE.Vector3(...fitted.target),
-    rig: new THREE.Vector3(),
-    yaw: base.yaw,
-    auto: false,
-    viewName: 'custom',
-  };
-}
-
-const PHONE_PRE = {
-  fluids: { x: 0.2, y: 0.14 },
-  lf: { x: 0.16, y: 0.3 },
-  lr: { x: 0.15, y: 0.46 },
-  suspension: { x: 0.22, y: 0.6 },
-  rf: { x: 0.84, y: 0.26 },
-  engine: { x: 0.86, y: 0.42 },
-  rr: { x: 0.84, y: 0.56 },
-};
-const PHONE_TEL = {
-  lf: { x: 0.24, y: 0.16 },
-  rf: { x: 0.76, y: 0.16 },
-  lr: { x: 0.24, y: 0.52 },
-  rr: { x: 0.76, y: 0.52 },
-};
-const LEFT_PARTS = new Set(['lf', 'lr', 'suspension', 'fluids']);
-
-function pinLayout(rect) {
-  return rect.width < 600 && mode === 'pre';
-}
-
-const PIN_FACE = {
-  lf: new THREE.Vector3(0, 0, -1),
-  rf: new THREE.Vector3(0, 0, 1),
-  lr: new THREE.Vector3(0, 0, -1),
-  rr: new THREE.Vector3(0, 0, 1),
-  engine: new THREE.Vector3(0, 1, 0),
-  coolant: new THREE.Vector3(0, 1, 0),
-  'brake-fluid': new THREE.Vector3(0, 1, 0),
-  oil: new THREE.Vector3(0, 1, 0),
-  kill: new THREE.Vector3(0, 0, -1),
-  fire: new THREE.Vector3(0, 0, -1),
-  'tow-front': new THREE.Vector3(1, 0, 0),
-  'tow-rear': new THREE.Vector3(-1, 0, 0),
-};
-
-function pinFacesAway(partId, anchorWorld, camera) {
-  const face = PIN_FACE[partId];
-  if (!face || !sceneBits) return false;
-  const faceWorld = face.clone().transformDirection(sceneBits.model.group.matrixWorld);
-  return camera.position.clone().sub(anchorWorld).dot(faceWorld) < -0.05;
-}
-
-function pinBlocked(camera, anchorWorld, partId, dist) {
-  const direction = anchorWorld.clone().sub(camera.position);
-  if (direction.lengthSq() < 1e-6) return true;
-  leaderRay.set(camera.position, direction.normalize());
-  leaderRay.far = Math.max(0.05, dist - 0.06);
-  const hits = leaderRay.intersectObject(sceneBits.model.group, true);
-  return hits.some((hit) => hit.object.userData?.inner && hit.object.userData.part !== partId);
-}
-
-function layoutPins(camera, anchors, world, ndc, forward, rect) {
-  for (const item of tags) item.el.hidden = true;
-  for (const item of readouts) item.el.hidden = true;
-  const baySpots = [];
-  for (const pin of pinMarks) {
-    const anchor = anchors[pin.partId];
-    const bay = BAY_IDS.includes(pin.partId);
-    if (!anchor) {
-      pin.el.hidden = true;
-      continue;
-    }
-    anchor.getWorldPosition(world);
-    const anchorWorld = world.clone();
-    const behind = anchorWorld.clone().sub(camera.position).dot(forward) <= 0.05;
-    ndc.copy(anchorWorld).project(camera);
-    const dist = anchorWorld.distanceTo(camera.position);
-    const show = !behind && ndc.z < 1 && ndc.z > -1 && !pinFacesAway(pin.partId, anchorWorld, camera) && !pinBlocked(camera, anchorWorld, pin.partId, dist);
-    if (bay) {
-      pin.el.hidden = true;
-      if (show) {
-        const spot = ndcToStage(ndc);
-        baySpots.push(spot);
-      }
-      continue;
-    }
-    pin.el.hidden = !show;
-    if (!show) continue;
-    const pinAt = ndcToStage(ndc);
-    pin.el.style.left = `${pinAt.x}px`;
-    pin.el.style.top = `${pinAt.y}px`;
-  }
-  bayBtn.hidden = baySpots.length === 0;
-  bayMenu.hidden = bayBtn.hidden || !bayOpen;
-  if (baySpots.length) {
-    const x = baySpots.reduce((sum, spot) => sum + spot.x, 0) / baySpots.length;
-    const y = baySpots.reduce((sum, spot) => sum + spot.y, 0) / baySpots.length;
-    bayBtn.style.left = `${x}px`;
-    bayBtn.style.top = `${y}px`;
-    bayMenu.style.left = `${x}px`;
-    bayMenu.style.top = `${y}px`;
-  }
-}
-
-function anchorNode(id) {
-  const model = sceneBits && sceneBits.model;
-  if (!model) return null;
-  return (model.anchors && model.anchors[id]) || (model.callouts && model.callouts[id]) || null;
-}
-
-function syncSystemHead() {
-  let head = document.getElementById('system-head');
-  if (!head) {
-    head = document.createElement('div');
-    head.id = 'system-head';
-    head.className = 'system-head';
-    chipHost.before(head);
-  }
-  const cat = CATEGORIES.find((item) => item.id === openSystem);
-  head.hidden = !cat;
-  head.replaceChildren();
-  if (!cat) return;
-  const name = document.createElement('b');
-  name.textContent = cat.label;
-  const pill = document.createElement('span');
-  pill.className = 'pill';
-  const count = cat.parts.length;
-  pill.textContent = `${count} ${count === 1 ? 'part' : 'parts'}`;
-  head.append(name, pill);
-}
-
 function enterSystem(id) {
   openSystem = id;
-  const cat = CATEGORIES.find((item) => item.id === id);
-  crumb.textContent = cat ? cat.label : 'Car';
-  document.getElementById('system-back').hidden = false;
-  syncSystemHead();
-  bayOpen = false;
+  renderSystems();
   kick();
 }
 
 function leaveSystem() {
-  openSystem = null;
-  crumb.textContent = 'Car';
-  document.getElementById('system-back').hidden = true;
-  syncSystemHead();
-  kick();
-}
-
-function lockFit(view) {
-  if (!view || !view.fitDistance || !sceneBits) return;
-  sceneBits.controls.minDistance = view.fitDistance * 0.98;
-  sceneBits.controls.maxDistance = view.fitDistance * 2.4;
-  window.__fitDistance = view.fitDistance;
+  enterSystem(null);
 }
 
 function mouseHover(event) {
@@ -1625,14 +1278,12 @@ function refreshFocus() {
     paintInspection();
     return;
   }
+  kick();
   if (sceneBits) applyLook(THREE, sceneBits.model.group, lookMode, { selected: selectedId, hovered: hoverId });
-  for (const item of calloutMarks) {
-    item.el.classList.toggle('is-selected', item.id === selectedId);
-    item.el.classList.toggle('is-hover', item.id === hoverId && item.id !== selectedId);
-  }
 }
 
 function selectCategory(id) {
+  if (!CATEGORIES.some(cat => cat.id === id)) return;
   if (selectedId === id) {
     selectedId = null;
     hoverId = null;
@@ -1661,338 +1312,6 @@ function setHover(id) {
   refreshFocus();
 }
 
-function setLook(modeName) {
-  lookMode = modeName === 'highlight' ? 'highlight' : 'clear';
-  for (const node of document.querySelectorAll('#look button')) {
-    node.setAttribute('aria-pressed', String(node.dataset.look === lookMode));
-  }
-  refreshFocus();
-  kick();
-}
-
-function nearerAnchor(a, b, camera) {
-  const left = anchorNode(a);
-  const right = anchorNode(b);
-  if (!left) return right;
-  if (!right) return left;
-  const la = new THREE.Vector3();
-  const lb = new THREE.Vector3();
-  left.getWorldPosition(la);
-  right.getWorldPosition(lb);
-  return la.distanceToSquared(camera.position) <= lb.distanceToSquared(camera.position) ? left : right;
-}
-
-const CALLOUT_LIFT = {
-  engine: 0.2,
-  'front-suspension': 0.36,
-  'rear-suspension': 0.36,
-  'front-brakes': 0.05,
-  'rear-brakes': 0.05,
-  fuel: 0.16,
-  exhaust: 0.12,
-  drivetrain: 0.22,
-};
-function calloutNode(item, camera) {
-  if (item.id === 'front-brakes') return nearerAnchor('lf', 'rf', camera);
-  if (item.id === 'rear-brakes') return nearerAnchor('lr', 'rr', camera);
-  return anchorNode(item.id);
-}
-
-function tagBox(x, y, w, h, place) {
-  const lift = place.lift || 0;
-  const dx = place.dx || 0;
-  const cx = x + dx;
-  const gap = 12 + Math.abs(lift);
-  if (lift < 0) {
-    const top = y + gap;
-    return { left: cx - w / 2, right: cx + w / 2, top, bottom: top + h };
-  }
-  const bottom = y - gap;
-  return { left: cx - w / 2, right: cx + w / 2, top: bottom - h, bottom };
-}
-
-function applyTagPlace(item, x, y, place) {
-  const lift = place.lift || 0;
-  const dx = place.dx || 0;
-  const gap = 12 + Math.abs(lift);
-  const px = Math.round(x + dx);
-  const py = Math.round(lift < 0 ? y + gap : y - gap);
-  const shiftY = lift < 0 ? '0%' : '-100%';
-  item.el.style.transform = `translate3d(${px}px, ${py}px, 0) translate(-50%, ${shiftY})`;
-  const reach = Math.hypot(dx, gap);
-  const angle = Math.atan2(dx, gap) * (180 / Math.PI);
-  const stemEl = item.el.querySelector('.stem');
-  if (stemEl) {
-    stemEl.style.top = lift < 0 ? '0' : '100%';
-    stemEl.style.height = `${reach}px`;
-    stemEl.style.transformOrigin = lift < 0 ? 'bottom center' : 'top center';
-    const spin = lift < 0 ? -angle : angle;
-    const liftStem = lift < 0 ? ' translateY(-100%)' : '';
-    stemEl.style.transform = `translateX(-50%)${liftStem} rotate(${spin.toFixed(2)}deg)`;
-  }
-  return tagBox(x, y, item.w, item.h, place);
-}
-
-function rectsOverlap(a, b, pad) {
-  return a.left - pad < b.right + pad && a.right + pad > b.left - pad && a.top - pad < b.bottom + pad && a.bottom + pad > b.top - pad;
-}
-
-function tagOnStage(box, stageW, stageH) {
-  return box.left >= 4 && box.top >= 4 && box.right <= stageW - 4 && box.bottom <= stageH - 4;
-}
-
-function farOfCenter(camera, point) {
-  const center = carSphere().center;
-  const toCam = camera.position.clone().sub(center);
-  const toAnchor = point.clone().sub(center);
-  toCam.y = 0;
-  toAnchor.y = 0;
-  if (toCam.length() < 1e-4 || toAnchor.length() < 0.25) return false;
-  return toCam.normalize().dot(toAnchor) < -0.12;
-}
-
-function tagCandidates(item, x, y, stageW, car) {
-  const outward = x >= stageW / 2 ? 1 : -1;
-  const w = Math.max(36, item.w);
-  const shifts = [0];
-  for (const step of [0.35, 0.7, 1.05]) shifts.push(outward * w * step, -outward * w * step);
-  const lifts = [0, 12, 24, -12, -24];
-  if (car) {
-    const above = Math.round(y - car.top - 8);
-    const below = -Math.round(car.bottom - y - 8);
-    if (above > 20 && above < 240) lifts.push(above);
-    if (below < -20 && below > -240) lifts.push(below);
-  }
-  const list = [];
-  if (item.place) list.push(item.place);
-  for (const lift of lifts) {
-    for (const dx of shifts) list.push({ dx, lift });
-  }
-  return list;
-}
-
-function onCarBody(box, car) {
-  if (!car) return false;
-  return rectsOverlap(box, car, -4);
-}
-
-function pickTagPlace(item, x, y, owners, stageW, stageH, car) {
-  const current = item.place || { dx: 0, lift: 0 };
-  const currentBox = tagBox(x, y, item.w, item.h, current);
-  const clear = (box, pad) => tagOnStage(box, stageW, stageH) && !owners.some((other) => rectsOverlap(box, other, pad));
-  if (clear(currentBox, 0) && !onCarBody(currentBox, car)) return current;
-  let best = null;
-  let bestScore = Infinity;
-  for (const place of tagCandidates(item, x, y, stageW, car)) {
-    const box = tagBox(x, y, item.w, item.h, place);
-    if (!clear(box, 4)) continue;
-    const score = Math.abs(place.dx || 0) + Math.abs(place.lift || 0) * 0.45 + (onCarBody(box, car) ? 280 : 0);
-    if (score < bestScore) {
-      best = place;
-      bestScore = score;
-    }
-  }
-  return best;
-}
-
-function layoutCallouts(camera, world, ndc, forward, rect) {
-  for (const pin of systemPinMarks) pin.el.hidden = true;
-  camera.getWorldDirection(forward);
-  const stageW = Math.max(1, stage.clientWidth);
-  const stageH = Math.max(1, stage.clientHeight);
-  const placed = [];
-  for (const item of calloutMarks) {
-    const node = calloutNode(item, camera);
-    item.el.hidden = false;
-    if (!node) {
-      item.want = 0;
-      item.far = false;
-      continue;
-    }
-    node.getWorldPosition(world);
-    world.y += CALLOUT_LIFT[item.id] || 0.12;
-    const behind = world.clone().sub(camera.position).dot(forward) <= 0.05;
-    ndc.copy(world).project(camera);
-    const tx = (ndc.x * 0.5 + 0.5) * stageW;
-    const ty = (-ndc.y * 0.5 + 0.5) * stageH;
-    if (item.sx == null) {
-      item.sx = tx;
-      item.sy = ty;
-    } else {
-      item.sx += (tx - item.sx) * 0.45;
-      item.sy += (ty - item.sy) * 0.45;
-    }
-    item.w = item.el.offsetWidth || 96;
-    item.h = item.el.offsetHeight || 36;
-    item.depth = world.distanceTo(camera.position);
-    item.far = farOfCenter(camera, world);
-    item.off = behind || ndc.z < -1 || ndc.z > 1;
-    placed.push(item);
-  }
-  placed.sort((a, b) => a.depth - b.depth);
-  const carProj = projectCanvas(camera, modelCorners());
-  const car = { left: carProj.minX + 8, right: carProj.maxX - 8, top: carProj.minY + 6, bottom: carProj.maxY - 6 };
-  const owners = [];
-  for (const item of placed) {
-    const x = item.sx;
-    const y = item.sy;
-    if (item.off) {
-      item.want = 0;
-      item.hidden = true;
-    } else {
-      const place = pickTagPlace(item, x, y, owners, stageW, stageH, car);
-      if (place) {
-        item.place = place;
-        item.hidden = false;
-        item.want = item.id === selectedId ? 1 : (item.far ? 0.6 : 1);
-        owners.push(tagBox(x, y, item.w, item.h, place));
-      } else if (item.far) {
-        item.hidden = true;
-        item.want = 0;
-      } else {
-        item.hidden = true;
-        item.want = 0;
-      }
-    }
-    const place = item.place || { dx: 0, lift: 0 };
-    applyTagPlace(item, x, y, place);
-    const step = 0.016 / 0.15;
-    const delta = item.want - item.opacity;
-    item.opacity += Math.sign(delta) * Math.min(Math.abs(delta), step);
-    item.el.style.opacity = String(item.opacity);
-    item.el.style.pointerEvents = item.opacity > 0.5 && !item.hidden ? 'auto' : 'none';
-  }
-  window.__calloutState = calloutMarks.map((item) => ({
-    id: item.id,
-    x: Math.round(item.sx || 0),
-    y: Math.round(item.sy || 0),
-    opacity: Number((item.opacity || 0).toFixed(3)),
-    hidden: Boolean(item.hidden) || (item.opacity || 0) < 0.5,
-    place: item.place || null,
-  }));
-  window.__leaderCrossings = 0;
-}
-
-function segmentHitsBox(a, b, box) {
-  const steps = 14;
-  for (let i = 1; i < steps; i += 1) {
-    const t = i / steps;
-    const x = a.x + (b.x - a.x) * t;
-    const y = a.y + (b.y - a.y) * t;
-    if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) {
-      const prev = (i - 1) / steps;
-      return { x: a.x + (b.x - a.x) * prev, y: a.y + (b.y - a.y) * prev };
-    }
-  }
-  return null;
-}
-
-function layoutSystemPins(camera, world, ndc, forward, rect) {
-  for (const item of calloutMarks) item.el.hidden = item.id !== selectedId;
-  const active = new Set((CATEGORIES.find((item) => item.id === openSystem) || { parts: [] }).parts.map((item) => item.part));
-  for (const chip of chipHost.children) chip.hidden = !active.has(chip.dataset.part);
-  for (const pin of systemPinMarks) {
-    const showCat = pin.cat === openSystem;
-    const node = anchorNode(pin.anchor);
-    if (!showCat || !node) {
-      pin.el.hidden = true;
-      continue;
-    }
-    node.getWorldPosition(world);
-    const behind = world.clone().sub(camera.position).dot(forward) <= 0.05;
-    ndc.copy(world).project(camera);
-    pin.el.hidden = behind || ndc.z > 1;
-    if (pin.el.hidden) continue;
-    const sysAt = ndcToStage(ndc);
-    const tx = sysAt.x;
-    const ty = sysAt.y;
-    if (pin.ax == null) {
-      pin.ax = tx;
-      pin.ay = ty;
-    } else {
-      pin.ax += (tx - pin.ax) * 0.2;
-      pin.ay += (ty - pin.ay) * 0.2;
-    }
-    pin.el.style.left = `${pin.ax}px`;
-    pin.el.style.top = `${pin.ay}px`;
-  }
-}
-
-function layoutLabels(camera, anchors, world, ndc, forward) {
-  const rect = stage.getBoundingClientRect();
-  camera.getWorldDirection(forward);
-  const phone = rect.width < 800;
-  const narrow = rect.width < 600;
-  if (mode === 'pre') {
-    document.body.classList.remove('callout-layout', 'pin-layout', 'system-layout');
-    for (const item of calloutMarks) item.el.hidden = true;
-    for (const item of tags) item.el.hidden = true;
-    for (const item of readouts) item.el.hidden = true;
-    for (const pin of pinMarks) pin.el.hidden = true;
-    bayBtn.hidden = true;
-    bayMenu.hidden = true;
-    clearLeaders();
-    return;
-  }
-  if (mode === 'pre' && !openSystem) {
-    document.body.classList.add('callout-layout');
-    document.body.classList.remove('pin-layout', 'system-layout');
-    for (const item of tags) item.el.hidden = true;
-    for (const item of readouts) item.el.hidden = true;
-    for (const pin of pinMarks) pin.el.hidden = true;
-    bayBtn.hidden = true;
-    bayMenu.hidden = true;
-    layoutCallouts(camera, world, ndc, forward, rect);
-    clearLeaders();
-    return;
-  }
-  document.body.classList.remove('callout-layout');
-  if (mode === 'pre' && openSystem) {
-    document.body.classList.add('system-layout');
-    document.body.classList.remove('pin-layout');
-    for (const item of tags) item.el.hidden = true;
-    for (const item of readouts) item.el.hidden = true;
-    for (const pin of pinMarks) pin.el.hidden = true;
-    bayBtn.hidden = true;
-    document.body.classList.add('callout-layout');
-    layoutCallouts(camera, world, ndc, forward, rect);
-    layoutSystemPins(camera, world, ndc, forward, rect);
-    clearLeaders();
-    return;
-  }
-  document.body.classList.remove('system-layout');
-  document.body.classList.toggle('pin-layout', narrow && mode === 'pre');
-  const shown = mode === 'pre' ? tags : readouts;
-  for (const item of tags) item.el.hidden = mode !== 'pre';
-  for (const item of readouts) item.el.hidden = mode !== 'tel';
-  const topL = topLimit(rect, 'left');
-  const topR = topLimit(rect, 'right');
-  const bot = bottomLimit(rect);
-  for (const item of shown) {
-    item.w = item.el.offsetWidth || item.w;
-    item.h = item.el.offsetHeight || item.h;
-    anchors[item.partId].getWorldPosition(world);
-    const anchorWorld = world.clone();
-    const behind = anchorWorld.clone().sub(camera.position).dot(forward) <= 0.15;
-    ndc.copy(anchorWorld).project(camera);
-    item.show = !(behind || ndc.z > 1);
-    const labelAt = ndcToStage(ndc);
-    item.ax = labelAt.x;
-    item.ay = labelAt.y;
-    item.anchorDist = anchorWorld.distanceTo(camera.position);
-  }
-  placeByAnchorSide(shown.filter((item) => item.show), rect, topL, topR, bot);
-  clampTags(shown, rect);
-  for (const item of shown) {
-    item.el.style.visibility = item.show ? 'visible' : 'hidden';
-    if (!item.show) continue;
-    item.el.style.left = `${item.x}px`;
-    item.el.style.top = `${item.y}px`;
-  }
-  if (narrow) clearLeaders();
-  else drawLeaders(shown);
-}
-
 function placeModelNote() {
   const note = document.getElementById('model-note');
   if (!note || note.hidden) return;
@@ -2000,528 +1319,6 @@ function placeModelNote() {
   const crumbBox = crumb.getBoundingClientRect();
   note.style.left = '12px';
   note.style.top = `${crumbBox.bottom - stageBox.top + 10}px`;
-}
-
-function placeByAnchorSide(list, rect, topL, topR, bot) {
-  const cam = sceneBits.camera;
-  const car = projectPoints(cam, currentCorners(), rect.width, rect.height);
-  const phone = rect.width < 800;
-  if (phone && mode === 'tel') {
-    placePhoneTelemetry(list, rect, Math.max(topL, topR), bot, car);
-    return;
-  }
-  const left = [];
-  const right = [];
-  for (const item of list) {
-    item.onLeft = item.ax < car.cx;
-    (item.onLeft ? left : right).push(item);
-  }
-  packPhoneColumn(left, false, rect, topL, bot);
-  packPhoneColumn(right, true, rect, topR, bot);
-  uncrossLabels(left.concat(right), Math.max(topL, topR), bot);
-}
-
-function placePhonePre(list, rect, top, bot, car) {
-  const left = [];
-  const right = [];
-  for (const item of list) (item.ax < car.cx ? left : right).push(item);
-  packPhoneColumn(left, false, rect, top, bot);
-  packPhoneColumn(right, true, rect, top, bot);
-  uncrossLabels(left.concat(right), top, bot);
-}
-
-function uncrossLabels(list, top, bot) {
-  const segmentsOf = () => list.map((item) => ({
-    item,
-    p: {
-      x: item.ax >= item.x ? item.x + item.w / 2 : item.x - item.w / 2,
-      y: item.y,
-    },
-    q: { x: item.ax, y: item.ay },
-  }));
-  const crossings = (segments) => {
-    let count = 0;
-    for (let i = 0; i < segments.length; i += 1) {
-      for (let j = i + 1; j < segments.length; j += 1) {
-        if (segmentsCross(segments[i], segments[j])) count += 1;
-      }
-    }
-    return count;
-  };
-  for (let pass = 0; pass < 12; pass += 1) {
-    const segments = segmentsOf();
-    if (crossings(segments) === 0) return;
-    let improved = false;
-    for (let i = 0; i < segments.length && !improved; i += 1) {
-      for (let j = i + 1; j < segments.length; j += 1) {
-        if (!segmentsCross(segments[i], segments[j])) continue;
-        const a = segments[i].item;
-        const b = segments[j].item;
-        const ay = a.y;
-        const by = b.y;
-        a.y = by;
-        b.y = ay;
-        if (crossings(segmentsOf()) < crossings(segments)) {
-          improved = true;
-          break;
-        }
-        a.y = ay;
-        b.y = by;
-      }
-    }
-    if (!improved) return;
-  }
-  for (const item of list) {
-    item.y = clamp(item.y, top + item.h / 2, bot - item.h / 2);
-  }
-}
-
-function countLeaderCrossings(list) {
-  const segments = list.filter((item) => item.show).map((item) => ({
-    p: {
-      x: item.ax >= item.x ? item.x + item.w / 2 : item.x - item.w / 2,
-      y: item.y,
-    },
-    q: { x: item.ax, y: item.ay },
-  }));
-  let count = 0;
-  for (let i = 0; i < segments.length; i += 1) {
-    for (let j = i + 1; j < segments.length; j += 1) {
-      if (segmentsCross(segments[i], segments[j])) count += 1;
-    }
-  }
-  return count;
-}
-
-function shortenEnd(p, q, dist) {
-  const dx = q.x - p.x;
-  const dy = q.y - p.y;
-  const len = Math.hypot(dx, dy) || 1;
-  const scale = Math.max(0, (len - dist) / len);
-  return { x: p.x + dx * scale, y: p.y + dy * scale };
-}
-
-function segmentsCross(a, b) {
-  const aq = shortenEnd(a.p, a.q, 14);
-  const bq = shortenEnd(b.p, b.q, 14);
-  const o1 = turn(a.p, aq, b.p);
-  const o2 = turn(a.p, aq, bq);
-  const o3 = turn(b.p, bq, a.p);
-  const o4 = turn(b.p, bq, aq);
-  if (o1 === 0 || o2 === 0 || o3 === 0 || o4 === 0) return false;
-  return o1 !== o2 && o3 !== o4;
-}
-
-function turn(p, q, r) {
-  return Math.sign((q.y - p.y) * (r.x - q.x) - (q.x - p.x) * (r.y - q.y));
-}
-
-function packPhoneColumn(list, fromRight, rect, top, bot) {
-  list.sort((a, b) => a.ay - b.ay || a.partId.localeCompare(b.partId));
-  for (const item of list) {
-    item.w = item.el.offsetWidth || item.w;
-    item.h = item.el.offsetHeight || item.h;
-    item.x = fromRight ? rect.width - 8 - item.w / 2 : 8 + item.w / 2;
-    item.y = item.ay;
-  }
-  separateColumn(list, top, bot);
-  const inner = fromRight
-    ? Math.min(...list.map((item) => item.x - item.w / 2))
-    : Math.max(...list.map((item) => item.x + item.w / 2));
-  for (const item of list) {
-    item.x = fromRight ? inner + item.w / 2 : inner - item.w / 2;
-    if (!fromRight) item.x = Math.max(item.x, 8 + item.w / 2);
-    else item.x = Math.min(item.x, rect.width - 8 - item.w / 2);
-  }
-  const gutter = fromRight
-    ? Math.min(...list.map((item) => item.x - item.w / 2))
-    : Math.max(...list.map((item) => item.x + item.w / 2));
-  for (const item of list) {
-    item.x = fromRight ? gutter + item.w / 2 : gutter - item.w / 2;
-  }
-  for (const item of list) {
-    item.x = clamp(item.x, 8 + item.w / 2, rect.width - 8 - item.w / 2);
-  }
-}
-
-function separateColumn(list, top, bot) {
-  list.sort((a, b) => a.ay - b.ay || a.y - b.y);
-  for (const item of list) {
-    item.y = clamp(item.ay, top + item.h / 2, bot - item.h / 2);
-  }
-  for (let i = 1; i < list.length; i += 1) {
-    const prev = list[i - 1];
-    const minY = prev.y + (prev.h + list[i].h) / 2 + 8;
-    if (list[i].y < minY) list[i].y = minY;
-  }
-  const last = list[list.length - 1];
-  if (last && last.y + last.h / 2 > bot) {
-    const shift = last.y + last.h / 2 - bot;
-    for (const item of list) item.y -= shift;
-  }
-  const first = list[0];
-  if (first && first.y - first.h / 2 < top) {
-    const shift = top - (first.y - first.h / 2);
-    for (const item of list) item.y += shift;
-  }
-  for (const item of list) {
-    item.y = clamp(item.y, top + item.h / 2, bot - item.h / 2);
-  }
-}
-
-function placePhoneTelemetry(list, rect, top, bot, car) {
-  const above = list.filter((item) => item.partId === 'lr' || item.partId === 'rr');
-  const below = list.filter((item) => item.partId === 'lf' || item.partId === 'rf');
-  const row = (items, y) => {
-    for (const item of items) {
-      const onLeft = item.partId === 'lf' || item.partId === 'lr';
-      item.x = onLeft ? 8 + item.w / 2 : rect.width - 8 - item.w / 2;
-      item.y = y;
-    }
-  };
-  const aboveH = above.reduce((max, item) => Math.max(max, item.h), 44);
-  const belowH = below.reduce((max, item) => Math.max(max, item.h), 44);
-  const yAbove = clamp(car.minY - 10 - aboveH / 2, top + aboveH / 2, bot - aboveH / 2);
-  const yBelow = clamp(car.maxY + 10 + belowH / 2, top + belowH / 2, bot - belowH / 2);
-  row(above, yAbove);
-  row(below, yBelow);
-}
-
-function overlapsCar(item, car) {
-  const left = item.x - item.w / 2;
-  const right = item.x + item.w / 2;
-  const top = item.y - item.h / 2;
-  const bottom = item.y + item.h / 2;
-  return right > car.minX && left < car.maxX && bottom > car.minY && top < car.maxY;
-}
-
-function seatColumn(list, fromRight, top, bot, car, rect) {
-  list.sort((a, b) => a.ay - b.ay);
-  const edge = fromRight ? rect.width - 8 : 8;
-  const phone = rect.width < 800;
-  for (const item of list) {
-    item.x = fromRight ? edge - item.w / 2 : edge + item.w / 2;
-    item.y = item.ay;
-    if (phone && overlapsCar(item, car)) {
-      item.y = item.ay < car.cy ? car.minY - 8 - item.h / 2 : car.maxY + 8 + item.h / 2;
-    }
-  }
-  if (phone) {
-    const above = list.filter((item) => item.y < car.cy);
-    const below = list.filter((item) => item.y >= car.cy);
-    packDown(above, top, Math.max(top, Math.min(bot, car.minY - 6)));
-    packDown(below, Math.max(top, car.maxY + 6), bot);
-  } else {
-    packDown(list, top, bot);
-  }
-}
-
-function packDown(list, top, bot) {
-  list.sort((a, b) => a.ay - b.ay);
-  let cursor = top;
-  const limit = Math.max(top, bot);
-  for (const item of list) {
-    const minY = cursor + item.h / 2;
-    item.y = Math.max(minY, Math.min(item.y, limit - item.h / 2));
-    cursor = item.y + item.h / 2 + 6;
-  }
-}
-
-function lerp(a, b, t) {
-  return a + (b - a) * t;
-}
-
-function topLimit(rect, side) {
-  let y = 8;
-  const bar = document.querySelector('header.bar');
-  if (bar) y = Math.max(y, bar.getBoundingClientRect().bottom - rect.top + 8);
-  const crumb = document.getElementById('crumb').getBoundingClientRect();
-  y = Math.max(y, crumb.bottom - rect.top + 6);
-  const note = document.getElementById('model-note');
-  if (note && !note.hidden) {
-    const box = note.getBoundingClientRect();
-    y = Math.max(y, box.bottom - rect.top + 8);
-  }
-  if (side === 'right') {
-    const cams = document.getElementById('cams').getBoundingClientRect();
-    const camTop = cams.top - rect.top;
-    if (camTop < rect.height * 0.45) y = Math.max(y, cams.bottom - rect.top + 8);
-  }
-  return y;
-}
-
-function bottomLimit(rect) {
-  let y = rect.height - 8;
-  for (const id of ['cams', 'open-items', 'hint']) {
-    const el = document.getElementById(id);
-    if (!el || el.offsetParent === null) continue;
-    const box = el.getBoundingClientRect();
-    const top = box.top - rect.top;
-    if (top > 30 && top < rect.height) y = Math.min(y, top - 8);
-  }
-  return y;
-}
-
-function resolveVertical(list, top, bot) {
-  if (list.length === 0) return;
-  list.sort((a, b) => a.y - b.y);
-  let cursor = top;
-  for (const item of list) {
-    item.y = Math.max(item.y, cursor + item.h / 2);
-    cursor = item.y + item.h / 2 + 8;
-  }
-  const last = list[list.length - 1];
-  const overflow = last.y + last.h / 2 - bot;
-  if (overflow > 0) {
-    for (const item of list) item.y -= overflow;
-  }
-}
-
-function clearLeaders() {
-  for (const mark of leaderLines.values()) {
-    mark.halo.setAttribute('opacity', '0');
-    mark.line.setAttribute('opacity', '0');
-    mark.dashHalo.setAttribute('opacity', '0');
-    mark.dash.setAttribute('opacity', '0');
-    mark.ring.setAttribute('opacity', '0');
-    mark.dot.setAttribute('opacity', '0');
-  }
-}
-
-function reservedRects(stageRect) {
-  const rects = [];
-  const nodes = [
-    document.querySelector('header.bar'),
-    document.getElementById('crumb'),
-    document.getElementById('model-note'),
-    document.getElementById('cams'),
-    document.getElementById('open-items'),
-    document.getElementById('hint'),
-  ];
-  for (const el of nodes) {
-    if (!el || el.hidden) continue;
-    const box = el.getBoundingClientRect();
-    if (box.width < 2 || box.height < 2) continue;
-    rects.push({
-      x: box.left - stageRect.left - 6,
-      y: box.top - stageRect.top - 6,
-      w: box.width + 12,
-      h: box.height + 12,
-    });
-  }
-  return rects;
-}
-
-function clampTags(list, rect) {
-  const obstacles = reservedRects(rect);
-  let top = 8;
-  let bot = rect.height - 8;
-  for (const obs of obstacles) {
-    const mid = obs.y + obs.h / 2;
-    if (mid < rect.height * 0.42) top = Math.max(top, obs.y + obs.h + 4);
-    if (mid > rect.height * 0.55) bot = Math.min(bot, obs.y - 4);
-  }
-  if (bot < top + 40) bot = rect.height - 8;
-  const phone = rect.width < 800;
-  for (let pass = 0; pass < 8; pass += 1) {
-    for (const item of list) {
-      if (!item.show) continue;
-      item.x = clamp(item.x, 8 + item.w / 2, rect.width - 8 - item.w / 2);
-      item.y = clamp(item.y, top + item.h / 2, bot - item.h / 2);
-      for (const obs of obstacles) (phone ? nudgeDown : nudgeOut)(item, obs);
-      item.x = clamp(item.x, 8 + item.w / 2, rect.width - 8 - item.w / 2);
-      item.y = clamp(item.y, top + item.h / 2, bot - item.h / 2);
-    }
-    const shown = list.filter((item) => item.show);
-    keepColumnGap(shown, top, bot, rect);
-    uncrossLabels(shown, top, bot);
-  }
-  const shown = list.filter((item) => item.show);
-  uncrossLabels(shown, top, bot);
-  window.__leaderCrossings = countLeaderCrossings(shown);
-}
-
-function keepColumnGap(list, top, bot, rect) {
-  const columns = [
-    list.filter((item) => item.onLeft !== false && (item.onLeft || item.ax < rect.width / 2)),
-    list.filter((item) => item.onLeft === false || (item.onLeft == null && item.ax >= rect.width / 2)),
-  ];
-  for (const column of columns) {
-    separateColumn(column, top, bot);
-    for (const item of column) {
-      item.x = clamp(item.x, 8 + item.w / 2, rect.width - 8 - item.w / 2);
-    }
-  }
-}
-
-function nudgeDown(item, obs) {
-  const left = item.x - item.w / 2;
-  const top = item.y - item.h / 2;
-  const overlapX = Math.min(left + item.w, obs.x + obs.w) - Math.max(left, obs.x);
-  const overlapY = Math.min(top + item.h, obs.y + obs.h) - Math.max(top, obs.y);
-  if (overlapX <= 0 || overlapY <= 0) return;
-  item.y += overlapY;
-}
-
-function separateTags(list, top, bot, rect) {
-  list.sort((a, b) => a.y - b.y || a.x - b.x);
-  for (let i = 0; i < list.length; i += 1) {
-    for (let j = i + 1; j < list.length; j += 1) {
-      const a = list[i];
-      const b = list[j];
-      const overlapX = (a.w + b.w) / 2 + 6 - Math.abs(b.x - a.x);
-      const overlapY = (a.h + b.h) / 2 + 4 - Math.abs(b.y - a.y);
-      if (overlapX <= 0 || overlapY <= 0) continue;
-      const sign = b.y >= a.y ? 1 : -1;
-      a.y -= (sign * overlapY) / 2;
-      b.y += (sign * overlapY) / 2;
-      a.y = clamp(a.y, top + a.h / 2, bot - a.h / 2);
-      b.y = clamp(b.y, top + b.h / 2, bot - b.h / 2);
-      a.x = clamp(a.x, 8 + a.w / 2, rect.width - 8 - a.w / 2);
-      b.x = clamp(b.x, 8 + b.w / 2, rect.width - 8 - b.w / 2);
-    }
-  }
-}
-
-function nudgeOut(item, obs) {
-  const left = item.x - item.w / 2;
-  const top = item.y - item.h / 2;
-  const overlapX = Math.min(left + item.w, obs.x + obs.w) - Math.max(left, obs.x);
-  const overlapY = Math.min(top + item.h, obs.y + obs.h) - Math.max(top, obs.y);
-  if (overlapX <= 0 || overlapY <= 0) return;
-  if (overlapY <= overlapX) item.y += item.y < obs.y + obs.h / 2 ? -overlapY : overlapY;
-  else item.x += item.x < obs.x + obs.w / 2 ? -overlapX : overlapX;
-}
-
-function obstacleRects(stageRect) {
-  const rects = [];
-  for (const id of ['crumb', 'cams', 'open-items', 'hint']) {
-    const el = document.getElementById(id);
-    if (!el || el.offsetParent === null) continue;
-    const box = el.getBoundingClientRect();
-    if (box.width < 2 || box.height < 2) continue;
-    rects.push({
-      x: box.left - stageRect.left - 4,
-      y: box.top - stageRect.top - 4,
-      w: box.width + 8,
-      h: box.height + 8,
-    });
-  }
-  return rects;
-}
-
-function separate(items, stageRect, obstacles) {
-  const margin = 8;
-  for (let pass = 0; pass < 18; pass += 1) {
-    for (const item of items) {
-      item.x = clamp(item.x, margin + item.w / 2, stageRect.width - margin - item.w / 2);
-      item.y = clamp(item.y, margin + item.h / 2, stageRect.height - margin - item.h / 2);
-      for (const rect of obstacles) pushOutOfRect(item, rect);
-    }
-    for (let i = 0; i < items.length; i += 1) {
-      for (let j = i + 1; j < items.length; j += 1) {
-        const a = items[i];
-        const b = items[j];
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const overlapX = (a.w + b.w) / 2 + 8 - Math.abs(dx);
-        const overlapY = (a.h + b.h) / 2 + 6 - Math.abs(dy);
-        if (overlapX <= 0 || overlapY <= 0) continue;
-        if (overlapX < overlapY) {
-          const sign = dx === 0 ? 1 : Math.sign(dx);
-          a.x -= (sign * overlapX) / 2;
-          b.x += (sign * overlapX) / 2;
-        } else {
-          const sign = dy === 0 ? -1 : Math.sign(dy);
-          a.y -= (sign * overlapY) / 2;
-          b.y += (sign * overlapY) / 2;
-        }
-      }
-    }
-  }
-  for (let i = 0; i < items.length; i += 1) {
-    for (let j = i + 1; j < items.length; j += 1) {
-      const a = items[i];
-      const b = items[j];
-      if (!a.show || !b.show) continue;
-      const overlapX = (a.w + b.w) / 2 + 2 - Math.abs(b.x - a.x);
-      const overlapY = (a.h + b.h) / 2 + 2 - Math.abs(b.y - a.y);
-      if (overlapX > 0 && overlapY > 0) b.show = false;
-    }
-  }
-}
-
-function pushOutOfRect(item, rect) {
-  const left = item.x - item.w / 2;
-  const top = item.y - item.h / 2;
-  const overlapX = Math.min(left + item.w, rect.x + rect.w) - Math.max(left, rect.x);
-  const overlapY = Math.min(top + item.h, rect.y + rect.h) - Math.max(top, rect.y);
-  if (overlapX <= 0 || overlapY <= 0) return;
-  if (overlapX < overlapY) item.x += item.x < rect.x + rect.w / 2 ? -overlapX : overlapX;
-  else item.y += item.y < rect.y + rect.h / 2 ? -overlapY : overlapY;
-}
-
-
-function drawLeaders(items) {
-  const rect = stage.getBoundingClientRect();
-  for (const item of items) {
-    const mark = leaderLines.get(item);
-    const { halo, line, dashHalo, dash, ring, dot } = mark;
-    if (!item.show) {
-      halo.setAttribute('opacity', '0');
-      line.setAttribute('opacity', '0');
-      dashHalo.setAttribute('opacity', '0');
-      dash.setAttribute('opacity', '0');
-      ring.setAttribute('opacity', '0');
-      dot.setAttribute('opacity', '0');
-      continue;
-    }
-    const left = item.x - item.w / 2;
-    const right = item.x + item.w / 2;
-    const top = item.y - item.h / 2;
-    const bottom = item.y + item.h / 2;
-    const columnLead = mode === 'pre';
-    const x = columnLead ? (item.ax >= item.x ? right : left) : clamp(item.ax, left, right);
-    const y = columnLead ? item.y : clamp(item.ay, top, bottom);
-    if (Math.abs(x - item.ax) < 0.5 && Math.abs(y - item.ay) < 0.5) {
-      halo.setAttribute('opacity', '0');
-      line.setAttribute('opacity', '0');
-      dashHalo.setAttribute('opacity', '0');
-      dash.setAttribute('opacity', '0');
-      ring.setAttribute('opacity', '0');
-      dot.setAttribute('opacity', '0');
-      continue;
-    }
-    const anchor = { x: item.ax, y: item.ay };
-    for (const node of [halo, line]) {
-      node.setAttribute('x1', String(x));
-      node.setAttribute('y1', String(y));
-      node.setAttribute('x2', String(anchor.x));
-      node.setAttribute('y2', String(anchor.y));
-    }
-    halo.setAttribute('opacity', '0.95');
-    line.setAttribute('opacity', '0.9');
-    dashHalo.setAttribute('opacity', '0');
-    dash.setAttribute('opacity', '0');
-    ring.setAttribute('cx', String(anchor.x));
-    ring.setAttribute('cy', String(anchor.y));
-    ring.setAttribute('opacity', '1');
-    dot.setAttribute('cx', String(anchor.x));
-    dot.setAttribute('cy', String(anchor.y));
-    dot.setAttribute('opacity', '1');
-    item.leader = [{ x, y }, anchor];
-  }
-  window.__leaderPaths = items.filter((item) => item.show).map((item) => ({
-    part: item.partId,
-    pts: item.leader,
-    ax: item.ax,
-    ay: item.ay,
-  }));
-}
-
-
-function clamp(value, min, max) {
-  return Math.max(min, Math.min(max, value));
 }
 
 function paintSamples(t) {

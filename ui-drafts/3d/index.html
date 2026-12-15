@@ -9,13 +9,14 @@
   <link rel="apple-touch-icon" href="../img/dm-icon-512.png">
   <link rel="stylesheet" href="css/screen.css">
 </head>
-<body>
+<body data-mode="pre">
   <header class="bar">
     <img class="logo" src="img/dm-racing-black.svg" alt="DM Racing">
     <p class="mode-note" id="mode-note">EXAMPLE DATA · SAMPLE BUILD</p>
     <div class="tabs" role="tablist" aria-label="Screens">
       <button type="button" id="tab-pre" role="tab" aria-selected="true" aria-controls="stage">Pre-race</button>
       <button type="button" id="tab-tel" role="tab" aria-selected="false" aria-controls="stage">Telemetry</button>
+      <button type="button" id="tab-overview" role="tab" aria-selected="false" aria-controls="stage">Overview</button>
     </div>
   </header>
   <div class="shell">
@@ -27,7 +28,7 @@
       <p class="crumb" id="crumb">Car</p>
       <p class="model-note" id="model-note" hidden></p>
       <div class="cams" id="cams" role="group" aria-label="Camera"></div>
-      <p class="hint" id="hint">drag to rotate · pinch to zoom</p>
+      <p class="hint" id="hint"></p>
       <div class="open-items" id="open-items">
         <div class="look" id="look" role="group" aria-label="Body">
           <button type="button" data-look="clear" aria-pressed="true">Clear</button>
@@ -37,7 +38,7 @@
         <div class="chips" id="chips"></div>
         <p id="open-line"></p>
         <ul class="legend" id="legend" aria-label="Status dots"></ul>
-        <button type="button" class="about-link" id="about-open">About</button>
+
       </div>
       <dialog class="about" id="about">
         <p>"Nissan 350Z" by Blue3D (Sketchfab), adapted by Dogan Ulus (vevalabs/openx-assets), licensed <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> and <a href="https://www.mozilla.org/MPL/2.0/">MPL-2.0</a>. Modified: badges and plate removed, shown as a ghost shell.</p>
@@ -50,8 +51,18 @@
       </div>
     </div>
     <aside class="checklist" id="checklist" aria-label="Pre-race checklist">
-      <p class="draft-note">Not saved, draft only</p>
+      <h2>Pre-race checklist</h2>
+      <p class="draft-note">Tap a row to change its status. Draft only, changes aren’t saved.</p>
+      <strong id="summary" aria-live="polite"></strong>
       <div id="check-groups"></div>
+    </aside>
+    <aside class="checklist" id="telemetry" aria-label="Telemetry">
+      <h2>Tires &amp; brakes</h2><p class="draft-note">Simulated readings · temperatures in °F</p>
+    </aside>
+    <aside class="checklist" id="overview" aria-label="Vehicle systems">
+      <h2>Vehicle systems</h2><p class="draft-note">Choose a system here or on the car.</p>
+      <div id="systems"></div>
+      <button type="button" class="about-link" id="about-open">Model credits</button>
     </aside>
     <aside class="panel" id="panel" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="panel-title">
       <div class="sheet-grab" aria-hidden="true"></div>

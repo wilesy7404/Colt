@@ -1,7 +1,5 @@
-// One place for the preset cameras. allowOrbit stays true so drag-to-orbit
-// remains; set it false later to lock the view to these presets.
 export const cameraPresets = {
-  allowOrbit: true,
+  allowOrbit: false,
   glideMs: 750,
   views: [
     { id: 'side', label: 'Side', azimuth: 90, elevation: 8 },

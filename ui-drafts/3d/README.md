@@ -1,6 +1,6 @@
-# 3D pre-race and telemetry draft
+# DM Racing 3D draft
 
-A static prototype of two race-day screens for a stylized 2003 Nissan 350Z. There is no build step and no backend.
+A static prototype of three race-day screens for a stylized 2003 Nissan 350Z. There is no build step and no backend.
 
 ## Open it
 
@@ -18,9 +18,7 @@ There is also a link on `ui-drafts/index.html`.
 
 ## What is sample or example data
 
-Every part status is `unknown`. The screen shows that as a grey **No data** dot. It is not a pass, and it is not green. OK, Watch, and Needs action appear only in the legend.
-
-The on-screen parts are LF, RF, LR, and RR (brakes, tire, wheel, and studs), plus Fluids, Suspension, and Engine. With nothing selected, the note reads “No open defects · 7 parts with no data.”
+Pre-race uses example inspection states. Tap any row to cycle through No data, OK, Watch and Needs action. The highest-priority status in each group colors that system. Switching tabs keeps edits until the page reloads. Overview uses a separate sample parts catalog.
 
 Pre-race measurements are an em dash (`—`). The lug nut torque value is `80 ft-lb` (108 N·m is display-only). The current source line is `LUG_NUT_TORQUE_2003_SOURCE` from `src/provenance.ts`, copied byte for byte, with decision `LUG_NUT_TORQUE_2003_DECISION`:
 
@@ -36,7 +34,7 @@ The stud row shows `No spec entered`. It does not show a bag size. Anything else
 
 `js/example-status.js` is hand-written EXAMPLE data in the shape of `GET /api/cars/:id/component-status` from PR #11 (`cursor/checklist-topup-tracking-9ead`). The schema version is unsettled. The page does not call that API. `certifiesSafety` is false. The readiness disclaimer is the one from that code: this is a check of recorded data, not a certification that the vehicle is safe to race.
 
-Telemetry numbers are a short demo loop. Each card says SAMPLE, and the header says SAMPLE DATA - NOT LIVE. They are not live, not from sensors, and not connected to a car.
+Telemetry numbers are a short demo loop. The header says SAMPLE DATA - NOT LIVE. They are not live, not from sensors, and not connected to a car.
 
 ## The car
 
@@ -76,11 +74,9 @@ Anchor names: `anchor_LF_wheel`, `anchor_RF_wheel`, `anchor_LR_wheel`, `anchor_R
 ## Known limits
 
 - The silhouette is a sketch, not a measured body.
-- Labels are projected HTML so they stay a fixed size. If two would overlap, one is moved or hidden, and a leader line is dropped when it would cross another.
-- Tuned for a phone at 390×844 and a tablet at 1024×768. Other sizes reflow, but those two were the ones checked.
+- The panel appears beside the car on wide screens and below it on narrow phones.
 - `devicePixelRatio` is capped at 2. If WebGL is missing, the same parts are a list.
-- Dragging orbits the car, including underneath. Pinch zoom is a two-finger dolly, clamped to the car size. Side, Front, Rear, Underneath, Top, and Iso ease the camera over 750 ms. Dragging during that move takes over.
-- The panel is a right sheet on a wide screen and a bottom sheet on a narrow one. The car glides left and turns slightly while it opens.
+- Camera movement uses six preset buttons. Changes follow a short arc over 750 ms, or switch immediately with reduced motion enabled. Overview supports part selection from the car and the list.
 - Unknown blocks readiness in the API shape. This draft shows that as grey No data, not a warning banner.
 - Sample temperatures use °F and pressures use psi as labels on the demo loop only. They are not a sensor specification.
 - This does not save anything, and it does not talk to the ledger.
