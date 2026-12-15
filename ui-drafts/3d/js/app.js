@@ -26,10 +26,39 @@ function orbitPose(dist, azimuthDeg, elevationDeg, target) {
 
 const CAR_RADIUS = 2.2;
 
-function fitDistance(fovDeg, aspect, radius, widthFraction, heightFraction) {
+function carSphere() {
+  if (sceneBits && sceneBits.sphere) return sceneBits.sphere;
+  const sphere = new THREE.Sphere(new THREE.Vector3(0, 0.55, 0), CAR_RADIUS);
+  if (sceneBits && sceneBits.model) {
+    new THREE.Box3().setFromObject(sceneBits.model.group).getBoundingSphere(sphere);
+    sceneBits.sphere = sphere;
+  }
+  return sphere;
+}
+
+function sphereDistance(fovDeg, aspect, radius) {
   const v = (fovDeg * Math.PI) / 180;
-  const h = 2 * Math.atan(Math.tan(v / 2) * aspect);
-  return Math.max(radius / Math.sin(h / 2) / widthFraction, radius / Math.sin(v / 2) / heightFraction);
+  const halfH = Math.atan(Math.tan(v / 2) * Math.max(0.2, aspect));
+  return Math.max(radius / Math.sin(v / 2), radius / Math.sin(halfH)) * 1.02;
+}
+
+function frameAspect(frame) {
+  return Math.max(0.2, (frame.right - frame.left) / Math.max(1, frame.bottom - frame.top));
+}
+
+function ndcToStage(ndc) {
+  const frame = sceneBits && sceneBits.free;
+  if (!frame) {
+    const w = Math.max(1, stage.clientWidth);
+    const h = Math.max(1, stage.clientHeight);
+    return { x: (ndc.x * 0.5 + 0.5) * w, y: (-ndc.y * 0.5 + 0.5) * h };
+  }
+  const w = Math.max(1, frame.right - frame.left);
+  const h = Math.max(1, frame.bottom - frame.top);
+  return {
+    x: frame.left + (ndc.x * 0.5 + 0.5) * w,
+    y: frame.top + (-ndc.y * 0.5 + 0.5) * h,
+  };
 }
 
 function shiftPose(pose, ndcX, ndcY, fovDeg, aspect) {
@@ -113,53 +142,119 @@ function safeFrame(phone, open) {
   }
   if (open && phone) bottom = vh * 0.46;
   if (open && !phone) right = vw * 0.56;
+  if (!open && mode === 'pre') {
+    let col = 0;
+    document.querySelectorAll('.callout').forEach((el) => { col = Math.max(col, el.offsetWidth || 0); });
+    if (col < 48) col = vw < 600 ? 148 : 176;
+    left = Math.max(left, col + 8);
+    right = Math.min(right, vw - col - 8);
+  }
   if (bottom < top + 80) bottom = vh - 12;
+  if (right < left + 48) {
+    const mid = vw / 2;
+    left = mid - 24;
+    right = mid + 24;
+  }
   return { vw, vh, top, bottom, left, right };
+}
+
+function modelCorners() {
+  if (!sceneBits || !sceneBits.model) return CAR_CORNERS;
+  const box = new THREE.Box3().setFromObject(sceneBits.model.group);
+  const pts = [];
+  for (const x of [box.min.x, box.max.x]) {
+    for (const y of [box.min.y, box.max.y]) {
+      for (const z of [box.min.z, box.max.z]) pts.push(new THREE.Vector3(x, y, z));
+    }
+  }
+  return pts;
 }
 
 function fitOrbit(azimuth, elevation, phone, open) {
   const frame = safeFrame(phone, open);
   const fov = phone ? 30 : 26;
-  const aspect = frame.vw / frame.vh;
-  const narrow = frame.vw < 600;
-  const wide = narrow ? 0.92 : (phone ? 0.9 : 0.7);
-  let tall = narrow && !open && mode !== 'tel' ? 0.68 : (phone && !open ? 0.9 : 0.94);
-  if (phone && !open && mode === 'tel') tall = 0.48;
-  const maxW = Math.max(40, (frame.right - frame.left) * wide);
-  const maxH = Math.max(40, (frame.bottom - frame.top) * tall);
-  const aimX = (frame.left + frame.right) / 2;
-  const aimY = (frame.top + frame.bottom) / 2;
-  let dist = 8;
-  let look = new THREE.Vector3(0, 0.5, 0);
-  const cam = new THREE.PerspectiveCamera(fov, aspect, 0.02, 200);
-  for (let i = 0; i < 8; i += 1) {
-    const pose = orbitPose(dist, azimuth, elevation, [look.x, look.y, look.z]);
-    cam.fov = fov;
-    cam.aspect = aspect;
-    cam.near = 0.02;
-    cam.position.set(...pose.position);
-    cam.up.set(0, 1, 0);
-    cam.lookAt(look);
-    cam.updateProjectionMatrix();
-    cam.updateMatrixWorld();
-    const box = projectSpan(cam, frame.vw, frame.vh);
-    if (box.w > 4 && box.h > 4) dist *= Math.max(box.w / maxW, box.h / maxH);
-    const shifted = shiftPose(
-      { position: [cam.position.x, cam.position.y, cam.position.z], target: [look.x, look.y, look.z] },
-      (aimX - box.cx) / frame.vw,
-      (box.cy - aimY) / frame.vh,
-      fov,
-      aspect,
-    );
-    look.set(shifted.target[0], shifted.target[1], shifted.target[2]);
+  const sphere = carSphere();
+  const dist = sphereDistance(fov, frameAspect(frame), sphere.radius);
+  const pose = orbitPose(dist, azimuth, elevation, [sphere.center.x, sphere.center.y, sphere.center.z]);
+  pose.fitDistance = dist;
+  window.__frame = {
+    dist,
+    radius: sphere.radius,
+    left: frame.left,
+    right: frame.right,
+    top: frame.top,
+    bottom: frame.bottom,
+  };
+  return pose;
+}
+
+let holdFrame = true;
+
+function syncCarFrame() {
+  if (!sceneBits) return;
+  const { camera, controls } = sceneBits;
+  if (!holdFrame) {
+    sceneBits.free = null;
+    camera.clearViewOffset();
+    camera.aspect = Math.max(1, stage.clientWidth) / Math.max(1, stage.clientHeight);
+    camera.updateProjectionMatrix();
+    return;
   }
-  return orbitPose(dist, azimuth, elevation, [look.x, look.y, look.z]);
+  const phone = stage.clientWidth < 800;
+  const frame = safeFrame(phone, Boolean(openId));
+  sceneBits.free = frame;
+  camera.clearViewOffset();
+  camera.fov = phone ? 30 : 26;
+  camera.aspect = frameAspect(frame);
+  camera.updateProjectionMatrix();
+  const dist = sphereDistance(camera.fov, camera.aspect, carSphere().radius);
+  controls.minDistance = dist * 0.98;
+  controls.maxDistance = dist * 2.15;
+  window.__fitDistance = dist;
+  const offset = camera.position.clone().sub(controls.target);
+  const current = Math.max(0.001, offset.length());
+  const clamped = Math.min(controls.maxDistance, Math.max(controls.minDistance, current));
+  if (Math.abs(clamped - current) > 0.02) {
+    offset.setLength(clamped);
+    camera.position.copy(controls.target).add(offset);
+  }
+  const key = [frame.left, frame.right, frame.top, frame.bottom].map((n) => Math.round(n)).join(':');
+  if (viewName !== 'custom' && !glide && key !== sceneBits.frameKey) {
+    const fitted = viewName === 'iso' ? isoView(phone, Boolean(openId)) : namedView(viewName, phone, Boolean(openId));
+    applyPose(viewPose(fitted));
+    controls.minDistance = fitted.fitDistance * 0.98;
+    controls.maxDistance = fitted.fitDistance * 2.15;
+    sceneBits.frameKey = key;
+  }
+}
+
+function paintView() {
+  const { renderer, camera, scene } = sceneBits;
+  const pr = renderer.getPixelRatio();
+  const w = Math.max(1, Math.round(stage.clientWidth * pr));
+  const h = Math.max(1, Math.round(stage.clientHeight * pr));
+  const frame = holdFrame ? sceneBits.free : null;
+  renderer.setScissorTest(true);
+  if (!frame) {
+    renderer.setViewport(0, 0, w, h);
+    renderer.setScissor(0, 0, w, h);
+    renderer.render(scene, camera);
+    return;
+  }
+  renderer.setViewport(0, 0, w, h);
+  renderer.setScissor(0, 0, w, h);
+  renderer.clear(true, true, true);
+  const x = Math.max(0, Math.round(frame.left * pr));
+  const y = Math.max(0, Math.round((stage.clientHeight - frame.bottom) * pr));
+  const vw = Math.max(1, Math.min(w - x, Math.round((frame.right - frame.left) * pr)));
+  const vh = Math.max(1, Math.min(h - y, Math.round((frame.bottom - frame.top) * pr)));
+  renderer.setViewport(x, y, vw, vh);
+  renderer.setScissor(x, y, vw, vh);
+  renderer.render(scene, camera);
 }
 
 function isoView(phone, open = false) {
-  const narrow = stage.clientWidth < 600;
-  if (narrow && !open) return fitOrbit(24, 50, phone, open);
-  return fitOrbit(36, 30, phone, open);
+  return fitOrbit(38, phone ? 42 : 32, phone, open);
 }
 
 function namedView(name, phone, open = false) {
@@ -307,6 +402,8 @@ const CATEGORIES = [
 ];
 let openSystem = null;
 let lookMode = 'clear';
+let orderSig = '';
+let orderHold = 0;
 const calloutMarks = CATEGORIES.map((cat) => {
   const btn = document.createElement('button');
   btn.type = 'button';
@@ -322,8 +419,16 @@ const calloutMarks = CATEGORIES.map((cat) => {
   line.setAttribute('stroke', '#E10600');
   line.setAttribute('stroke-width', '1.5');
   line.setAttribute('stroke-linecap', 'round');
-  leaders.append(halo, line);
-  return { ...cat, el: btn, halo, line, ax: null, ay: null, opacity: 1, vis: 1, hold: 0 };
+  const ring = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+  ring.setAttribute('r', '5');
+  ring.setAttribute('fill', '#ffffff');
+  const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+  dot.setAttribute('r', '3');
+  dot.setAttribute('fill', '#E10600');
+  leaders.append(halo, line, ring, dot);
+  return {
+    ...cat, el: btn, halo, line, ring, dot, ax: null, ay: null, opacity: 1, vis: 1, hold: 0, side: cat.column, rank: 0,
+  };
 });
 const systemPinMarks = [];
 for (const cat of CATEGORIES) {
@@ -535,8 +640,10 @@ function onCameraClick(event) {
   if (!btn || openId || !sceneBits) return;
   viewName = btn.dataset.view;
   autoOn = false;
-  const pose = viewPose(namedView(viewName, phoneLayout()));
+  const framed = namedView(viewName, phoneLayout());
+  const pose = viewPose(framed);
   pose.viewName = viewName;
+  lockFit(framed);
   glideTo(pose);
   paintCams();
   kick();
@@ -762,14 +869,25 @@ async function startWebGL() {
   const span = bounds.getSize(new THREE.Vector3());
   const reach = 0.5 * Math.hypot(span.x, span.y, span.z);
   controls.minDistance = Math.max(0.6, reach * 0.45);
-  // Phone fit pulls back past 4.5 radii so the whole car sits inside the free area.
   controls.maxDistance = reach * 10;
 
-  sceneBits = { camera, controls, rig, yaw, model, renderer, corners: model.corners, editAnchors, floor, shadow };
+  sceneBits = { camera, controls, rig, yaw, model, renderer, scene, corners: model.corners, editAnchors, floor, shadow };
   window.__triangles = model.triangles;
   window.__renderer = renderer;
   window.__setLook = setLook;
-  applyPose(viewPose(isoView(stage.clientWidth < 800)));
+  window.__renderOnce = () => {
+    renderer.info.reset();
+    const t0 = performance.now();
+    paintView();
+    return {
+      ms: performance.now() - t0,
+      calls: renderer.info.render.calls,
+      triangles: renderer.info.render.triangles,
+    };
+  };
+  const opening = isoView(stage.clientWidth < 800);
+  applyPose(viewPose(opening));
+  lockFit(opening);
   controls.update();
   paintCams();
 
@@ -808,7 +926,10 @@ async function startWebGL() {
     paintCams();
     kick();
   });
-  controls.addEventListener('change', kick);
+  controls.addEventListener('change', () => {
+    syncCarFrame();
+    kick();
+  });
 
   const world = new THREE.Vector3();
   const ndc = new THREE.Vector3();
@@ -822,7 +943,8 @@ async function startWebGL() {
     camera.aspect = width / height;
     camera.fov = width < 800 ? 30 : 26;
     if (viewName === 'iso' && !openId && !glide) applyPose(viewPose(isoView(width < 800, false)));
-    camera.updateProjectionMatrix();
+    sceneBits.frameKey = '';
+    syncCarFrame();
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(width, height, false);
     kick();
@@ -834,6 +956,8 @@ async function startWebGL() {
     const dt = 0.016;
     sampleT += dt;
     const gliding = stepGlide();
+    if (!gliding) syncCarFrame();
+    else sceneBits.free = safeFrame(stage.clientWidth < 800, Boolean(openId));
     controls.autoRotate = autoOn && !openId && !gliding && cameraPresets.allowOrbit;
     controls.autoRotateSpeed = 0.45;
     controls.enabled = cameraPresets.allowOrbit && !openId;
@@ -841,26 +965,34 @@ async function startWebGL() {
     const under = camera.position.y < 0.02;
     floor.visible = !under;
     shadow.material.opacity = under ? 0 : 1;
-    const busy = moved || gliding || autoOn || mode === 'tel' || frames < 4;
+    const busy = moved || gliding || autoOn || mode === 'tel' || frames < 4 || (window.__pump || 0) > 0;
+    if (window.__pump > 0) window.__pump -= 1;
     if (busy && !reduceMotion) {
       for (const wheel of model.wheels) wheel.rotation.z += dt * 0.08;
     }
-    renderer.render(scene, camera);
+    paintView();
     if (!openId) layoutLabels(camera, model.anchors, world, ndc, forward);
     else clearLeaders();
+    const layoutMoving = calloutMarks.some((item) => (
+      item.targetY != null && item.slotY != null
+      && (Math.abs(item.slotY - item.targetY) > 1.5 || Math.abs((item.slotX || 0) - (item.targetX || 0)) > 1.5)
+    ));
     if (mode === 'tel') paintSamples(sampleT);
     frames += 1;
     if (frames === 1) canvas.classList.add('is-shown');
     if (frames === 3) window.__ready = true;
     window.__eyeY = camera.position.y;
     placeModelNote();
-    if (busy) requestAnimationFrame(frame);
+    if (busy || layoutMoving) requestAnimationFrame(frame);
     else loopOn = false;
   }
   kick = () => {
     if (loopOn) return;
     loopOn = true;
     requestAnimationFrame(frame);
+  };
+  window.__tick = (count = 1) => {
+    for (let i = 0; i < count; i += 1) frame();
   };
   kick();
   window.__open = openPart;
@@ -870,14 +1002,46 @@ async function startWebGL() {
     applyPose(viewPose(pose));
     kick();
   };
+  window.__orbit = (azimuth, elevation) => {
+    glide = null;
+    viewName = 'custom';
+    holdFrame = true;
+    const fitted = fitOrbit(azimuth, elevation == null ? 24 : elevation, stage.clientWidth < 800, false);
+    applyPose(viewPose(fitted));
+    controls.minDistance = fitted.fitDistance * 0.98;
+    controls.maxDistance = fitted.fitDistance * 2.15;
+    syncCarFrame();
+    kick();
+  };
+  window.__holdFrame = (on) => {
+    holdFrame = on !== false;
+    if (sceneBits) sceneBits.frameKey = '';
+    kick();
+  };
+  window.__anchors = () => {
+    const world = new THREE.Vector3();
+    const out = {};
+    const nodes = { ...(model.callouts || {}), ...(model.anchors || {}) };
+    for (const [id, node] of Object.entries(nodes)) {
+      if (!node || !node.getWorldPosition) continue;
+      node.getWorldPosition(world);
+      out[id] = [Number(world.x.toFixed(3)), Number(world.y.toFixed(3)), Number(world.z.toFixed(3))];
+    }
+    const sphere = carSphere();
+    out.sphere = [Number(sphere.center.x.toFixed(3)), Number(sphere.center.y.toFixed(3)), Number(sphere.center.z.toFixed(3)), Number(sphere.radius.toFixed(3))];
+    return out;
+  };
   window.__look = (px, py, pz, tx, ty, tz) => {
     glide = null;
     viewName = 'custom';
+    holdFrame = false;
+    camera.clearViewOffset();
     camera.position.set(px, py, pz);
     controls.target.set(tx, ty, tz);
     camera.lookAt(controls.target);
     const wanted = camera.position.distanceTo(controls.target);
-    controls.minDistance = Math.min(controls.minDistance, Math.max(0.35, wanted * 0.92));
+    controls.minDistance = Math.max(0.2, wanted * 0.5);
+    controls.maxDistance = Math.max(controls.maxDistance, wanted * 2);
     controls.update();
     kick();
   };
@@ -1048,13 +1212,17 @@ function layoutPins(camera, anchors, world, ndc, forward, rect) {
     const show = !behind && ndc.z < 1 && ndc.z > -1 && !pinFacesAway(pin.partId, anchorWorld, camera) && !pinBlocked(camera, anchorWorld, pin.partId, dist);
     if (bay) {
       pin.el.hidden = true;
-      if (show) baySpots.push({ x: (ndc.x * 0.5 + 0.5) * rect.width, y: (-ndc.y * 0.5 + 0.5) * rect.height });
+      if (show) {
+        const spot = ndcToStage(ndc);
+        baySpots.push(spot);
+      }
       continue;
     }
     pin.el.hidden = !show;
     if (!show) continue;
-    pin.el.style.left = `${(ndc.x * 0.5 + 0.5) * rect.width}px`;
-    pin.el.style.top = `${(-ndc.y * 0.5 + 0.5) * rect.height}px`;
+    const pinAt = ndcToStage(ndc);
+    pin.el.style.left = `${pinAt.x}px`;
+    pin.el.style.top = `${pinAt.y}px`;
   }
   bayBtn.hidden = baySpots.length === 0;
   bayMenu.hidden = bayBtn.hidden || !bayOpen;
@@ -1090,6 +1258,13 @@ function leaveSystem() {
   kick();
 }
 
+function lockFit(view) {
+  if (!view || !view.fitDistance || !sceneBits) return;
+  sceneBits.controls.minDistance = view.fitDistance * 0.98;
+  sceneBits.controls.maxDistance = view.fitDistance * 2.4;
+  window.__fitDistance = view.fitDistance;
+}
+
 function setLook(modeName) {
   lookMode = modeName === 'highlight' ? 'highlight' : 'clear';
   for (const node of document.querySelectorAll('#look button')) {
@@ -1099,74 +1274,181 @@ function setLook(modeName) {
   kick();
 }
 
+function nearerAnchor(a, b, camera) {
+  const left = anchorNode(a);
+  const right = anchorNode(b);
+  if (!left) return right;
+  if (!right) return left;
+  const la = new THREE.Vector3();
+  const lb = new THREE.Vector3();
+  left.getWorldPosition(la);
+  right.getWorldPosition(lb);
+  return la.distanceToSquared(camera.position) <= lb.distanceToSquared(camera.position) ? left : right;
+}
+
 function layoutCallouts(camera, world, ndc, forward, rect) {
   for (const pin of systemPinMarks) pin.el.hidden = true;
   const top = Math.max(topLimit(rect, 'left'), topLimit(rect, 'right'));
   const bot = bottomLimit(rect);
-  const columns = { left: calloutMarks.filter((item) => item.column === 'left'), right: calloutMarks.filter((item) => item.column === 'right') };
-  for (const side of ['left', 'right']) {
-    const rows = columns[side];
-    const gap = (bot - top) / (rows.length + 1);
-    rows.forEach((item, index) => {
-      item.slotY = top + gap * (index + 1);
-      item.slotX = side === 'left' ? 10 : rect.width - 10;
-    });
-  }
-  const car = new THREE.Vector3();
-  sceneBits.model.group.getWorldPosition(car);
-  const centerDist = car.distanceTo(camera.position);
-  const boxes = [];
+  const centerX = rect.width / 2;
   for (const item of calloutMarks) {
-    const node = anchorNode(item.id);
+    const node = item.id === 'front-brakes'
+      ? nearerAnchor('lf', 'rf', camera)
+      : item.id === 'rear-brakes'
+        ? nearerAnchor('lr', 'rr', camera)
+        : anchorNode(item.id);
     item.el.hidden = false;
-    item.el.style.left = `${item.slotX}px`;
-    item.el.style.top = `${item.slotY}px`;
     const width = item.el.offsetWidth || 120;
     const height = item.el.offsetHeight || 40;
     item.w = width;
     item.h = height;
-    boxes.push(item);
     if (!node) {
       item.vis = 0;
       continue;
     }
     node.getWorldPosition(world);
-    const behindCam = world.clone().sub(camera.position).dot(forward) <= 0.05;
+    const behindCam = world.clone().sub(camera.position).dot(forward) <= 0.08;
     ndc.copy(world).project(camera);
-    const offscreen = ndc.z > 1 || ndc.z < -1 || ndc.x < -1.2 || ndc.x > 1.2;
-    const farSide = world.distanceTo(camera.position) > centerDist + 1.2;
-    const tx = (ndc.x * 0.5 + 0.5) * rect.width;
-    const ty = (-ndc.y * 0.5 + 0.5) * rect.height;
+    const projected = ndcToStage(ndc);
+    const tx = projected.x;
+    const ty = projected.y;
     if (item.ax == null) {
       item.ax = tx;
       item.ay = ty;
     } else {
-      item.ax += (tx - item.ax) * 0.16;
-      item.ay += (ty - item.ay) * 0.16;
+      item.ax += (tx - item.ax) * 0.22;
+      item.ay += (ty - item.ay) * 0.22;
     }
-    const want = behindCam || offscreen || farSide ? 0 : 1;
+    const want = behindCam || ndc.z > 1 || ndc.z < -1 ? 0 : 1;
     if (want !== item.vis) {
       item.hold += 1;
-      if (item.hold >= 6) {
+      if (item.hold >= 8) {
         item.vis = want;
         item.hold = 0;
       }
     } else item.hold = 0;
-    item.opacity += (item.vis - item.opacity) * 0.12;
+    item.opacity += (item.vis - item.opacity) * 0.15;
+    const desired = item.ax < centerX ? 'left' : 'right';
+    if (item.rankAy == null) item.rankAy = item.ay;
+    if (desired !== item.side) {
+      item.sideHold = (item.sideHold || 0) + 1;
+      if (item.sideHold >= 3) {
+        item.side = desired;
+        item.sideHold = 0;
+      }
+    } else item.sideHold = 0;
   }
+  const liveOrder = calloutMarks.slice().sort((a, b) => a.ay - b.ay || a.id.localeCompare(b.id)).map((item) => item.id).join('|');
+  if (liveOrder !== orderSig) {
+    orderHold += 1;
+    if (orderHold >= 5) {
+      orderSig = liveOrder;
+      orderHold = 0;
+      for (const item of calloutMarks) item.rankAy = item.ay;
+    }
+  } else {
+    orderHold = 0;
+    for (const item of calloutMarks) item.rankAy = item.ay;
+  }
+  const placeColumn = (rows, side) => {
+    const sorted = rows.slice().sort((a, b) => a.rankAy - b.rankAy || a.id.localeCompare(b.id));
+    for (const item of sorted) {
+      item.column = side;
+      item.targetX = side === 'left' ? 8 : rect.width - 8;
+      item.targetY = Math.min(bot - item.h / 2, Math.max(top + item.h / 2, item.rankAy));
+      item.el.classList.toggle('left', side === 'left');
+      item.el.classList.toggle('right', side !== 'left');
+    }
+    for (let pass = 0; pass < 8; pass += 1) {
+      for (let i = 1; i < sorted.length; i += 1) {
+        const prev = sorted[i - 1];
+        const item = sorted[i];
+        const gap = (prev.h + item.h) / 2 + 8;
+        if (item.targetY - prev.targetY < gap) {
+          const mid = (prev.targetY + item.targetY) / 2;
+          prev.targetY = mid - gap / 2;
+          item.targetY = mid + gap / 2;
+        }
+      }
+      if (!sorted.length) break;
+      const first = sorted[0];
+      const last = sorted[sorted.length - 1];
+      if (first.targetY < top + first.h / 2) {
+        const shift = top + first.h / 2 - first.targetY;
+        for (const item of sorted) item.targetY += shift;
+      }
+      if (last.targetY > bot - last.h / 2) {
+        const shift = last.targetY - (bot - last.h / 2);
+        for (const item of sorted) item.targetY -= shift;
+      }
+    }
+    uncrossColumn(sorted);
+  };
+function uncrossColumn(rows) {
+  if (rows.length < 2) return;
+  const segmentCount = () => {
+    const segs = rows.map((item) => ({
+      p: { x: item.column === 'left' ? item.targetX + item.w : item.targetX - item.w, y: item.targetY },
+      q: { x: item.ax ?? 0, y: item.ay ?? 0 },
+    }));
+    let count = 0;
+    for (let i = 0; i < segs.length; i += 1) {
+      for (let j = i + 1; j < segs.length; j += 1) {
+        if (segmentsCross(segs[i], segs[j])) count += 1;
+      }
+    }
+    return count;
+  };
+  const slots = rows.map((item) => item.targetY);
+  let best = slots.slice();
+  let bestCount = segmentCount();
+  const used = new Array(rows.length).fill(false);
+  const current = new Array(rows.length);
+  const search = (n) => {
+    if (n === rows.length) {
+      const count = segmentCount();
+      if (count < bestCount) {
+        bestCount = count;
+        best = rows.map((item) => item.targetY);
+      }
+      return;
+    }
+    for (let i = 0; i < slots.length; i += 1) {
+      if (used[i]) continue;
+      used[i] = true;
+      rows[n].targetY = slots[i];
+      current[n] = slots[i];
+      search(n + 1);
+      used[i] = false;
+    }
+  };
+  if (bestCount === 0 || rows.length > 5) return;
+  search(0);
+  rows.forEach((item, index) => { item.targetY = best[index]; });
+}
+  placeColumn(calloutMarks.filter((item) => item.side === 'left'), 'left');
+  placeColumn(calloutMarks.filter((item) => item.side === 'right'), 'right');
   for (const item of calloutMarks) {
+    if (item.targetY == null) continue;
+    if (item.slotY == null) {
+      item.slotY = item.targetY;
+      item.slotX = item.targetX;
+    } else {
+      const ease = Math.abs(item.targetX - item.slotX) > 80 ? 0.55 : 0.28;
+      item.slotY += (item.targetY - item.slotY) * ease;
+      item.slotX += (item.targetX - item.slotX) * ease;
+    }
+  }
+  const drawn = [];
+  let crossings = 0;
+  for (const item of calloutMarks) {
+    item.el.style.left = `${item.slotX}px`;
+    item.el.style.top = `${item.slotY}px`;
     item.el.style.opacity = String(item.opacity);
     item.el.style.pointerEvents = item.opacity > 0.45 ? 'auto' : 'none';
     const innerX = item.column === 'left' ? item.slotX + item.w : item.slotX - item.w;
     const from = { x: innerX, y: item.slotY };
-    let to = { x: item.ax ?? from.x, y: item.ay ?? from.y };
-    for (const other of boxes) {
-      if (other === item) continue;
-      const left = other.column === 'left' ? other.slotX : other.slotX - other.w;
-      const box = { left, right: left + other.w, top: other.slotY - other.h / 2, bottom: other.slotY + other.h / 2 };
-      const hit = segmentHitsBox(from, to, box);
-      if (hit) to = hit;
-    }
+    const to = { x: item.ax ?? from.x, y: item.ay ?? from.y };
     for (const node of [item.halo, item.line]) {
       node.setAttribute('x1', String(from.x));
       node.setAttribute('y1', String(from.y));
@@ -1174,12 +1456,30 @@ function layoutCallouts(camera, world, ndc, forward, rect) {
       node.setAttribute('y2', String(to.y));
       node.setAttribute('opacity', String(item.opacity));
     }
+    item.ring.setAttribute('cx', String(to.x));
+    item.ring.setAttribute('cy', String(to.y));
+    item.dot.setAttribute('cx', String(to.x));
+    item.dot.setAttribute('cy', String(to.y));
+    item.ring.setAttribute('opacity', String(item.opacity));
+    item.dot.setAttribute('opacity', String(item.opacity));
+    item.from = from;
+    item.to = to;
+    if (item.opacity > 0.4) drawn.push(item);
   }
+  for (let i = 0; i < drawn.length; i += 1) {
+    for (let j = i + 1; j < drawn.length; j += 1) {
+      if (segmentsCross({ p: drawn[i].from, q: drawn[i].to }, { p: drawn[j].from, q: drawn[j].to })) crossings += 1;
+    }
+  }
+  window.__leaderCrossings = crossings;
   window.__calloutState = calloutMarks.map((item) => ({
     id: item.id,
-    x: Math.round(item.slotX),
-    y: Math.round(item.slotY),
-    opacity: Number(item.opacity.toFixed(3)),
+    x: Math.round(item.slotX || 0),
+    y: Math.round(item.slotY || 0),
+    ax: Math.round(item.ax || 0),
+    ay: Math.round(item.ay || 0),
+    opacity: Number((item.opacity || 0).toFixed(3)),
+    side: item.side,
   }));
 }
 
@@ -1202,6 +1502,8 @@ function layoutSystemPins(camera, world, ndc, forward, rect) {
     item.el.hidden = true;
     item.halo.setAttribute('opacity', '0');
     item.line.setAttribute('opacity', '0');
+    item.ring.setAttribute('opacity', '0');
+    item.dot.setAttribute('opacity', '0');
   }
   const active = new Set((CATEGORIES.find((item) => item.id === openSystem) || { parts: [] }).parts.map((item) => item.part));
   for (const chip of chipHost.children) chip.hidden = !active.has(chip.dataset.part);
@@ -1217,8 +1519,9 @@ function layoutSystemPins(camera, world, ndc, forward, rect) {
     ndc.copy(world).project(camera);
     pin.el.hidden = behind || ndc.z > 1;
     if (pin.el.hidden) continue;
-    const tx = (ndc.x * 0.5 + 0.5) * rect.width;
-    const ty = (-ndc.y * 0.5 + 0.5) * rect.height;
+    const sysAt = ndcToStage(ndc);
+    const tx = sysAt.x;
+    const ty = sysAt.y;
     if (pin.ax == null) {
       pin.ax = tx;
       pin.ay = ty;
@@ -1276,8 +1579,9 @@ function layoutLabels(camera, anchors, world, ndc, forward) {
     const behind = anchorWorld.clone().sub(camera.position).dot(forward) <= 0.15;
     ndc.copy(anchorWorld).project(camera);
     item.show = !(behind || ndc.z > 1);
-    item.ax = (ndc.x * 0.5 + 0.5) * rect.width;
-    item.ay = (-ndc.y * 0.5 + 0.5) * rect.height;
+    const labelAt = ndcToStage(ndc);
+    item.ax = labelAt.x;
+    item.ay = labelAt.y;
     item.anchorDist = anchorWorld.distanceTo(camera.position);
   }
   placeByAnchorSide(shown.filter((item) => item.show), rect, topL, topR, bot);

@@ -156,7 +156,10 @@ body.pin-layout .bay-menu:not([hidden]) { display: flex; }
   font-size: 13px;
   font-weight: 650;
   line-height: 1.15;
-  white-space: nowrap;
+  white-space: normal;
+  width: 112px;
+  max-width: 112px;
+  text-align: center;
   box-shadow: 0 4px 14px rgba(225, 6, 0, 0.12);
   pointer-events: auto;
 }
@@ -322,9 +325,9 @@ body.pin-layout .chips {
   letter-spacing: 0.04em;
 }
 .cams button[aria-pressed="true"] {
-  background: var(--ink);
+  background: #E10600;
   color: #fff;
-  border-color: var(--ink);
+  border-color: #E10600;
 }
 .hint {
   position: absolute;

@@ -13,6 +13,7 @@ export function makeShellMaterial(THREE, variant) {
       uColor: { value: new THREE.Color(silver ? 0x8e949b : 0x101010) },
       uRim: { value: new THREE.Color(0x111111) },
       uOpacity: { value: silver ? 0.3 : 0.74 },
+      uEdge: { value: 0.9 },
     },
     vertexShader: `
       varying vec3 vNormal;
@@ -30,10 +31,11 @@ export function makeShellMaterial(THREE, variant) {
       uniform vec3 uColor;
       uniform vec3 uRim;
       uniform float uOpacity;
+      uniform float uEdge;
       void main() {
         vec3 viewDir = normalize(cameraPosition - vWorld);
         float fresnel = pow(1.0 - abs(dot(normalize(vNormal), viewDir)), 2.4);
-        float alpha = mix(uOpacity, 0.9, fresnel);
+        float alpha = mix(uOpacity, uEdge, fresnel);
         vec3 color = mix(uColor, uRim, fresnel);
         gl_FragColor = vec4(color, alpha);
       }
@@ -88,30 +90,30 @@ function tireProfile(THREE, overallRadius, sectionWidth) {
   const half = sectionWidth / 2;
   const rimR = 0.2286;
   const tread = overallRadius;
-  const fillet = 0.011;
-  const sideY = half - fillet;
+  const shoulder = sectionWidth * 0.07;
+  const flat = half - shoulder;
   const pts = [];
-  pts.push([rimR + 0.005, -half]);
-  pts.push([rimR + 0.014, -half + 0.01]);
-  pts.push([tread - fillet, -sideY]);
-  const arc = 4;
+  pts.push([rimR + 0.004, -half]);
+  pts.push([rimR + 0.012, -half + 0.006]);
+  pts.push([tread - shoulder, -half]);
+  const arc = 5;
   for (let i = 1; i <= arc; i += 1) {
     const a = (i / arc) * (Math.PI / 2);
     pts.push([
-      tread - fillet + Math.sin(a) * fillet,
-      -sideY + (1 - Math.cos(a)) * fillet,
+      tread - shoulder + Math.sin(a) * shoulder,
+      -flat - Math.cos(a) * shoulder,
     ]);
   }
-  pts.push([tread, sideY - fillet]);
-  for (let i = arc - 1; i >= 0; i -= 1) {
+  pts.push([tread, flat]);
+  for (let i = arc; i >= 0; i -= 1) {
     const a = (i / arc) * (Math.PI / 2);
     pts.push([
-      tread - fillet + Math.sin(a) * fillet,
-      sideY - (1 - Math.cos(a)) * fillet,
+      tread - shoulder + Math.sin(a) * shoulder,
+      flat + Math.cos(a) * shoulder,
     ]);
   }
-  pts.push([rimR + 0.014, half - 0.01]);
-  pts.push([rimR + 0.005, half]);
+  pts.push([rimR + 0.012, half - 0.006]);
+  pts.push([rimR + 0.004, half]);
   const geo = new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y)), 64);
   geo.rotateX(Math.PI / 2);
   return geo;
@@ -132,7 +134,7 @@ function partVariant(build, id) {
 function castSpoke(THREE) {
   const shape = new THREE.Shape();
   const inner = 0.05;
-  const outer = 0.212;
+  const outer = 0.252;
   shape.moveTo(inner, -0.004);
   shape.lineTo(inner + 0.012, -0.01);
   shape.lineTo(outer - 0.014, -0.016);
@@ -183,8 +185,8 @@ function addWheel(THREE, parent, part, position, materials, build) {
     const spoke = new THREE.Mesh(spokeGeo, materials.wheel);
     spoke.rotation.order = 'ZYX';
     spoke.rotation.z = (i / 10) * Math.PI * 2 + 0.04;
-    spoke.rotation.y = face * 0.2;
-    spoke.position.z = face * 0.05;
+    spoke.rotation.y = face * 0.06;
+    spoke.position.z = face * 0.07;
     markPart(spoke, part, materials.wheel, materials.hot);
     spin.add(spoke);
   }
@@ -418,37 +420,43 @@ function makeLexanMaterial(THREE) {
   });
 }
 
-function addCatback(THREE, parent, materials, rearX) {
+function addCatback(THREE, parent, materials) {
   const metal = materials.alloy.clone();
+  metal.color.set(0xd5dde4);
+  metal.metalness = 0.72;
+  metal.roughness = 0.22;
   const group = new THREE.Group();
   group.name = 'part-exhaust';
-  group.position.set(rearX - 0.35, 0.27, 0);
-  const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 0.72, 16), metal);
+  const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.85, 16), metal);
   pipe.rotation.z = Math.PI / 2;
-  pipe.position.x = 0.42;
+  pipe.position.set(0.62, 0.04, 0);
   const mufflerGeo = new THREE.LatheGeometry([
-    new THREE.Vector2(0.018, -0.2),
-    new THREE.Vector2(0.058, -0.15),
-    new THREE.Vector2(0.064, 0),
-    new THREE.Vector2(0.058, 0.15),
-    new THREE.Vector2(0.02, 0.2),
-  ], 20);
+    new THREE.Vector2(0.022, -0.26),
+    new THREE.Vector2(0.078, -0.18),
+    new THREE.Vector2(0.086, 0),
+    new THREE.Vector2(0.078, 0.18),
+    new THREE.Vector2(0.024, 0.26),
+  ], 24);
   mufflerGeo.rotateZ(Math.PI / 2);
+  const anchor = new THREE.Object3D();
+  anchor.name = 'exhaust-anchor';
   for (const sign of [-1, 1]) {
     const muffler = new THREE.Mesh(mufflerGeo, metal);
-    muffler.position.set(0.02, 0, sign * 0.2);
-    const tip = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.036, 0.16, 20), metal);
+    muffler.position.set(0.12, 0.02, sign * 0.26);
+    const tip = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.048, 0.32, 24), metal);
     tip.rotation.order = 'YXZ';
     tip.rotation.z = Math.PI / 2;
-    tip.rotation.y = sign * 0.42;
-    tip.position.set(-0.28, -0.01, sign * 0.26);
-    const lip = new THREE.Mesh(new THREE.TorusGeometry(0.033, 0.004, 6, 18), metal);
+    tip.rotation.y = sign * 0.28;
+    tip.position.set(-0.46, 0.0, sign * 0.38);
+    const lip = new THREE.Mesh(new THREE.TorusGeometry(0.042, 0.006, 8, 22), metal);
     lip.position.copy(tip.position);
     lip.quaternion.copy(tip.quaternion);
-    lip.translateZ(0.08);
+    lip.translateZ(0.15);
     group.add(muffler, tip, lip);
   }
-  group.add(pipe);
+  anchor.position.set(-0.34, 0.01, 0);
+  group.add(pipe, anchor);
+  group.userData.anchor = anchor;
   group.traverse((obj) => {
     if (!obj.isMesh) return;
     obj.userData.system = 'exhaust';
@@ -483,10 +491,14 @@ function addDrivetrain(THREE, parent, materials, frontX, rearX) {
   const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, span, 12), metal);
   shaft.rotation.z = Math.PI / 2;
   shaft.position.set((frontX + rearX) / 2 - 0.15, 0.3, 0);
-  const diff = new THREE.Mesh(new THREE.SphereGeometry(0.07, 16, 12), metal);
-  diff.scale.set(1.3, 0.8, 1);
-  diff.position.set(rearX + 0.05, 0.3, 0);
-  group.add(shaft, diff);
+  const diff = new THREE.Mesh(new THREE.SphereGeometry(0.09, 16, 12), metal);
+  diff.name = 'drivetrain-diff';
+  diff.scale.set(1.35, 0.75, 1.05);
+  diff.position.set(rearX + 0.02, 0.3, 0);
+  const trans = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.18, 0.2), metal);
+  trans.name = 'drivetrain-trans';
+  trans.position.set(frontX - 0.78, 0.34, 0);
+  group.add(shaft, diff, trans);
   group.traverse((obj) => {
     if (!obj.isMesh) return;
     obj.userData.system = 'drivetrain';
@@ -499,39 +511,74 @@ function addDrivetrain(THREE, parent, materials, frontX, rearX) {
   return group;
 }
 
-const LOOK_TINT = {
-  engine: 0xc4b8b4,
-  suspension: 0xb7c0c6,
-  brakes: 0xd08984,
-  fuel: 0xc5c9cc,
-  exhaust: 0xb9c2c8,
-  drivetrain: 0xc8c8cc,
+const LOOK_COLOR = {
+  engine: 0xc4a49a,
+  suspension: 0x7f96aa,
+  brakes: 0xe10600,
+  fuel: 0xd4a15a,
+  exhaust: 0xd2c2ae,
+  drivetrain: 0x8e98a4,
 };
+const LOOK_EMIT = {
+  engine: 0xa06058,
+  suspension: 0x3d6280,
+  brakes: 0xe10600,
+  fuel: 0xc4842a,
+  exhaust: 0xb8926a,
+  drivetrain: 0x5c6874,
+};
+
+function rearFaceX(THREE, root) {
+  let minX = Infinity;
+  const v = new THREE.Vector3();
+  root.traverse((obj) => {
+    if (!obj.isMesh || obj.userData.inner || !obj.geometry?.attributes?.position) return;
+    const pos = obj.geometry.attributes.position;
+    for (let i = 0; i < pos.count; i += 6) {
+      v.fromBufferAttribute(pos, i);
+      obj.localToWorld(v);
+      if (v.y > 0.2 && v.y < 0.58 && Math.abs(v.z) < 0.9) minX = Math.min(minX, v.x);
+    }
+  });
+  if (Number.isFinite(minX)) return minX;
+  const box = new THREE.Box3().setFromObject(root);
+  return box.min.x;
+}
 
 export function applyLook(THREE, root, mode) {
   const highlight = mode === 'highlight';
   const shell = root.userData.shellMat;
   if (shell) {
-    shell.uniforms.uOpacity.value = highlight ? 0.58 : (root.userData.shellClearOpacity ?? 0.3);
-    shell.uniforms.uColor.value.set(highlight ? 0xe7ebef : (root.userData.shellClearColor ?? 0x8e949b));
-    shell.uniforms.uRim.value.set(highlight ? 0xc5ced6 : 0x111111);
+    shell.uniforms.uOpacity.value = highlight ? 0.55 : (root.userData.shellClearOpacity ?? 0.3);
+    shell.uniforms.uEdge.value = highlight ? 0.62 : 0.9;
+    shell.uniforms.uColor.value.set(highlight ? 0xf7f8fa : (root.userData.shellClearColor ?? 0x8e949b));
+    shell.uniforms.uRim.value.set(highlight ? 0xd5dbe2 : 0x111111);
   }
-  const seen = new Set();
+  const lookMats = root.userData.lookMats || (root.userData.lookMats = {});
   root.traverse((obj) => {
     if (!obj.isMesh || !obj.userData.system || !obj.material || !obj.material.emissive) return;
-    const mat = obj.material;
-    if (seen.has(mat.uuid)) return;
-    seen.add(mat.uuid);
-    if (mat.userData.baseEmissive == null) {
-      mat.userData.baseEmissive = mat.emissive.getHex();
-      mat.userData.baseIntensity = mat.emissiveIntensity || 0;
-    }
+    const system = obj.userData.system;
+    if (!obj.userData.baseMat) obj.userData.baseMat = obj.material;
     if (highlight) {
-      mat.emissive.set(LOOK_TINT[obj.userData.system] || 0xd0d0d0);
-      mat.emissiveIntensity = 0.55;
+      let mat = lookMats[system];
+      if (!mat) {
+        mat = obj.userData.baseMat.clone();
+        mat.color.set(LOOK_COLOR[system] || 0xd0d0d0);
+        mat.emissive.set(LOOK_EMIT[system] || 0x888888);
+        mat.emissiveIntensity = 0.9;
+        mat.metalness = 0.2;
+        mat.roughness = 0.42;
+        mat.transparent = true;
+        mat.opacity = 1;
+        mat.depthTest = false;
+        mat.depthWrite = false;
+        lookMats[system] = mat;
+      }
+      obj.material = mat;
+      obj.renderOrder = 5;
     } else {
-      mat.emissive.setHex(mat.userData.baseEmissive);
-      mat.emissiveIntensity = mat.userData.baseIntensity;
+      obj.material = obj.userData.baseMat;
+      obj.renderOrder = 0;
     }
   });
   if (highlight && !root.userData.outlines) buildLookOutlines(THREE, root);
@@ -565,10 +612,12 @@ function buildLookOutlines(THREE, root) {
     const merged = new THREE.BufferGeometry();
     merged.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     const lines = new THREE.LineSegments(merged, new THREE.LineBasicMaterial({
-      color: LOOK_TINT[system] || 0xd0d0d0,
+      color: 0x2a3036,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.95,
+      depthTest: false,
     }));
+    lines.renderOrder = 7;
     lines.raycast = () => {};
     lines.frustumCulled = false;
     root.add(lines);
@@ -618,7 +667,7 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
     }
     const lexanWindow = /door_rear/i.test(obj.name) && /glass/i.test(label);
     obj.material = lexanWindow ? lexan : shell;
-    obj.renderOrder = 2;
+    obj.renderOrder = 1;
   });
 
   const inner = new THREE.Group();
@@ -961,7 +1010,12 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
   hoodVent.position.set(frontX + 0.35, 0.86, 0);
   hoodVent.raycast = () => {};
   inner.add(hoodVent);
-  addCatback(THREE, inner, materials, rearX);
+  const exhaust = addCatback(THREE, inner, materials);
+  exhaust.visible = false;
+  root.updateMatrixWorld(true);
+  const bumperX = rearFaceX(THREE, root);
+  exhaust.visible = true;
+  exhaust.position.set(bumperX + 0.28, 0.32, 0);
   addFuelTank(THREE, inner, materials, rearX);
   addDrivetrain(THREE, inner, materials, frontX, rearX);
   for (const z of [0.78, -0.78]) {
@@ -1082,13 +1136,13 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
   };
   const callouts = {
     engine: tags.engine,
-    'front-suspension': midNode(tags.lf, tags.rf, 0.12),
-    'rear-suspension': midNode(tags.lr, tags.rr, 0.08),
-    'front-brakes': midNode(tags.lf, tags.rf, 0),
-    'rear-brakes': midNode(tags.lr, tags.rr, 0),
+    'front-suspension': midNode(tags.lf, tags.rf, 0),
+    'rear-suspension': midNode(tags.lr, tags.rr, 0),
+    'front-brakes': tags.lf,
+    'rear-brakes': tags.lr,
     fuel: root.getObjectByName('part-fuel'),
-    exhaust: root.getObjectByName('part-exhaust'),
-    drivetrain: root.getObjectByName('part-drivetrain'),
+    exhaust: exhaust.userData.anchor,
+    drivetrain: root.getObjectByName('drivetrain-trans'),
   };
 
   if (anchorDoc && Array.isArray(anchorDoc.anchors)) {
