@@ -340,7 +340,7 @@ function frameCar(dir) {
   const visH = Math.max(40, visible.bottom - visible.top);
   const phoneFit = visible.vw < 800;
   const widthGoal = phoneFit ? visible.vw * 0.88 : visW * 0.88;
-  const heightGoal = phoneFit ? visH * 0.96 : visH * 0.9;
+  const heightGoal = phoneFit ? visH * 1.15 : visH * 0.9;
   for (let i = 0; i < 8; i += 1) {
     camera.position.copy(sphere.center).add(direction.clone().multiplyScalar(dist));
     camera.lookAt(sphere.center);
@@ -387,11 +387,8 @@ function syncCarFrame() {
 
 function paintView() {
   const { renderer, camera, scene } = sceneBits;
-  const pr = renderer.getPixelRatio();
-  const w = Math.max(1, Math.round(stage.clientWidth * pr));
-  const h = Math.max(1, Math.round(stage.clientHeight * pr));
   renderer.setScissorTest(false);
-  renderer.setViewport(0, 0, w, h);
+  renderer.setViewport(0, 0, stage.clientWidth, stage.clientHeight);
   renderer.render(scene, camera);
 }
 
@@ -1055,11 +1052,36 @@ async function startWebGL() {
     const hits = raycaster.intersectObject(model.group, true);
     const cageHit = hits.some((hit) => hit.object.userData && hit.object.userData.cage);
     const partHit = hits.find((hit) => hit.object.userData && (hit.object.userData.part === 'engine' || hit.object.userData.category === 'engine' || hit.object.userData.part === 'drivetrain'));
+    let screen = null;
+    const tube = cage.children.find((child) => child.isMesh);
+    if (tube) {
+      const point = new THREE.Vector3();
+      new THREE.Box3().setFromObject(tube).getCenter(point);
+      point.project(camera);
+      const screenRay = new THREE.Raycaster();
+      screenRay.setFromCamera(point, camera);
+      const screenHits = screenRay.intersectObject(model.group, true);
+      const screenCage = screenHits.some((hit) => hit.object.userData && hit.object.userData.cage);
+      let selected = null;
+      for (const hit of screenHits) {
+        let obj = hit.object;
+        while (obj) {
+          if (obj.userData && obj.userData.category) {
+            selected = obj.userData.category;
+            break;
+          }
+          obj = obj.parent;
+        }
+        if (selected) break;
+      }
+      screen = { cageHit: screenCage, selected };
+    }
     return {
-      ok: !cageHit && Boolean(partHit),
+      ok: !cageHit && Boolean(partHit) && (!screen || !screen.cageHit),
       cageHit,
       part: partHit ? (partHit.object.userData.part || partHit.object.userData.category) : null,
       first: hits[0] ? (hits[0].object.name || hits[0].object.userData.part || 'mesh') : null,
+      screen,
     };
   };
   window.__renderer = renderer;
@@ -1645,32 +1667,42 @@ function farOfCenter(camera, point) {
   return toCam.normalize().dot(toAnchor) < -0.12;
 }
 
-function tagCandidates(item, x, stageW) {
+function tagCandidates(item, x, y, stageW, car) {
   const outward = x >= stageW / 2 ? 1 : -1;
   const w = Math.max(36, item.w);
   const shifts = [0];
-  for (const step of [0.4, 0.7, 1, 1.35]) {
-    shifts.push(outward * w * step, -outward * w * step);
+  for (const step of [0.35, 0.7, 1.05]) shifts.push(outward * w * step, -outward * w * step);
+  const lifts = [0, 12, 24, -12, -24];
+  if (car) {
+    const above = Math.round(y - car.top - 8);
+    const below = -Math.round(car.bottom - y - 8);
+    if (above > 20 && above < 240) lifts.push(above);
+    if (below < -20 && below > -240) lifts.push(below);
   }
   const list = [];
   if (item.place) list.push(item.place);
-  for (const lift of [0, 12, 24, -12, -24]) {
+  for (const lift of lifts) {
     for (const dx of shifts) list.push({ dx, lift });
   }
   return list;
 }
 
-function pickTagPlace(item, x, y, owners, stageW, stageH) {
+function onCarBody(box, car) {
+  if (!car) return false;
+  return rectsOverlap(box, car, -4);
+}
+
+function pickTagPlace(item, x, y, owners, stageW, stageH, car) {
   const current = item.place || { dx: 0, lift: 0 };
   const currentBox = tagBox(x, y, item.w, item.h, current);
   const clear = (box, pad) => tagOnStage(box, stageW, stageH) && !owners.some((other) => rectsOverlap(box, other, pad));
-  if (clear(currentBox, 0)) return current;
+  if (clear(currentBox, 0) && !onCarBody(currentBox, car)) return current;
   let best = null;
   let bestScore = Infinity;
-  for (const place of tagCandidates(item, x, stageW)) {
+  for (const place of tagCandidates(item, x, y, stageW, car)) {
     const box = tagBox(x, y, item.w, item.h, place);
     if (!clear(box, 4)) continue;
-    const score = Math.abs(place.dx || 0) + (place.lift || 0) * 2;
+    const score = Math.abs(place.dx || 0) + Math.abs(place.lift || 0) * 0.45 + (onCarBody(box, car) ? 280 : 0);
     if (score < bestScore) {
       best = place;
       bestScore = score;
@@ -1714,6 +1746,8 @@ function layoutCallouts(camera, world, ndc, forward, rect) {
     placed.push(item);
   }
   placed.sort((a, b) => a.depth - b.depth);
+  const carProj = projectCanvas(camera, modelCorners());
+  const car = { left: carProj.minX + 8, right: carProj.maxX - 8, top: carProj.minY + 6, bottom: carProj.maxY - 6 };
   const owners = [];
   for (const item of placed) {
     const x = item.sx;
@@ -1722,7 +1756,7 @@ function layoutCallouts(camera, world, ndc, forward, rect) {
       item.want = 0;
       item.hidden = true;
     } else {
-      const place = pickTagPlace(item, x, y, owners, stageW, stageH);
+      const place = pickTagPlace(item, x, y, owners, stageW, stageH, car);
       if (place) {
         item.place = place;
         item.hidden = false;
