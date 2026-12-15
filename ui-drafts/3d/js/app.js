@@ -4,6 +4,7 @@ import { RoomEnvironment } from '../vendor/addons/environments/RoomEnvironment.j
 import { createContactShadow } from './car.js';
 import { cameraPresets, presetById } from './camera-presets.js';
 import { applyLook } from './ghost.js';
+import { CHECKLIST, HEALTH, HEALTH_CYCLE, applyHealth, exampleChecks, groupStatus } from './health-car.js';
 import { loadRaceCar, pickZone } from './model.js';
 import { TELEMETRY_SAMPLE } from './example-status.js';
 import { DOT, LEGEND, PANEL_FOOTER, PARTS, openItemsLine, partById } from './view.js';
@@ -773,6 +774,73 @@ function blankItem(el, partId, kind) {
   return { el, partId, kind, x: 0, y: 0, w: 44, h: 44, ax: 0, ay: 0, show: false };
 }
 
+const checkState = exampleChecks();
+
+function healthMap() {
+  const map = {};
+  for (const group of CHECKLIST) map[group.id] = groupStatus(group, checkState);
+  return map;
+}
+
+function paintInspection() {
+  if (!sceneBits || mode !== 'pre') return;
+  applyHealth(THREE, sceneBits.model.group, healthMap());
+}
+
+function lockInspection() {
+  if (!sceneBits || mode !== 'pre') return;
+  const phone = stage.clientWidth < 800;
+  viewName = 'iso';
+  glide = null;
+  frameCar(directionFrom(phone ? 62 : 36, phone ? 20 : 28));
+  sceneBits.controls.enabled = false;
+  paintInspection();
+  kick();
+}
+
+function renderChecklist() {
+  const host = document.getElementById('check-groups');
+  if (!host) return;
+  host.replaceChildren();
+  for (const group of CHECKLIST) {
+    const section = document.createElement('section');
+    section.className = 'check-group';
+    const title = document.createElement('h3');
+    title.textContent = group.label;
+    const spec = document.createElement('p');
+    spec.className = 'spec';
+    spec.textContent = group.spec;
+    section.append(title, spec);
+    for (const item of group.items) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'check-row';
+      const dot = document.createElement('i');
+      const name = document.createElement('span');
+      name.textContent = item.label;
+      const state = document.createElement('b');
+      const paint = () => {
+        const health = HEALTH[checkState[item.id] || 'nodata'];
+        dot.className = `dot ${health.key}`;
+        state.textContent = health.label;
+      };
+      paint();
+      btn.append(dot, name, state);
+      btn.addEventListener('click', () => {
+        const key = checkState[item.id] || 'nodata';
+        const index = HEALTH_CYCLE.indexOf(key);
+        checkState[item.id] = HEALTH_CYCLE[(index + 1) % HEALTH_CYCLE.length];
+        paint();
+        paintInspection();
+        kick();
+      });
+      section.append(btn);
+    }
+    host.append(section);
+  }
+}
+renderChecklist();
+
 function setMode(next) {
   if (mode === next) return;
   mode = next;
@@ -782,7 +850,17 @@ function setMode(next) {
   tabTel.setAttribute('aria-selected', String(telemetry));
   modeNote.textContent = telemetry ? 'SAMPLE DATA - NOT LIVE' : 'EXAMPLE DATA · SAMPLE BUILD';
   if (openId) closePart();
-  if (sceneBits && viewName === 'iso' && !openId) glideTo(viewPose(isoView(phoneLayout(), false)));
+  selectedId = null;
+  hoverId = null;
+  openSystem = null;
+  if (next === 'pre') {
+    viewName = 'iso';
+    glide = null;
+    requestAnimationFrame(() => lockInspection());
+  } else if (sceneBits && viewName === 'iso' && !openId) {
+    glideTo(viewPose(isoView(phoneLayout(), false)));
+  }
+  paintInspection();
 }
 
 function buildCameraButtons() {
@@ -1130,6 +1208,7 @@ async function startWebGL() {
     const dy = event.clientY - down.y;
     down = null;
     if (dx * dx + dy * dy > 64) return;
+    if (mode === 'pre') return;
     const category = categoryAt(event.clientX, event.clientY);
     if (sceneBits.editAnchors) return;
     if (category) selectCategory(category);
@@ -1170,11 +1249,12 @@ async function startWebGL() {
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(Math.max(1, stage.clientWidth), Math.max(1, stage.clientHeight), false);
     const phone = stage.clientWidth < 800;
-    if (viewName === 'iso' && !glide) frameCar(directionFrom(phone ? 62 : 36, phone ? 20 : 28));
+    if (mode === 'pre' || (viewName === 'iso' && !glide)) frameCar(directionFrom(phone ? 62 : 36, phone ? 20 : 28));
     else frameCar(camera.position.clone().sub(carSphere().center));
     kick();
   }
   resize();
+  paintInspection();
   new ResizeObserver(resize).observe(stage);
   window.addEventListener('orientationchange', () => resize());
   if (window.visualViewport) window.visualViewport.addEventListener('resize', () => resize());
@@ -1191,7 +1271,7 @@ async function startWebGL() {
     else sceneBits.free = safeFrame(stage.clientWidth < 800, Boolean(openId));
     controls.autoRotate = autoOn && !openId && !gliding && cameraPresets.allowOrbit;
     controls.autoRotateSpeed = 0.45;
-    controls.enabled = cameraPresets.allowOrbit && !openId;
+    controls.enabled = mode !== 'pre' && cameraPresets.allowOrbit && !openId;
     const moved = gliding ? false : controls.update();
     const under = camera.position.y < 0.02;
     floor.visible = !under;
@@ -1201,7 +1281,7 @@ async function startWebGL() {
     if (busy && !reduceMotion) {
       for (const wheel of model.wheels) wheel.rotation.z += dt * 0.08;
     }
-    if (hoverPoint && performance.now() >= blockHoverUntil) {
+    if (hoverPoint && mode !== 'pre' && performance.now() >= blockHoverUntil) {
       setHover(categoryAt(hoverPoint.x, hoverPoint.y));
       hoverPoint = null;
     }
@@ -1541,6 +1621,10 @@ function mouseHover(event) {
 }
 
 function refreshFocus() {
+  if (mode === 'pre') {
+    paintInspection();
+    return;
+  }
   if (sceneBits) applyLook(THREE, sceneBits.model.group, lookMode, { selected: selectedId, hovered: hoverId });
   for (const item of calloutMarks) {
     item.el.classList.toggle('is-selected', item.id === selectedId);
@@ -1839,6 +1923,17 @@ function layoutLabels(camera, anchors, world, ndc, forward) {
   camera.getWorldDirection(forward);
   const phone = rect.width < 800;
   const narrow = rect.width < 600;
+  if (mode === 'pre') {
+    document.body.classList.remove('callout-layout', 'pin-layout', 'system-layout');
+    for (const item of calloutMarks) item.el.hidden = true;
+    for (const item of tags) item.el.hidden = true;
+    for (const item of readouts) item.el.hidden = true;
+    for (const pin of pinMarks) pin.el.hidden = true;
+    bayBtn.hidden = true;
+    bayMenu.hidden = true;
+    clearLeaders();
+    return;
+  }
   if (mode === 'pre' && !openSystem) {
     document.body.classList.add('callout-layout');
     document.body.classList.remove('pin-layout', 'system-layout');
