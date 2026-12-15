@@ -658,6 +658,206 @@ function buildLookOutlines(THREE, root) {
   root.userData.outlines = outlines;
 }
 
+function shellGrid(THREE, root) {
+  root.updateWorldMatrix(true, true);
+  const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  const roof = new Map();
+  const side = new Map();
+  const stash = (map, key, value) => map.set(key, Math.max(map.get(key) || -Infinity, value));
+  root.traverse((obj) => {
+    if (!obj.isMesh || !obj.geometry || !obj.geometry.attributes || !obj.geometry.attributes.position) return;
+    let parent = obj.parent;
+    while (parent) {
+      if (parent.name === 'inner-frame' || parent.name === 'roll-cage') return;
+      parent = parent.parent;
+    }
+    const pos = obj.geometry.attributes.position;
+    const matrix = new THREE.Matrix4().multiplyMatrices(inv, obj.matrixWorld);
+    const step = Math.max(1, Math.floor(pos.count / 700));
+    const point = new THREE.Vector3();
+    for (let i = 0; i < pos.count; i += step) {
+      point.fromBufferAttribute(pos, i).applyMatrix4(matrix);
+      if (point.y < 0.08 || point.y > 1.7) continue;
+      const ix = Math.round(point.x / 0.1);
+      const iz = Math.round(point.z / 0.1);
+      stash(roof, `${ix}:${iz}`, point.y);
+      if (point.y > 0.35 && point.y < 1.15) stash(side, String(ix), Math.abs(point.z));
+    }
+  });
+  return {
+    roof(x, z = 0) {
+      const ix = Math.round(x / 0.1);
+      const iz = Math.round(z / 0.1);
+      let y = -Infinity;
+      for (let dx = -1; dx <= 1; dx += 1) {
+        for (let dz = -1; dz <= 1; dz += 1) y = Math.max(y, roof.get(`${ix + dx}:${iz + dz}`) || -Infinity);
+      }
+      return Number.isFinite(y) && y > 0.4 ? y : 1.08;
+    },
+    side(x) {
+      const ix = Math.round(x / 0.1);
+      let z = 0;
+      for (let dx = -2; dx <= 2; dx += 1) z = Math.max(z, side.get(String(ix + dx)) || 0);
+      return z > 0.2 ? z : 0.86;
+    },
+  };
+}
+
+function addRollCage(THREE, parent, root) {
+  const mainR = (1.75 * 0.0254) / 2;
+  const supportR = (1.5 * 0.0254) / 2;
+  const material = new THREE.MeshStandardMaterial({
+    color: 0x5c6770,
+    metalness: 0.78,
+    roughness: 0.28,
+    emissive: 0x1a1e22,
+    emissiveIntensity: 0.35,
+  });
+  const cage = new THREE.Group();
+  cage.name = 'roll-cage';
+  cage.raycast = () => {};
+  const grid = shellGrid(THREE, root);
+  let crownX = 0;
+  let crownY = 0;
+  for (let x = -1.15; x <= 0.7; x += 0.05) {
+    const y = grid.roof(x, 0);
+    if (y > crownY) {
+      crownY = y;
+      crownX = x;
+    }
+  }
+  const hoopX = crownX - 0.3;
+  const headerX = crownX + 0.22;
+  const skin = 0.07;
+  const underRoof = (x, z = 0) => grid.roof(x, z) - skin;
+  const floorY = 0.22;
+  const doorZ = Math.min(0.46, Math.max(0.38, grid.side(crownX) * 0.5));
+  const roofZ = Math.min(0.28, doorZ * 0.62);
+  const sillZ = Math.min(doorZ * 0.88, 0.42);
+  const harnessY = Math.min(0.8, underRoof(hoopX) - 0.22);
+  const v = (x, y, z) => new THREE.Vector3(x, y, z);
+  const joints = [];
+  const addTube = (points, radius) => {
+    const curve = points.length < 3
+      ? new THREE.LineCurve3(points[0], points[1])
+      : new THREE.CatmullRomCurve3(points, false, 'centripetal', 0.1);
+    const length = curve.getLength();
+    const geo = new THREE.TubeGeometry(curve, Math.max(1, Math.round(length / 0.09)), radius, 7, false);
+    const mesh = new THREE.Mesh(geo, material);
+    mesh.raycast = () => {};
+    mesh.userData.cage = true;
+    cage.add(mesh);
+    for (const point of points) joints.push(point);
+    return mesh;
+  };
+  addTube([
+    v(hoopX, floorY, -sillZ),
+    v(hoopX, 0.7, -doorZ),
+    v(hoopX, underRoof(hoopX, -roofZ), -roofZ),
+    v(hoopX, underRoof(hoopX, 0), 0),
+    v(hoopX, underRoof(hoopX, roofZ), roofZ),
+    v(hoopX, 0.7, doorZ),
+    v(hoopX, floorY, sillZ),
+  ], mainR);
+  const baseX = headerX + 0.2;
+  const baseY = 0.5;
+  addTube([
+    v(baseX, baseY, -sillZ),
+    v(headerX + 0.1, (baseY + underRoof(headerX)) * 0.55, -doorZ * 0.88),
+    v(headerX, underRoof(headerX, -roofZ), -roofZ),
+    v(headerX, underRoof(headerX, 0), 0),
+    v(headerX, underRoof(headerX, roofZ), roofZ),
+    v(headerX + 0.1, (baseY + underRoof(headerX)) * 0.55, doorZ * 0.88),
+    v(baseX, baseY, sillZ),
+  ], mainR);
+  for (const z of [-0.15, 0.15]) {
+    addTube([
+      v(headerX, underRoof(headerX, z), z),
+      v((headerX + hoopX) / 2, underRoof((headerX + hoopX) / 2, z), z),
+      v(hoopX, underRoof(hoopX, z), z),
+    ], supportR);
+  }
+  for (const sign of [-1, 1]) {
+    addTube([
+      v(baseX, floorY, sign * sillZ),
+      v((baseX + hoopX) / 2, floorY + 0.02, sign * sillZ),
+      v(hoopX, floorY, sign * sillZ),
+    ], mainR);
+    addTube([
+      v(baseX, floorY + 0.04, sign * sillZ),
+      v((baseX + hoopX) / 2, 0.76, sign * doorZ),
+      v(hoopX, harnessY, sign * doorZ * 0.94),
+    ], mainR);
+    addTube([
+      v(baseX, baseY, sign * sillZ),
+      v((baseX + hoopX) / 2, 0.52, sign * doorZ),
+      v(hoopX, floorY + 0.06, sign * sillZ),
+    ], mainR);
+    addTube([
+      v(baseX, 0.62, sign * sillZ * 0.96),
+      v((baseX + hoopX) / 2, 0.64, sign * doorZ),
+      v(hoopX, 0.66, sign * doorZ * 0.94),
+    ], supportR);
+    addTube([
+      v((baseX + hoopX) / 2, 0.66, sign * doorZ),
+      v((baseX + hoopX) / 2, floorY + 0.02, sign * sillZ),
+    ], supportR);
+  }
+  addTube([
+    v(baseX, baseY, -sillZ),
+    v(baseX - 0.04, baseY + 0.03, 0),
+    v(baseX, baseY, sillZ),
+  ], mainR);
+  addTube([
+    v(hoopX, harnessY, -doorZ * 0.94),
+    v(hoopX + 0.015, harnessY + 0.01, 0),
+    v(hoopX, harnessY, doorZ * 0.94),
+  ], mainR);
+  addTube([
+    v(hoopX, floorY + 0.05, -sillZ * 0.8),
+    v(hoopX, underRoof(hoopX) - 0.08, doorZ * 0.45),
+  ], mainR);
+  const rearX = hoopX - 0.42;
+  const towerY = Math.min(0.58, underRoof(rearX) - 0.22);
+  const towerZ = Math.min(0.36, Math.max(0.26, grid.side(rearX) * 0.4));
+  for (const sign of [-1, 1]) {
+    addTube([
+      v(hoopX, underRoof(hoopX, sign * roofZ) - 0.02, sign * roofZ),
+      v((hoopX + rearX) / 2, (underRoof(hoopX) + towerY) / 2, sign * (roofZ + towerZ) * 0.5),
+      v(rearX, towerY, sign * towerZ),
+    ], mainR);
+  }
+  addTube([
+    v(hoopX, underRoof(hoopX) - 0.05, -roofZ * 0.75),
+    v(rearX + 0.06, towerY + 0.02, towerZ),
+  ], supportR);
+  addTube([
+    v(hoopX, underRoof(hoopX) - 0.05, roofZ * 0.75),
+    v(rearX + 0.06, towerY + 0.02, -towerZ),
+  ], supportR);
+  const seen = [];
+  for (const point of joints) {
+    if (seen.some((other) => other.distanceToSquared(point) < 0.002)) continue;
+    seen.push(point);
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(mainR * 1.25, 8, 6), material);
+    ball.position.copy(point);
+    ball.raycast = () => {};
+    ball.userData.cage = true;
+    cage.add(ball);
+  }
+  let tris = 0;
+  cage.traverse((obj) => {
+    if (!obj.isMesh) return;
+    obj.raycast = () => {};
+    obj.userData.cage = true;
+    const geo = obj.geometry;
+    tris += geo.index ? geo.index.count / 3 : (geo.attributes.position ? geo.attributes.position.count / 3 : 0);
+  });
+  cage.userData.triangles = Math.round(tris);
+  parent.add(cage);
+  return cage;
+}
+
 export function dressGhost(THREE, root, anchorDoc, options = {}) {
   const shell = makeShellMaterial(THREE, options.shell === 'black' ? 'black' : 'silver');
   root.userData.shellMat = shell;
@@ -993,25 +1193,7 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
   addSway(lr, rr);
   parentAdd = addToInner;
 
-  const cageMat = materials.cage;
-  const hoopX = rearX + 0.45;
-  const roofY = 1.12;
-  const cageZ = 0.42;
-  const cagePoints = [
-    [new THREE.Vector3(hoopX, 0.45, -cageZ), new THREE.Vector3(hoopX, roofY, -cageZ * 0.4), new THREE.Vector3(hoopX, roofY, cageZ * 0.4), new THREE.Vector3(hoopX, 0.45, cageZ)],
-    [new THREE.Vector3(frontX - 0.7, 0.7, -0.38), new THREE.Vector3(frontX - 0.85, roofY - 0.05, -0.2), new THREE.Vector3(frontX - 0.85, roofY - 0.05, 0.2), new THREE.Vector3(frontX - 0.7, 0.7, 0.38)],
-  ];
-  for (const chain of cagePoints) {
-    for (let i = 0; i < chain.length - 1; i += 1) {
-      tubeBetween(THREE, chain[i], chain[i + 1], 0.02, cageMat, '');
-    }
-  }
-  tubeBetween(THREE, new THREE.Vector3(hoopX, roofY, 0), new THREE.Vector3(frontX - 0.85, roofY - 0.05, 0), 0.016, cageMat, '');
-  tubeBetween(THREE, new THREE.Vector3(hoopX, 0.82, -cageZ * 0.7), new THREE.Vector3(hoopX, 0.82, cageZ * 0.7), 0.016, cageMat, '');
-  tubeBetween(THREE, new THREE.Vector3(hoopX, 0.55, -cageZ), new THREE.Vector3(frontX - 0.55, 0.9, -0.34), 0.018, cageMat, '');
-  tubeBetween(THREE, new THREE.Vector3(hoopX, 0.55, cageZ), new THREE.Vector3(frontX - 0.55, 0.9, 0.34), 0.018, cageMat, '');
-  tubeBetween(THREE, new THREE.Vector3(hoopX, roofY, -cageZ * 0.35), new THREE.Vector3(rearX - 0.1, 0.82, -0.26), 0.014, cageMat, '');
-  tubeBetween(THREE, new THREE.Vector3(hoopX, roofY, cageZ * 0.35), new THREE.Vector3(rearX - 0.1, 0.82, 0.26), 0.014, cageMat, '');
+  addRollCage(THREE, inner, root);
 
   const wingMat = solidMaterial(THREE, 0x4a4a48, 0.4, 0.45);
   const wingX = rearX - 0.45;

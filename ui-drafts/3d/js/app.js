@@ -279,7 +279,8 @@ function visibleRect() {
     if (edge > vw * 0.35 && edge < vw) right = Math.min(right, edge - 8);
   }
   if (!panelOpen || vw < 800) {
-    for (const id of ['cams', 'open-items', 'hint']) {
+    const chrome = vw < 800 ? ['cams', 'open-items'] : ['cams', 'open-items', 'hint'];
+    for (const id of chrome) {
       const el = document.getElementById(id);
       if (!el || el.hidden) continue;
       const box = el.getBoundingClientRect();
@@ -337,15 +338,18 @@ function frameCar(dir) {
   camera.up.set(0, 1, 0);
   const visW = Math.max(40, visible.right - visible.left);
   const visH = Math.max(40, visible.bottom - visible.top);
-  for (let i = 0; i < 6; i += 1) {
+  const phoneFit = visible.vw < 800;
+  const widthGoal = phoneFit ? visible.vw * 0.88 : visW * 0.88;
+  const heightGoal = phoneFit ? visH * 0.96 : visH * 0.9;
+  for (let i = 0; i < 8; i += 1) {
     camera.position.copy(sphere.center).add(direction.clone().multiplyScalar(dist));
     camera.lookAt(sphere.center);
     aimVisible(camera, visible);
     const box = projectCanvas(camera, modelCorners());
-    const scale = Math.max(box.w / (visW * 0.88), box.h / (visH * 0.9));
+    const scale = Math.max(box.w / widthGoal, box.h / heightGoal);
     if (!Number.isFinite(scale) || scale <= 0) break;
     dist *= scale;
-    if (Math.abs(scale - 1) < 0.04) break;
+    if (Math.abs(scale - 1) < 0.02) break;
   }
   camera.position.copy(sphere.center).add(direction.clone().multiplyScalar(dist));
   camera.lookAt(sphere.center);
@@ -1033,6 +1037,31 @@ async function startWebGL() {
 
   sceneBits = { camera, controls, rig, yaw, model, renderer, scene, corners: model.corners, editAnchors, floor, shadow };
   window.__triangles = model.triangles;
+  const cage = model.group.getObjectByName('roll-cage');
+  window.__cageTris = cage && cage.userData.triangles ? cage.userData.triangles : 0;
+  window.__cagePass = () => {
+    if (!cage) return { ok: false, reason: 'missing' };
+    const target = model.group.getObjectByName('part-engine') || model.group.getObjectByName('part-drivetrain');
+    if (!target) return { ok: false, reason: 'no-part' };
+    const cageBox = new THREE.Box3().setFromObject(cage);
+    const partBox = new THREE.Box3().setFromObject(target);
+    const cageCenter = cageBox.getCenter(new THREE.Vector3());
+    const partCenter = partBox.getCenter(new THREE.Vector3());
+    const toward = partCenter.clone().sub(cageCenter);
+    if (toward.lengthSq() < 1e-4) return { ok: false, reason: 'overlap' };
+    toward.normalize();
+    const origin = cageCenter.clone().addScaledVector(toward, -0.25);
+    const raycaster = new THREE.Raycaster(origin, toward, 0, 6);
+    const hits = raycaster.intersectObject(model.group, true);
+    const cageHit = hits.some((hit) => hit.object.userData && hit.object.userData.cage);
+    const partHit = hits.find((hit) => hit.object.userData && (hit.object.userData.part === 'engine' || hit.object.userData.category === 'engine' || hit.object.userData.part === 'drivetrain'));
+    return {
+      ok: !cageHit && Boolean(partHit),
+      cageHit,
+      part: partHit ? (partHit.object.userData.part || partHit.object.userData.category) : null,
+      first: hits[0] ? (hits[0].object.name || hits[0].object.userData.part || 'mesh') : null,
+    };
+  };
   window.__renderer = renderer;
   window.__setLook = setLook;
   window.__renderOnce = () => {
@@ -1437,11 +1466,33 @@ function anchorNode(id) {
   return (model.anchors && model.anchors[id]) || (model.callouts && model.callouts[id]) || null;
 }
 
+function syncSystemHead() {
+  let head = document.getElementById('system-head');
+  if (!head) {
+    head = document.createElement('div');
+    head.id = 'system-head';
+    head.className = 'system-head';
+    chipHost.before(head);
+  }
+  const cat = CATEGORIES.find((item) => item.id === openSystem);
+  head.hidden = !cat;
+  head.replaceChildren();
+  if (!cat) return;
+  const name = document.createElement('b');
+  name.textContent = cat.label;
+  const pill = document.createElement('span');
+  pill.className = 'pill';
+  const count = cat.parts.length;
+  pill.textContent = `${count} ${count === 1 ? 'part' : 'parts'}`;
+  head.append(name, pill);
+}
+
 function enterSystem(id) {
   openSystem = id;
   const cat = CATEGORIES.find((item) => item.id === id);
   crumb.textContent = cat ? cat.label : 'Car';
   document.getElementById('system-back').hidden = false;
+  syncSystemHead();
   bayOpen = false;
   kick();
 }
@@ -1450,6 +1501,7 @@ function leaveSystem() {
   openSystem = null;
   crumb.textContent = 'Car';
   document.getElementById('system-back').hidden = true;
+  syncSystemHead();
   kick();
 }
 
@@ -1524,6 +1576,113 @@ function nearerAnchor(a, b, camera) {
   return la.distanceToSquared(camera.position) <= lb.distanceToSquared(camera.position) ? left : right;
 }
 
+const CALLOUT_LIFT = {
+  engine: 0.2,
+  'front-suspension': 0.36,
+  'rear-suspension': 0.36,
+  'front-brakes': 0.05,
+  'rear-brakes': 0.05,
+  fuel: 0.16,
+  exhaust: 0.12,
+  drivetrain: 0.22,
+};
+function calloutNode(item, camera) {
+  if (item.id === 'front-brakes') return nearerAnchor('lf', 'rf', camera);
+  if (item.id === 'rear-brakes') return nearerAnchor('lr', 'rr', camera);
+  return anchorNode(item.id);
+}
+
+function tagBox(x, y, w, h, place) {
+  const lift = place.lift || 0;
+  const dx = place.dx || 0;
+  const cx = x + dx;
+  const gap = 12 + Math.abs(lift);
+  if (lift < 0) {
+    const top = y + gap;
+    return { left: cx - w / 2, right: cx + w / 2, top, bottom: top + h };
+  }
+  const bottom = y - gap;
+  return { left: cx - w / 2, right: cx + w / 2, top: bottom - h, bottom };
+}
+
+function applyTagPlace(item, x, y, place) {
+  const lift = place.lift || 0;
+  const dx = place.dx || 0;
+  const gap = 12 + Math.abs(lift);
+  const px = Math.round(x + dx);
+  const py = Math.round(lift < 0 ? y + gap : y - gap);
+  const shiftY = lift < 0 ? '0%' : '-100%';
+  item.el.style.transform = `translate3d(${px}px, ${py}px, 0) translate(-50%, ${shiftY})`;
+  const reach = Math.hypot(dx, gap);
+  const angle = Math.atan2(dx, gap) * (180 / Math.PI);
+  const stemEl = item.el.querySelector('.stem');
+  if (stemEl) {
+    stemEl.style.top = lift < 0 ? '0' : '100%';
+    stemEl.style.height = `${reach}px`;
+    stemEl.style.transformOrigin = lift < 0 ? 'bottom center' : 'top center';
+    const spin = lift < 0 ? -angle : angle;
+    const liftStem = lift < 0 ? ' translateY(-100%)' : '';
+    stemEl.style.transform = `translateX(-50%)${liftStem} rotate(${spin.toFixed(2)}deg)`;
+  }
+  return tagBox(x, y, item.w, item.h, place);
+}
+
+function rectsOverlap(a, b, pad) {
+  return a.left - pad < b.right + pad && a.right + pad > b.left - pad && a.top - pad < b.bottom + pad && a.bottom + pad > b.top - pad;
+}
+
+function tagOnStage(box, stageW, stageH) {
+  const w = Math.max(1, box.right - box.left);
+  const h = Math.max(1, box.bottom - box.top);
+  const ix = Math.min(box.right, stageW - 2) - Math.max(box.left, 2);
+  const iy = Math.min(box.bottom, stageH - 2) - Math.max(box.top, 2);
+  return ix > w * 0.7 && iy > h * 0.7;
+}
+
+function farOfCenter(camera, point) {
+  const center = carSphere().center;
+  const toCam = camera.position.clone().sub(center);
+  const toAnchor = point.clone().sub(center);
+  toCam.y = 0;
+  toAnchor.y = 0;
+  if (toCam.length() < 1e-4 || toAnchor.length() < 0.25) return false;
+  return toCam.normalize().dot(toAnchor) < -0.12;
+}
+
+function tagCandidates(item, x, stageW) {
+  const outward = x >= stageW / 2 ? 1 : -1;
+  const w = Math.max(36, item.w);
+  const shifts = [0];
+  for (const step of [0.4, 0.7, 1, 1.35]) {
+    shifts.push(outward * w * step, -outward * w * step);
+  }
+  const list = [];
+  if (item.place) list.push(item.place);
+  for (const lift of [0, 12, 24, -12, -24]) {
+    for (const dx of shifts) list.push({ dx, lift });
+  }
+  return list;
+}
+
+function pickTagPlace(item, x, y, owners, stageW, stageH) {
+  const current = item.place || { dx: 0, lift: 0 };
+  const currentBox = tagBox(x, y, item.w, item.h, current);
+  const clear = (box, pad) => tagOnStage(box, stageW, stageH) && !owners.some((other) => rectsOverlap(box, other, pad));
+  if (clear(currentBox, 0)) return current;
+  let best = null;
+  let bestScore = Infinity;
+  for (const place of tagCandidates(item, x, stageW)) {
+    const box = tagBox(x, y, item.w, item.h, place);
+    if (!clear(box, 4)) continue;
+    const score = Math.abs(place.dx || 0) + (place.lift || 0) * 2;
+    if (score < bestScore) {
+      best = place;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
 function layoutCallouts(camera, world, ndc, forward, rect) {
   for (const pin of systemPinMarks) pin.el.hidden = true;
   camera.getWorldDirection(forward);
@@ -1531,13 +1690,15 @@ function layoutCallouts(camera, world, ndc, forward, rect) {
   const stageH = Math.max(1, stage.clientHeight);
   const placed = [];
   for (const item of calloutMarks) {
-    const node = anchorNode(item.id);
+    const node = calloutNode(item, camera);
+    item.el.hidden = false;
     if (!node) {
       item.want = 0;
+      item.far = false;
       continue;
     }
     node.getWorldPosition(world);
-    world.y += 0.16;
+    world.y += CALLOUT_LIFT[item.id] || 0.12;
     const behind = world.clone().sub(camera.position).dot(forward) <= 0.05;
     ndc.copy(world).project(camera);
     const tx = (ndc.x * 0.5 + 0.5) * stageW;
@@ -1549,63 +1710,53 @@ function layoutCallouts(camera, world, ndc, forward, rect) {
       item.sx += (tx - item.sx) * 0.45;
       item.sy += (ty - item.sy) * 0.45;
     }
-    const x = Math.round(item.sx);
-    const y = Math.round(item.sy);
-    item.el.style.transform = `translate3d(${x}px, ${y}px, 0) translate(-50%, calc(-100% - 12px))`;
-    const width = item.el.offsetWidth || 96;
-    const height = item.el.offsetHeight || 40;
-    item.w = width;
-    item.h = height;
+    item.w = item.el.offsetWidth || 96;
+    item.h = item.el.offsetHeight || 36;
     item.depth = world.distanceTo(camera.position);
-    const occluded = behind || ndc.z < -1 || ndc.z > 1 || tagOccluded(camera, world);
-    item.rect = { left: x - width / 2, right: x + width / 2, top: y - height - 12, bottom: y };
-    item.occluded = selectedId && item.id !== selectedId ? true : (item.id === selectedId ? (behind || ndc.z < -1 || ndc.z > 1) : occluded);
+    item.far = farOfCenter(camera, world);
+    item.off = behind || ndc.z < -1 || ndc.z > 1;
     placed.push(item);
   }
   placed.sort((a, b) => a.depth - b.depth);
   const owners = [];
   for (const item of placed) {
-    let blocked = item.occluded;
-    const pad = item.hidden ? 8 : 0;
-    if (!blocked) {
-      for (const other of owners) {
-        if (rectsOverlap(item.rect, other.rect, pad)) {
-          blocked = true;
-          break;
-        }
+    const x = item.sx;
+    const y = item.sy;
+    if (item.off) {
+      item.want = 0;
+      item.hidden = true;
+    } else {
+      const place = pickTagPlace(item, x, y, owners, stageW, stageH);
+      if (place) {
+        item.place = place;
+        item.hidden = false;
+        item.want = item.id === selectedId ? 1 : (item.far ? 0.6 : 1);
+        owners.push(tagBox(x, y, item.w, item.h, place));
+      } else if (item.far) {
+        item.hidden = true;
+        item.want = 0;
+      } else {
+        item.hidden = true;
+        item.want = 0;
       }
     }
-    item.hidden = blocked;
-    item.want = blocked ? 0 : 1;
-    if (!blocked) owners.push(item);
+    const place = item.place || { dx: 0, lift: 0 };
+    applyTagPlace(item, x, y, place);
     const step = 0.016 / 0.15;
     const delta = item.want - item.opacity;
     item.opacity += Math.sign(delta) * Math.min(Math.abs(delta), step);
     item.el.style.opacity = String(item.opacity);
-    item.el.style.pointerEvents = item.opacity > 0.55 && !item.hidden ? 'auto' : 'none';
+    item.el.style.pointerEvents = item.opacity > 0.5 && !item.hidden ? 'auto' : 'none';
   }
   window.__calloutState = calloutMarks.map((item) => ({
     id: item.id,
     x: Math.round(item.sx || 0),
     y: Math.round(item.sy || 0),
     opacity: Number((item.opacity || 0).toFixed(3)),
-    hidden: Boolean(item.hidden),
+    hidden: Boolean(item.hidden) || (item.opacity || 0) < 0.5,
+    place: item.place || null,
   }));
   window.__leaderCrossings = 0;
-}
-
-function rectsOverlap(a, b, pad) {
-  return a.left - pad < b.right + pad && a.right + pad > b.left - pad && a.top - pad < b.bottom + pad && a.bottom + pad > b.top - pad;
-}
-
-function tagOccluded(camera, point) {
-  const center = carSphere().center;
-  const toCam = camera.position.clone().sub(center);
-  const toAnchor = point.clone().sub(center);
-  toCam.y = 0;
-  toAnchor.y = 0;
-  if (toAnchor.length() > 0.45 && toCam.dot(toAnchor) < -0.05) return true;
-  return false;
 }
 
 function segmentHitsBox(a, b, box) {
