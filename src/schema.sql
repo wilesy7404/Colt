@@ -661,6 +661,8 @@ CREATE TABLE measurement_thresholds (
   amber_percent REAL,
   actor_user_id TEXT NOT NULL REFERENCES users(id),
   created_at TEXT NOT NULL,
+  CHECK (red_percent IS NULL OR (red_percent >= 0 AND red_percent <= 1)),
+  CHECK (amber_percent IS NULL OR (amber_percent >= 0 AND amber_percent <= 1)),
   CHECK (red_percent IS NULL OR amber_percent IS NULL OR red_percent <= amber_percent)
 );
 
@@ -671,9 +673,10 @@ CREATE TABLE measurement_readings (
   id TEXT PRIMARY KEY,
   vehicle_node_id TEXT NOT NULL REFERENCES vehicle_nodes(id),
   kind TEXT NOT NULL CHECK (length(trim(kind)) > 0),
-  value REAL NOT NULL,
+  -- 10000 and 1000000 are input-sanity caps, not wear limits and not specifications.
+  value REAL NOT NULL CHECK (value >= 0 AND value <= 10000),
   unit TEXT NOT NULL CHECK (length(trim(unit)) > 0),
-  odometer_miles REAL NOT NULL CHECK (odometer_miles >= 0),
+  odometer_miles REAL NOT NULL CHECK (odometer_miles >= 0 AND odometer_miles <= 1000000),
   measured_at TEXT NOT NULL,
   recorded_by_user_id TEXT NOT NULL REFERENCES users(id),
   session_id TEXT REFERENCES sessions(id),

@@ -1,6 +1,6 @@
 # Component tree
 
-Status: the running schema is version 10 (`SCHEMA_VERSION` in `src/db.ts`). Version 7 is the inventory ledger. Version 8 is checklist closeout, fluid top-ups, and safety-check defects. Version 9 is the component tree. Version 10 adds wear readings, limits, and thresholds. A version 8 or version 9 file stays where it is until `npm run migrate`. Stop the server before migrating. Version 2 through 7 files still auto-upgrade to version 8 on start, and the real file's version is unconfirmed, so run the dry-run first. WAL side files (`-wal`/`-shm`) may change even on a read-only open, so judge unchanged by the main file and by its logical content. The seeded `engine.oil` node has `category_id` `engine-oil` when that category row exists.
+Status: the running schema is version 10 (`SCHEMA_VERSION` in `src/db.ts`). Version 7 is the inventory ledger. Version 8 is checklist closeout, fluid top-ups, and safety-check defects. Version 9 is the component tree. Version 10 adds wear readings, limits, and thresholds. `POST /api/cars/:id/components/:nodeId/wear-type` is administrator-only. A version 8 or version 9 file stays where it is until `npm run migrate`. Stop the server before migrating. Version 2 through 7 files still auto-upgrade to version 8 on start, and the real file's version is unconfirmed, so run the dry-run first. WAL side files (`-wal`/`-shm`) may change even on a read-only open, so judge unchanged by the main file and by its logical content. The seeded `engine.oil` node has `category_id` `engine-oil` when that category row exists.
 
 The car is a 2003 Nissan 350Z. A later 3D view can tap a system and expand it. This document is the data and API contract for that tree. It does not choose a renderer, mesh, or coordinate. The software still does not certify the car.
 
@@ -637,8 +637,9 @@ Pit and check still require a signed-in user before the body is parsed. A missin
 30. **Threshold scale.** Red and amber are compared with the ratio `(current − min_usable) / (new − min_usable)`, not a 0–100 number.
 31. **Several kinds on one node.** The node's wear word is the worst kind. Its percent is the lowest kind percent only when every kind in the current series can be included in the average. Otherwise the node stays out of the parent average.
 32. **Readings on a node that is not `measured`.** They are stored and do not make `unset`, `mileage`, or `inspection` read `ok`.
-33. **A correction's series.** Membership still follows `created_at`, so a correction joins the series current at the correction, not the series of the row it supersedes.
-34. **Maintenance installs.** A committed installation writes an `install` boundary when the position resolves to a live node. That is the series start section 13 describes.
+33. **A correction's series.** A correction stays in the series of the row it supersedes, including after a later install or unit change. If that row has no series, the correction is refused. Its odometer is checked against the previous and next readings of that kind by `seq`, not against the car's current high-water mark.
+34. **Input sanity caps.** `odometerMiles` must be finite and from 0 through 1000000. A measurement `value` must be finite and from 0 through 10000. Red and amber, when set, are finite and satisfy `0 ≤ red ≤ amber ≤ 1`. These caps stop a typo from blocking later readings. They are not wear limits and they are not specifications. The computed percent used for status and rollup is clamped to [0, 1]. The stored reading is not changed.
+35. **Maintenance installs.** A committed installation writes an `install` boundary when the position resolves to a live node. That is the series start section 13 describes.
 
 ## Limitations
 

@@ -308,6 +308,7 @@ const ROUTE_ACCESS: {
   { method: 'POST', pathname: '/api/maintenance-transactions/:id/abort', access: 'crew' },
   { method: 'POST', pathname: '/api/cars/:id/components', access: 'admin', action: 'node_create_rejected', entityType: 'vehicle_node', entity: 'components' },
   { method: 'POST', pathname: '/api/cars/:id/components/:nodeId/kind', access: 'admin', action: 'vehicle_node_kind_rejected', entityType: 'vehicle_node', entity: 'nodeId' },
+  { method: 'POST', pathname: '/api/cars/:id/components/:nodeId/wear-type', access: 'admin', action: 'node_wear_type_rejected', entityType: 'vehicle_node', entity: 'nodeId' },
   { method: 'POST', pathname: '/api/cars/:id/components/:nodeId/measurement-unit', access: 'admin', action: 'measurement_unit_rejected', entityType: 'vehicle_node', entity: 'nodeId' },
   { method: 'POST', pathname: '/api/cars/:id/components/:nodeId/measurement-limits/carry-over', access: 'admin', action: 'measurement_limit_carry_rejected', entityType: 'vehicle_node', entity: 'nodeId' },
   { method: 'POST', pathname: '/api/cars/:id/components/:nodeId/measurement-limits', access: 'admin', action: 'measurement_limit_rejected', entityType: 'vehicle_node', entity: 'nodeId' },

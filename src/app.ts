@@ -8,6 +8,7 @@ import { assessVehicle } from './assessment.ts';
 import { componentStatus } from './component-status.ts';
 import {
   changeNodeKind,
+  changeNodeWearType,
   createVehicleNode,
   getComponentNode,
   listComponentTree,
@@ -152,7 +153,6 @@ export function createApp(db: Store): http.Server {
         }
       }
       if (match.route.signInBeforeBody && (!user || !user.active)) {
-        await discardBody(req, limit);
         throw new AppError(401, 'Sign in is required.', 'unauthorized');
       }
       if (match.route.admin && user && user.role !== 'administrator') {
@@ -344,6 +344,27 @@ export function buildRoutes(): Route[] {
       entityType: 'vehicle_node',
       entity: 'nodeId',
       message: 'Only an administrator can change a component kind.',
+      rejectBeforeBody: true,
+    }),
+    route('POST', '/api/cars/:id/components/:nodeId/wear-type', ({ db, res, user, body, params }) => {
+      const actor = rejectUnlessAdmin(
+        db,
+        user,
+        'node_wear_type_rejected',
+        'vehicle_node',
+        params.nodeId,
+        'Only an administrator can set a wear type.',
+      );
+      const obj = asObject(body);
+      for (const key of Object.keys(obj)) {
+        if (key !== 'wearType') throw new AppError(400, 'Only wearType can be changed on this route.', 'validation');
+      }
+      send(res, 200, { node: changeNodeWearType(db, actor, params.id, params.nodeId, obj.wearType) });
+    }, {
+      action: 'node_wear_type_rejected',
+      entityType: 'vehicle_node',
+      entity: 'nodeId',
+      message: 'Only an administrator can set a wear type.',
       rejectBeforeBody: true,
     }),
     route('GET', '/api/cars/:id/components/:nodeId/measurements', ({ db, res, user, params }) => {

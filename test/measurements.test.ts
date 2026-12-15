@@ -140,7 +140,7 @@ test('each new wear CHECK and trigger rolls the statement back', () => {
   );
   const blocked = [
     `DELETE FROM measurement_limits WHERE id = 'SAMPLE-kept-limit'`,
-    `UPDATE measurement_limits SET new_value = 1 WHERE id = 'SAMPLE-kept-limit'`,
+    `UPDATE measurement_limits SET day_max_age = 2 WHERE id = 'SAMPLE-kept-limit'`,
     `DELETE FROM measurement_thresholds WHERE id = 'SAMPLE-kept-threshold'`,
     `UPDATE measurement_thresholds SET red_percent = 0.1 WHERE id = 'SAMPLE-kept-threshold'`,
     `DELETE FROM measurement_readings WHERE id = 'SAMPLE-kept-reading'`,
@@ -152,6 +152,20 @@ test('each new wear CHECK and trigger rolls the statement back', () => {
   for (const sql of blocked) {
     assert.throws(() => db.run(sql), /cannot be deleted|append-only|odometer is below|CHECK constraint failed/);
   }
+  db.run(
+    `INSERT INTO measurement_readings (
+      id, vehicle_node_id, kind, value, unit, odometer_miles, measured_at, recorded_by_user_id, seq, created_at, supersedes_reading_id, reason
+    ) VALUES ('SAMPLE-correction', '${node}', '${KIND}', 8, 'mm', 100, '${now}', '${admin.id}', 1, '${now}', 'SAMPLE-kept-reading', 'SAMPLE reason')`,
+  );
+  assert.throws(
+    () =>
+      db.run(
+        `INSERT INTO measurement_readings (
+          id, vehicle_node_id, kind, value, unit, odometer_miles, measured_at, recorded_by_user_id, seq, created_at, supersedes_reading_id, reason
+        ) VALUES ('SAMPLE-correction-2', '${node}', '${KIND}', 8, 'mm', 100, '${now}', '${admin.id}', 1, '${now}', 'SAMPLE-kept-reading', 'SAMPLE reason')`,
+      ),
+    /UNIQUE/,
+  );
   assert.equal((db.one(`SELECT value FROM measurement_readings WHERE id = 'SAMPLE-kept-reading'`) as { value: number }).value, 9);
   assert.equal((db.one(`SELECT new_value FROM measurement_limits WHERE id = 'SAMPLE-kept-limit'`) as { new_value: number }).new_value, 10);
   assert.equal((db.one(`SELECT replace_at_miles FROM vehicle_nodes WHERE id = ?`, [node]) as { replace_at_miles: number | null }).replace_at_miles, null);
@@ -327,6 +341,9 @@ test('wear readings, limits, staleness, and the measured count follow section 13
     const carried = await api(base, adminToken, 'POST', `/api/cars/${vehicle}/components/${pads}/measurement-limits/carry-over`, {});
     assert.equal(carried.status, 201);
     assert.deepEqual(carried.body.carry.kinds, [KIND]);
+    const carriedAgain = await api(base, adminToken, 'POST', `/api/cars/${vehicle}/components/${pads}/measurement-limits/carry-over`, {});
+    assert.equal(carriedAgain.status, 409);
+    assert.match(String(carriedAgain.body.message), /already has limits/);
     const again = await api(base, adminToken, 'POST', `/api/cars/${vehicle}/components/${pads}/measurement-unit`, { kind: KIND, unit: 'in' });
     assert.equal(again.status, 201);
     const refusedCarry = await api(base, adminToken, 'POST', `/api/cars/${vehicle}/components/${pads}/measurement-limits/carry-over`, {});

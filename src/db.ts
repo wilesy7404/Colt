@@ -12,6 +12,8 @@ export const SCHEMA_VERSION = '10';
 export type MigrationHookState = {
   failAt?: 'after_drop_parts' | 'after_v6_categories' | 'after_v7_drop_triggers' | 'during_v8' | 'during_v9' | 'during_v10';
   injectNode?: InjectedVehicleNode;
+  /** Test-only. Inserts a dangling vehicle_node_events row so foreign_key_check fails. */
+  injectDanglingForeignKey?: boolean;
 };
 
 const migrationHookState: MigrationHookState = {};
@@ -26,6 +28,7 @@ export function setMigrationHooksForTest(hooks: MigrationHookState): void {
   if (process.env.NODE_ENV !== 'test') return;
   migrationHookState.failAt = hooks.failAt;
   migrationHookState.injectNode = hooks.injectNode;
+  migrationHookState.injectDanglingForeignKey = hooks.injectDanglingForeignKey === true;
 }
 
 export class SchemaOptInRequired extends Error {
@@ -1507,19 +1510,24 @@ function upgradeFrom9(db: Store): void {
     }
     db.exec('DROP INDEX IF EXISTS idx_vehicle_nodes_parent');
     db.exec('DROP INDEX IF EXISTS idx_vehicle_nodes_vehicle');
-    db.exec('ALTER TABLE vehicle_nodes RENAME TO vehicle_nodes_v9');
-    db.exec(statementEndingAtSemicolon(schemaSql, 'CREATE TABLE vehicle_nodes ('));
+    // Rebuilds in v5 through v9 create a shadow table, copy, drop the original, then rename the
+    // shadow into place. They do not rename the live parent first. Renaming vehicle_nodes away
+    // first would rewrite child foreign keys onto that temporary name, and dropping it would
+    // leave vehicle_node_events and installations pointing at a table that no longer exists.
+    const createNodes = statementEndingAtSemicolon(schemaSql, 'CREATE TABLE vehicle_nodes (');
+    db.exec(createNodes.replace('CREATE TABLE vehicle_nodes (', 'CREATE TABLE vehicle_nodes_v10 ('));
     db.exec(`
-      INSERT INTO vehicle_nodes (
+      INSERT INTO vehicle_nodes_v10 (
         id, vehicle_id, parent_id, stable_key, kind, position, display_name, category_id, catalog_node_id,
         fitment, wear_type, replaced_by_node_id, retired_at, replace_at_miles, created_at
       )
       SELECT
         id, vehicle_id, parent_id, stable_key, kind, position, display_name, category_id, catalog_node_id,
         fitment, wear_type, replaced_by_node_id, retired_at, NULL, created_at
-      FROM vehicle_nodes_v9
+      FROM vehicle_nodes
     `);
-    db.exec('DROP TABLE vehicle_nodes_v9');
+    db.exec('DROP TABLE vehicle_nodes');
+    db.exec('ALTER TABLE vehicle_nodes_v10 RENAME TO vehicle_nodes');
     db.exec(statementEndingAtSemicolon(schemaSql, 'CREATE INDEX idx_vehicle_nodes_parent'));
     db.exec(statementEndingAtSemicolon(schemaSql, 'CREATE INDEX idx_vehicle_nodes_vehicle'));
     for (const name of [
@@ -1564,6 +1572,21 @@ function upgradeFrom9(db: Store): void {
 }
 
 function finishMigration(db: Store): void {
+  if (activeMigrationHooks().injectDanglingForeignKey) {
+    const seq = db.one<{ m: number }>('SELECT COALESCE(MAX(event_seq), 0) + 1 AS m FROM vehicle_node_events');
+    db.run(
+      `INSERT INTO vehicle_node_events (
+        id, vehicle_node_id, event_type, event_seq, actor_user_id, system_generated, before_json, after_json, created_at
+      ) VALUES ('SAMPLE-dangling-fk', 'missing-node', 'create', ?, NULL, 1, NULL, NULL, ?)`,
+      [Number(seq?.m ?? 1), new Date().toISOString()],
+    );
+  }
+  const broken = db.many('PRAGMA foreign_key_check');
+  if (broken.length > 0) {
+    throw new Error(
+      `Refusing to migrate: foreign_key_check returned ${broken.length} row(s). The upgrade was rolled back and the file was not changed.`,
+    );
+  }
   db.run(`UPDATE schema_meta SET value = ? WHERE key = 'schema_version'`, [SCHEMA_VERSION]);
   db.exec(`PRAGMA user_version = ${Number(SCHEMA_VERSION)}`);
 }

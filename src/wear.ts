@@ -15,12 +15,13 @@ export type WearView = {
   includeInAverage: boolean;
 };
 
-type BoundaryRow = {
+export type BoundaryRow = {
   id: string;
   vehicle_node_id: string;
   event_type: string;
   event_seq: number;
   created_at: string;
+  after_json: string | null;
 };
 
 type LimitRow = {
@@ -73,10 +74,31 @@ function latestByRow<T extends { created_at: string; rowid: number }>(rows: T[])
   return [...rows].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.rowid - b.rowid).at(-1);
 }
 
-export function seriesEventId(boundaries: BoundaryRow[], createdAt: string): string | null {
-  const eligible = boundaries.filter((row) => row.created_at <= createdAt);
-  if (eligible.length === 0) return null;
-  return eligible.reduce((best, row) => (row.event_seq > best.event_seq ? row : best)).id;
+function boundaryKind(row: BoundaryRow): string | null {
+  if (!row.after_json) return null;
+  try {
+    const parsed = JSON.parse(row.after_json) as { kind?: unknown };
+    return typeof parsed.kind === 'string' ? parsed.kind : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The series a kind belongs to. An install resets every kind. A unit change moves only that kind. The first boundary is shared until a kind changes. */
+export function seriesIdForKind(boundaries: BoundaryRow[], kind: string): string | null {
+  let series: BoundaryRow | null = null;
+  for (const event of [...boundaries].sort((a, b) => a.event_seq - b.event_seq)) {
+    if (event.event_type === 'install') series = event;
+    else if (event.event_type === 'unit_change' && (series === null || boundaryKind(event) === kind)) series = event;
+  }
+  return series?.id ?? null;
+}
+
+export function seriesEventId(boundaries: BoundaryRow[], createdAt: string, kind: string): string | null {
+  return seriesIdForKind(
+    boundaries.filter((row) => row.created_at <= createdAt),
+    kind,
+  );
 }
 
 function emptyWear(): WearView {
@@ -136,7 +158,9 @@ function assessKind(
   ) {
     const current = fresh[fresh.length - 1].value;
     const first = fresh[0].value;
-    percent = (current - minUsable) / (freshValue - minUsable);
+    const rawPercent = (current - minUsable) / (freshValue - minUsable);
+    // The stored reading stays raw. The readout used for status and rollup is clamped.
+    percent = Math.min(1, Math.max(0, rawPercent));
     ratePerMile = (first - fresh[fresh.length - 1].value) / span;
     if (ratePerMile > 0) milesLeft = (current - minUsable) / ratePerMile;
   }
@@ -200,20 +224,33 @@ export function assessNodeWear(
   carOdometer: number | null,
   now: Date,
 ): WearView {
-  if (boundaries.length === 0) return emptyWear();
-  const current = boundaries.reduce((best, row) => (row.event_seq > best.event_seq ? row : best));
-  const kinds = [...new Set(limits.filter((row) => row.series_event_id === current.id).map((row) => row.kind))];
+  if (boundaries.length === 0 && limits.length === 0) return emptyWear();
+  const kinds = [...new Set(limits.map((row) => row.kind))];
   if (kinds.length === 0) return emptyWear();
   const superseded = new Set(
     readings.map((row) => row.supersedes_reading_id).filter((id): id is string => id !== null),
   );
+  const rootCreatedAt = (row: ReadingRow): string => {
+    let current = row;
+    const seen = new Set<string>();
+    while (current.supersedes_reading_id && !seen.has(current.id)) {
+      seen.add(current.id);
+      const parent = readings.find((item) => item.id === current.supersedes_reading_id);
+      if (!parent) break;
+      current = parent;
+    }
+    return current.created_at;
+  };
   const views = kinds.map((kind) => {
-    const limit = latestByRow(limits.filter((row) => row.series_event_id === current.id && row.kind === kind));
-    const threshold = latestByRow(
-      thresholds.filter((row) => row.series_event_id === current.id && row.kind === kind),
-    );
+    const seriesId = seriesIdForKind(boundaries, kind);
+    const limit = seriesId
+      ? latestByRow(limits.filter((row) => row.series_event_id === seriesId && row.kind === kind))
+      : undefined;
+    const threshold = seriesId
+      ? latestByRow(thresholds.filter((row) => row.series_event_id === seriesId && row.kind === kind))
+      : undefined;
     const inSeries = readings.filter(
-      (row) => row.kind === kind && seriesEventId(boundaries, row.created_at) === current.id,
+      (row) => row.kind === kind && seriesEventId(boundaries, rootCreatedAt(row), kind) === seriesId,
     );
     return assessKind(inSeries, limit, threshold, carOdometer, now, superseded);
   });
@@ -264,7 +301,7 @@ export function loadWearByNode(db: Store, vehicleId: string, now = new Date()): 
   const boundaries = many<BoundaryRow>(
     db,
     `SELECT e.id AS id, e.vehicle_node_id AS vehicle_node_id, e.event_type AS event_type,
-            e.event_seq AS event_seq, e.created_at AS created_at
+            e.event_seq AS event_seq, e.created_at AS created_at, e.after_json AS after_json
      FROM vehicle_node_events e
      JOIN vehicle_nodes n ON n.id = e.vehicle_node_id
      WHERE n.vehicle_id = ? AND e.event_type IN ('install', 'unit_change')`,

@@ -447,3 +447,37 @@ export function changeNodeKind(db: Store, actor: User, vehicleId: string, nodeId
     return getComponentNode(db, vehicleId, node.id, true).node;
   });
 }
+
+const WEAR_TYPES = ['measured', 'mileage', 'inspection', 'unset'] as const;
+
+export function changeNodeWearType(db: Store, actor: User, vehicleId: string, nodeId: string, wearType: unknown) {
+  if (typeof wearType !== 'string' || !(WEAR_TYPES as readonly string[]).includes(wearType)) {
+    throw new AppError(400, 'wearType must be measured, mileage, inspection, or unset.', 'validation');
+  }
+  return withTransaction(db, () => {
+    requireVehicle(db, vehicleId);
+    const node = one<NodeRow>(db, 'SELECT * FROM vehicle_nodes WHERE id = ? AND vehicle_id = ?', [nodeId, vehicleId]);
+    if (!node) throw new AppError(404, 'Component node was not found.', 'not_found');
+    if (node.wear_type === wearType) return getComponentNode(db, vehicleId, node.id, true).node;
+    const createdAt = new Date().toISOString();
+    db.run('UPDATE vehicle_nodes SET wear_type = ? WHERE id = ?', [wearType, node.id]);
+    const seq = one<{ m: number }>(db, 'SELECT COALESCE(MAX(event_seq), 0) AS m FROM vehicle_node_events');
+    const before = { wearType: node.wear_type };
+    const after = { wearType };
+    db.run(
+      `INSERT INTO vehicle_node_events (
+        id, vehicle_node_id, event_type, event_seq, actor_user_id, system_generated, before_json, after_json, created_at
+      ) VALUES (?, ?, 'wear_type', ?, ?, 0, ?, ?, ?)`,
+      [crypto.randomUUID(), node.id, Number(seq?.m ?? 0) + 1, actor.id, JSON.stringify(before), JSON.stringify(after), createdAt],
+    );
+    audit(db, {
+      actorUserId: actor.id,
+      action: 'node_wear_type_changed',
+      entityType: 'vehicle_node',
+      entityId: node.id,
+      before,
+      after,
+    });
+    return getComponentNode(db, vehicleId, node.id, true).node;
+  });
+}

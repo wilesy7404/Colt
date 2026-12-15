@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { migrationBlockers } from './component-tree-migrate.ts';
@@ -42,30 +43,55 @@ export function runDryRun(file: string): number {
     return 1;
   }
   const db = openReadOnly(file);
+  let version: string | undefined;
   try {
-    const version = readSchemaVersion(db);
+    version = readSchemaVersion(db);
     if (version === '10') {
       console.log('This database is already schema version 10. Nothing was changed.');
       return 0;
     }
-    if (version === '9') {
-      console.log('Dry-run: version 10 would apply. Measurement readings and limits would be added. No wear limits are seeded. Nothing was changed.');
-      return 0;
-    }
-    if (version !== '8') {
+    if (version !== '8' && version !== '9') {
       console.error(`This database is schema version ${version ?? 'missing'}. Dry-run only reads a version 8 or version 9 file. Nothing was changed.`);
       return 1;
     }
-    const problems = migrationBlockers(db);
-    if (problems.length === 0) {
-      console.log('Dry-run: version 9 would apply, then version 10 would add measurement readings and limits. No wear limits are seeded. No active installation is outside the position map, and the spec chain is a single line per key.');
-      return 0;
+    if (version === '8') {
+      const problems = migrationBlockers(db);
+      if (problems.length > 0) {
+        console.error('Dry-run: version 9 would abort. Nothing was changed.');
+        for (const problem of problems) console.error(`- ${problem}`);
+        return 1;
+      }
     }
-    console.error('Dry-run: version 9 would abort. Nothing was changed.');
-    for (const problem of problems) console.error(`- ${problem}`);
-    return 1;
   } finally {
     db.close();
+  }
+  const foreignKeys = foreignKeysAfterUpgradeCopy(file);
+  if (foreignKeys) {
+    console.error(`Dry-run: the upgrade would fail foreign_key_check. Nothing was changed. ${foreignKeys}`);
+    return 1;
+  }
+  if (version === '9') {
+    console.log('Dry-run: version 10 would apply. Measurement readings and limits would be added. No wear limits are seeded. Nothing was changed.');
+  } else {
+    console.log('Dry-run: version 9 would apply, then version 10 would add measurement readings and limits. No wear limits are seeded. No active installation is outside the position map, and the spec chain is a single line per key.');
+  }
+  return 0;
+}
+
+function foreignKeysAfterUpgradeCopy(file: string): string | null {
+  const dest = path.join(os.tmpdir(), `colt-dry-run-${process.pid}-${Date.now()}-${path.basename(file)}`);
+  fs.copyFileSync(file, dest);
+  fs.chmodSync(dest, 0o600);
+  const copy = openSqlite(dest);
+  try {
+    copy.exec('PRAGMA foreign_keys = ON');
+    migrate(copy);
+    return null;
+  } catch (error) {
+    return error instanceof Error ? error.message : 'The upgrade copy failed.';
+  } finally {
+    copy.close();
+    for (const suffix of ['', '-wal', '-shm']) fs.rmSync(`${dest}${suffix}`, { force: true });
   }
 }
 

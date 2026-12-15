@@ -5,6 +5,14 @@ import { INSTALL_POSITION_MAP } from './component-tree-migrate.ts';
 import type { Store } from './db.ts';
 import { newId, nowIso, one, rethrowSqlite, withTransaction } from './db.ts';
 import { AppError } from './errors.ts';
+import { seriesEventId, seriesIdForKind, type BoundaryRow } from './wear.ts';
+
+/**
+ * Input-sanity caps only. They are not wear limits, specifications, or seeded values.
+ * A reading past the cap is refused so a typo cannot become the odometer high-water mark.
+ */
+export const MAX_ODOMETER_MILES = 1_000_000;
+export const MAX_MEASUREMENT_VALUE = 10_000;
 
 const DROPPED_KEYS = new Set(['recordedByUserId', 'measuredAt', 'createdAt', 'userId', 'actorUserId']);
 
@@ -102,6 +110,28 @@ function requiredNumber(obj: Record<string, unknown>, key: string): number {
   return value;
 }
 
+function assertOdometer(value: number): number {
+  if (value < 0 || value > MAX_ODOMETER_MILES) {
+    throw new AppError(
+      400,
+      `odometerMiles must be from 0 through ${MAX_ODOMETER_MILES}. That cap is input sanity, not a wear limit.`,
+      'validation',
+    );
+  }
+  return value;
+}
+
+function assertMeasurementValue(value: number): number {
+  if (value < 0 || value > MAX_MEASUREMENT_VALUE) {
+    throw new AppError(
+      400,
+      `value must be from 0 through ${MAX_MEASUREMENT_VALUE}. That cap is input sanity, not a wear limit or a specification.`,
+      'validation',
+    );
+  }
+  return value;
+}
+
 function nullableNumber(obj: Record<string, unknown>, key: string): number | null {
   if (obj[key] === null) return null;
   return requiredNumber(obj, key);
@@ -148,13 +178,12 @@ function parseReading(value: unknown): ReadingInput {
   const obj = asObject(value);
   dropClientIdentity(obj);
   rejectUnknown(obj, ['nodeId', 'kind', 'value', 'unit']);
-  const reading = {
+  return {
     nodeId: requiredString(obj, 'nodeId'),
     kind: requiredString(obj, 'kind'),
-    value: requiredNumber(obj, 'value'),
+    value: assertMeasurementValue(requiredNumber(obj, 'value')),
     unit: requiredString(obj, 'unit'),
   };
-  return reading;
 }
 
 function parseBatch(body: unknown, mode: 'pit' | 'check'): ReadingBatch {
@@ -162,8 +191,7 @@ function parseBatch(body: unknown, mode: 'pit' | 'check'): ReadingBatch {
   dropClientIdentity(obj);
   rejectUnknown(obj, ['idempotencyKey', 'odometerMiles', 'sessionId', 'eventId', 'readings', 'nodes']);
   const idempotencyKey = requiredString(obj, 'idempotencyKey');
-  const odometerMiles = requiredNumber(obj, 'odometerMiles');
-  if (odometerMiles < 0) throw new AppError(400, 'odometerMiles must be zero or greater.', 'validation');
+  const odometerMiles = assertOdometer(requiredNumber(obj, 'odometerMiles'));
   const sessionId = optionalId(obj, 'sessionId');
   const eventId = optionalId(obj, 'eventId');
   if (mode === 'pit') {
@@ -211,6 +239,18 @@ export function parseCheckBody(body: unknown): ReadingBatch {
   return parseBatch(body, 'check');
 }
 
+function rootReading(db: Store, row: StoredReading): StoredReading {
+  let current = row;
+  const seen = new Set<string>();
+  while (current.supersedes_reading_id && !seen.has(current.id)) {
+    seen.add(current.id);
+    const parent = one<StoredReading>(db, 'SELECT * FROM measurement_readings WHERE id = ?', [current.supersedes_reading_id]);
+    if (!parent) break;
+    current = parent;
+  }
+  return current;
+}
+
 function viewReading(db: Store, row: StoredReading): ReadingView {
   const superseded = one(
     db,
@@ -218,10 +258,8 @@ function viewReading(db: Store, row: StoredReading): ReadingView {
     [row.id],
   );
   const boundaries = dbBoundaries(db, row.vehicle_node_id);
-  const seriesEventId = boundaries
-    .filter((boundary) => boundary.created_at <= row.created_at)
-    .sort((a, b) => a.event_seq - b.event_seq)
-    .at(-1)?.id ?? null;
+  const placed = rootReading(db, row);
+  const series = seriesEventId(boundaries, placed.created_at, row.kind);
   return {
     id: row.id,
     nodeId: row.vehicle_node_id,
@@ -238,21 +276,22 @@ function viewReading(db: Store, row: StoredReading): ReadingView {
     supersedesReadingId: row.supersedes_reading_id,
     reason: row.reason,
     superseded: Boolean(superseded),
-    seriesEventId,
+    seriesEventId: series,
   };
 }
 
-function dbBoundaries(db: Store, nodeId: string): { id: string; event_seq: number; created_at: string; event_type: string }[] {
+function dbBoundaries(db: Store, nodeId: string): BoundaryRow[] {
   return db.many(
-    `SELECT id, event_seq, created_at, event_type FROM vehicle_node_events
+    `SELECT id, vehicle_node_id, event_seq, created_at, event_type, after_json
+     FROM vehicle_node_events
      WHERE vehicle_node_id = ? AND event_type IN ('install', 'unit_change')
      ORDER BY event_seq`,
     [nodeId],
-  ) as { id: string; event_seq: number; created_at: string; event_type: string }[];
+  ) as BoundaryRow[];
 }
 
-function currentBoundary(db: Store, nodeId: string): { id: string; event_type: string; event_seq: number } | undefined {
-  return dbBoundaries(db, nodeId).at(-1);
+function seriesFor(db: Store, nodeId: string, kind: string): string | null {
+  return seriesIdForKind(dbBoundaries(db, nodeId), kind);
 }
 
 function nextEventSeq(db: Store): number {
@@ -373,18 +412,19 @@ function assertContext(db: Store, vehicleId: string, sessionId: string | null, e
   }
 }
 
-function kindsWithLimits(db: Store, nodeId: string, seriesEventId: string): string[] {
+function kindsWithLimits(db: Store, nodeId: string): string[] {
+  const boundaries = dbBoundaries(db, nodeId);
   const rows = db.many(
-    `SELECT kind, new_value, min_usable_value, created_at, rowid FROM measurement_limits
-     WHERE vehicle_node_id = ? AND series_event_id = ?
-     ORDER BY kind, created_at, rowid`,
-    [nodeId, seriesEventId],
-  ) as { kind: string; new_value: number | null; min_usable_value: number | null }[];
-  const latest = new Map<string, { new_value: number | null; min_usable_value: number | null }>();
-  for (const row of rows) latest.set(row.kind, row);
-  return [...latest.entries()]
-    .filter(([, row]) => row.new_value !== null && row.min_usable_value !== null)
-    .map(([kind]) => kind)
+    `SELECT DISTINCT kind FROM measurement_limits WHERE vehicle_node_id = ? ORDER BY kind`,
+    [nodeId],
+  ) as { kind: string }[];
+  return rows
+    .map((row) => row.kind)
+    .filter((kind) => {
+      const seriesId = seriesIdForKind(boundaries, kind);
+      const limit = seriesId ? latestLimit(db, nodeId, kind, seriesId) : undefined;
+      return limit !== undefined && limit.new_value !== null && limit.min_usable_value !== null;
+    })
     .sort();
 }
 
@@ -410,8 +450,8 @@ function assertReadingAccepted(
   unit: string,
   odometerMiles: number,
 ): void {
-  const boundary = currentBoundary(db, nodeId);
-  const limit = boundary ? latestLimit(db, nodeId, kind, boundary.id) : undefined;
+  const seriesId = seriesFor(db, nodeId, kind);
+  const limit = seriesId ? latestLimit(db, nodeId, kind, seriesId) : undefined;
   if (!limit) refuseReading(nodeId, 409, 'That node and kind have no unit, so the reading was refused.');
   if (limit.unit !== unit) refuseReading(nodeId, 409, 'The reading unit does not match the current unit.');
   const high = highWater(db, vehicleId, null);
@@ -504,8 +544,7 @@ export function recordReadings(db: Store, actor: User, vehicleId: string, batch:
     if (batch.mode === 'check') {
       const nodeIds = [...new Set(batch.readings.map((row) => row.nodeId))];
       for (const nodeId of nodeIds) {
-        const boundary = currentBoundary(db, nodeId);
-        const required = boundary ? kindsWithLimits(db, nodeId, boundary.id) : [];
+        const required = kindsWithLimits(db, nodeId);
         if (required.length === 0) {
           throw new AppError(409, 'A node with no limit revision cannot be in a full check.', 'conflict');
         }
@@ -598,12 +637,12 @@ export function listMeasurements(db: Store, vehicleId: string, nodeId: string) {
 }
 
 function requireSeriesUnit(db: Store, nodeId: string, kind: string): { seriesId: string; unit: string } {
-  const boundary = currentBoundary(db, nodeId);
-  const limit = boundary ? latestLimit(db, nodeId, kind, boundary.id) : undefined;
-  if (!boundary || !limit) {
+  const seriesId = seriesFor(db, nodeId, kind);
+  const limit = seriesId ? latestLimit(db, nodeId, kind, seriesId) : undefined;
+  if (!seriesId || !limit) {
     throw new AppError(409, 'The current series has no unit for that kind.', 'conflict');
   }
-  return { seriesId: boundary.id, unit: limit.unit };
+  return { seriesId, unit: limit.unit };
 }
 
 export function parseUnitBody(body: unknown): { kind: string; unit: string } {
@@ -617,12 +656,18 @@ export function setMeasurementUnit(db: Store, actor: User, vehicleId: string, no
   return runAudited(db, actor, () => {
     requireVehicle(db, vehicleId);
     requireLiveNode(db, vehicleId, nodeId);
-    const boundary = currentBoundary(db, nodeId);
-    const current = boundary ? latestLimit(db, nodeId, input.kind, boundary.id) : undefined;
+    const joined = seriesFor(db, nodeId, input.kind);
+    const current = joined ? latestLimit(db, nodeId, input.kind, joined) : undefined;
     if (current && current.unit === input.unit) {
-      return { created: false, limit: { unit: current.unit, kind: input.kind, seriesEventId: boundary?.id } };
+      return { created: false, limit: { unit: current.unit, kind: input.kind, seriesEventId: joined } };
     }
-    const seriesId = insertBoundary(db, nodeId, 'unit_change', actor.id, { kind: input.kind, unit: input.unit });
+    // The first unit for a kind joins the series already open on the node. Only a real change of that kind's unit starts a new boundary, and that boundary applies to this kind only.
+    let seriesId = joined;
+    if (!current) {
+      if (!seriesId) seriesId = insertBoundary(db, nodeId, 'unit_change', actor.id, { kind: input.kind, unit: input.unit });
+    } else {
+      seriesId = insertBoundary(db, nodeId, 'unit_change', actor.id, { kind: input.kind, unit: input.unit });
+    }
     const id = newId();
     const createdAt = nowIso();
     db.run(
@@ -736,6 +781,11 @@ export function parseThresholdBody(body: unknown): { kind: string; redPercent: n
   }
   const redPercent = nullableNumber(obj, 'redPercent');
   const amberPercent = nullableNumber(obj, 'amberPercent');
+  for (const [key, value] of [['redPercent', redPercent], ['amberPercent', amberPercent]] as const) {
+    if (value !== null && (value < 0 || value > 1)) {
+      throw new AppError(400, `${key} must be from 0 through 1, or null.`, 'validation');
+    }
+  }
   if (redPercent !== null && amberPercent !== null && redPercent > amberPercent) {
     throw new AppError(400, 'redPercent cannot be above amberPercent.', 'validation');
   }
@@ -860,19 +910,48 @@ export function carryMeasurementLimits(db: Store, actor: User, vehicleId: string
   });
 }
 
-export function parseCorrectionBody(body: unknown): { value: number; unit: string; odometerMiles: number; reason: string } {
+export function parseCorrectionBody(body: unknown): {
+  value: number;
+  unit: string;
+  odometerMiles: number;
+  reason: string;
+  kind: string | null;
+} {
   const obj = asObject(body);
   dropClientIdentity(obj);
   rejectUnknown(obj, ['value', 'unit', 'odometerMiles', 'reason', 'kind']);
   const reason = requiredString(obj, 'reason');
-  const odometerMiles = requiredNumber(obj, 'odometerMiles');
-  if (odometerMiles < 0) throw new AppError(400, 'odometerMiles must be zero or greater.', 'validation');
+  const odometerMiles = assertOdometer(requiredNumber(obj, 'odometerMiles'));
+  const kind = Object.prototype.hasOwnProperty.call(obj, 'kind') ? requiredString(obj, 'kind') : null;
   return {
-    value: requiredNumber(obj, 'value'),
+    value: assertMeasurementValue(requiredNumber(obj, 'value')),
     unit: requiredString(obj, 'unit'),
     odometerMiles,
     reason,
+    kind,
   };
+}
+
+function neighborOdometerProblem(db: Store, nodeId: string, kind: string, targetSeq: number, odometerMiles: number): string | null {
+  const prev = one<{ odometer_miles: number }>(
+    db,
+    `SELECT odometer_miles FROM measurement_readings
+     WHERE vehicle_node_id = ? AND kind = ? AND seq < ?
+       AND NOT EXISTS (SELECT 1 FROM measurement_readings newer WHERE newer.supersedes_reading_id = measurement_readings.id)
+     ORDER BY seq DESC LIMIT 1`,
+    [nodeId, kind, targetSeq],
+  );
+  const next = one<{ odometer_miles: number }>(
+    db,
+    `SELECT odometer_miles FROM measurement_readings
+     WHERE vehicle_node_id = ? AND kind = ? AND seq > ?
+       AND NOT EXISTS (SELECT 1 FROM measurement_readings newer WHERE newer.supersedes_reading_id = measurement_readings.id)
+     ORDER BY seq ASC LIMIT 1`,
+    [nodeId, kind, targetSeq],
+  );
+  if (prev && odometerMiles < prev.odometer_miles) return 'A correction cannot be below the previous reading in that series.';
+  if (next && odometerMiles > next.odometer_miles) return 'A correction cannot be above the next reading in that series.';
+  return null;
 }
 
 export function correctReading(
@@ -895,20 +974,18 @@ export function correctReading(
     if (one(db, 'SELECT id FROM measurement_readings WHERE supersedes_reading_id = ?', [readingId])) {
       throw new AppError(409, 'That reading was already superseded.', 'conflict');
     }
-    const boundary = currentBoundary(db, nodeId);
-    const limit = boundary ? latestLimit(db, nodeId, original.kind, boundary.id) : undefined;
-    if (!limit) refuseReading(nodeId, 409, 'That node and kind have no unit, so the correction was refused.');
-    if (input.unit !== limit.unit) refuseReading(nodeId, 409, 'The reading unit does not match the current unit.');
-    const high = highWater(db, vehicleId, readingId);
-    if (high !== null && input.odometerMiles < high) {
-      refuseReading(nodeId, 409, 'odometer is below the latest reading on this vehicle.');
+    if (input.kind !== null && input.kind !== original.kind) {
+      throw new AppError(400, 'A correction cannot change the measurement kind.', 'validation');
     }
+    const placed = rootReading(db, original);
+    const seriesId = seriesEventId(dbBoundaries(db, nodeId), placed.created_at, original.kind);
+    if (!seriesId) refuseReading(nodeId, 409, 'That reading has no series, so the correction was refused.');
+    const limit = latestLimit(db, nodeId, original.kind, seriesId);
+    if (!limit) refuseReading(nodeId, 409, 'That node and kind have no unit, so the correction was refused.');
+    if (input.unit !== limit.unit) refuseReading(nodeId, 409, 'The reading unit does not match the series of the reading it corrects.');
+    const neighbor = neighborOdometerProblem(db, nodeId, original.kind, original.seq, input.odometerMiles);
+    if (neighbor) refuseReading(nodeId, 409, neighbor);
     const createdAt = nowIso();
-    const seqRow = one<{ m: number }>(
-      db,
-      'SELECT COALESCE(MAX(seq), 0) AS m FROM measurement_readings WHERE vehicle_node_id = ?',
-      [nodeId],
-    );
     const id = newId();
     db.run(
       `INSERT INTO measurement_readings (
@@ -924,7 +1001,7 @@ export function correctReading(
         input.odometerMiles,
         createdAt,
         actor.id,
-        Number(seqRow?.m ?? 0) + 1,
+        original.seq,
         createdAt,
         readingId,
         input.reason,

@@ -69,5 +69,8 @@ export function setSqliteCloseObserverForTest(observer: SqliteCloseObserver | un
 export function openSqlite(dbPath: string, options?: { readOnly?: boolean }): SqliteStore {
   const readOnly = options?.readOnly === true;
   if (process.env.NODE_ENV === 'test') sqliteOpenObserver?.(dbPath, readOnly);
-  return new SqliteStore(new DatabaseSync(dbPath, { readOnly }), dbPath);
+  const store = new SqliteStore(new DatabaseSync(dbPath, { readOnly }), dbPath);
+  // REPLACE is a delete plus an insert. Without this, DELETE triggers do not fire and append-only tables can be replaced.
+  store.exec('PRAGMA recursive_triggers = ON');
+  return store;
 }
