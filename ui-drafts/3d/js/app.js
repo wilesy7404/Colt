@@ -1,3 +1,4 @@
+import {explorer} from './explorer.js';
 import * as THREE from 'three';
 import { OrbitControls } from '../vendor/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from '../vendor/addons/environments/RoomEnvironment.js';
@@ -32,7 +33,34 @@ function orbitPose(dist, azimuthDeg, elevationDeg, target) {
 
 const CAR_RADIUS = 2.2;
 
+let catalog=null, flight=null;
+function fly(box,corner,system){
+ const {camera,controls}=sceneBits;
+ cameraTurn=null;viewName='iso';paintCams();
+ const center=controls.target.clone(),pos=camera.position.clone(),view={...camera.view};
+ const dir=corner?new THREE.Vector3(.32,.25,corner.startsWith('L')?-1:1):system==='Exhaust'?new THREE.Vector3(-.48,-.83,1):system==='Brakes'?new THREE.Vector3(.55,.88,1):presetDirection();
+ frameCar(dir);
+ flight={start:performance.now(),pos,center,view,to:camera.position.clone(),end:controls.target.clone(),targetView:{...camera.view}};
+ camera.position.copy(pos);controls.target.copy(center);camera.lookAt(center);
+ kick();
+}
+function stepFlight(){
+ if(!flight)return false;
+ const {camera,controls}=sceneBits,f=flight;
+ const t=reduceMotion?1:Math.min(1,(performance.now()-f.start)/600),a=t*t*(3-2*t);
+ const start=new THREE.Spherical().setFromVector3(f.pos.clone().sub(f.center));
+ const end=new THREE.Spherical().setFromVector3(f.to.clone().sub(f.end));
+ const delta=end.theta-start.theta;
+ controls.target.lerpVectors(f.center,f.end,a);
+ camera.position.setFromSphericalCoords(THREE.MathUtils.lerp(start.radius,end.radius,a),THREE.MathUtils.lerp(start.phi,end.phi,a),start.theta+a*Math.atan2(Math.sin(delta),Math.cos(delta))).add(controls.target);
+ for(const key of ['offsetX','offsetY'])camera.view[key]=THREE.MathUtils.lerp(f.view[key]||0,f.targetView[key]||0,a);
+ camera.updateProjectionMatrix();camera.lookAt(controls.target);
+ catalog.animate(a);
+ if(t===1)flight=null;
+ return true;
+}
 function carSphere() {
+  if(catalog?.box)return catalog.box.getBoundingSphere(new THREE.Sphere());
   if (sceneBits && sceneBits.sphere) return sceneBits.sphere;
   const sphere = new THREE.Sphere(new THREE.Vector3(0, 0.55, 0), CAR_RADIUS);
   if (sceneBits && sceneBits.model) {
@@ -177,7 +205,7 @@ function safeFrame(phone, open) {
 
 function modelCorners() {
   if (!sceneBits || !sceneBits.model) return CAR_CORNERS;
-  const box = new THREE.Box3().setFromObject(sceneBits.model.group);
+  const box = catalog?.box || new THREE.Box3().setFromObject(sceneBits.model.group);
   const pts = [];
   for (const x of [box.min.x, box.max.x]) {
     for (const y of [box.min.y, box.max.y]) {
@@ -318,6 +346,7 @@ function frameCar(dir) {
     ? dir.clone().normalize()
     : camera.position.clone().sub(sphere.center).normalize();
   if (direction.lengthSq() < 1e-6) direction.set(0.7, 0.35, 0.8).normalize();
+  camera.near=catalog?.box?.getSize(new THREE.Vector3()).length() < .09 ? .0003 : .01;
   camera.fov = visible.vw < 800 ? 30 : 26;
   let dist = sphereFitDistance(camera.fov, visible, sphere.radius);
   controls.target.copy(sphere.center);
@@ -592,6 +621,7 @@ function updateSummary() {
 }
 
 function renderSystems() {
+  if(catalog)return;
   const host = document.getElementById('systems');
   host.replaceChildren();
   for (const cat of CATEGORIES) {
@@ -666,6 +696,7 @@ setInterval(() => {
 
 function setMode(next) {
   if (mode === next) return;
+  flight=null;catalog?.reset();
   mode = next;
   document.body.dataset.mode = next;
   const telemetry = next === 'tel';
@@ -728,6 +759,7 @@ function buildCameraButtons() {
 function onCameraClick(event) {
   const btn = event.target.closest('button');
   if (!btn || openId || !sceneBits) return;
+  if(flight){catalog.animate(1);flight=null}
   viewName = btn.dataset.view;
   autoOn = false;
   glide = null;
@@ -958,6 +990,12 @@ async function startWebGL() {
   controls.maxDistance = reach * 10;
 
   sceneBits = { camera, controls, rig, yaw, model, renderer, scene, corners: model.corners, editAnchors, floor, shadow };
+  if(document.documentElement.dataset.mechanical){
+    catalog=explorer(model.group,fly);
+    window.__parts=catalog.all.map(({id,system,family,corner,label})=>({id,system,family,corner,label}));
+    modelNote.hidden=true;
+    window.addEventListener('keydown',e=>{if(mode==='overview'&&e.key==='Escape'&&catalog.box&&!document.querySelector('dialog[open]'))catalog.back()});
+  }
   window.__triangles = model.triangles;
   const cage = model.group.getObjectByName('roll-cage');
   window.__cageTris = cage && cage.userData.triangles ? cage.userData.triangles : 0;
@@ -1028,12 +1066,13 @@ async function startWebGL() {
   const pointer = new THREE.Vector2();
   let down = null;
   let hoverPoint = null;
-  function categoryAt(clientX, clientY) {
+  function categoryAt(clientX, clientY,click=false) {
     const box = canvas.getBoundingClientRect();
     pointer.x = ((clientX - box.left) / box.width) * 2 - 1;
     pointer.y = -((clientY - box.top) / box.height) * 2 + 1;
     raycaster.setFromCamera(pointer, camera);
     const hits = raycaster.intersectObject(model.group, true);
+    if(catalog && click){catalog.hit(hits);return null}
     for (const hit of hits) {
       let obj = hit.object;
       while (obj) {
@@ -1054,13 +1093,14 @@ async function startWebGL() {
     down = null;
     if (dx * dx + dy * dy > 64) return;
     if (mode !== 'overview') return;
-    const category = categoryAt(event.clientX, event.clientY);
+    const category = categoryAt(event.clientX, event.clientY,true);
+    if(catalog)return;
     if (sceneBits.editAnchors) return;
     if (category) selectCategory(category);
     else clearSelection();
   });
   canvas.addEventListener('pointermove', (event) => {
-    if (!mouseHover(event)) return;
+    if (catalog || !mouseHover(event)) return;
     if (mode !== 'overview' || event.buttons) return;
     hoverPoint = { x: event.clientX, y: event.clientY };
     kick();
@@ -1108,7 +1148,7 @@ async function startWebGL() {
     }
 
 
-    const gliding = stepTurn();
+    const gliding = stepFlight() || stepTurn();
     if (!gliding) syncCarFrame();
     else sceneBits.free = visibleRect();
     controls.autoRotate = autoOn && !openId && !gliding && cameraPresets.allowOrbit;
@@ -1116,8 +1156,8 @@ async function startWebGL() {
     controls.enabled = mode !== 'pre' && cameraPresets.allowOrbit && !openId;
     const moved = gliding ? false : controls.update();
     const under = camera.position.y < 0.02;
-    floor.visible = !under;
-    shadow.material.opacity = under ? 0 : 1;
+    floor.visible = !under && !catalog?.box;
+    shadow.material.opacity = under || catalog?.box ? 0 : 1;
     const busy = moved || gliding || autoOn || frames < 4 || (window.__pump || 0) > 0;
     if (window.__pump > 0) window.__pump -= 1;
     if (hoverPoint && mode === 'overview' && performance.now() >= blockHoverUntil) {
@@ -1279,6 +1319,7 @@ function refreshFocus() {
     return;
   }
   kick();
+  if(catalog)return;
   if (sceneBits) applyLook(THREE, sceneBits.model.group, lookMode, { selected: selectedId, hovered: hoverId });
 }
 

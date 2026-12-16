@@ -778,3 +778,12 @@ body.is-open #cams {visibility:hidden}
   .sheet-grab {display:none}
 }
 body.no-webgl #cams { display:none }
+#systems .return {background:none;border:0;padding:12px 0;color:#b10b08;font:inherit;font-weight:650;cursor:pointer}
+#systems .corners{display:flex;gap:5px;margin:4px 0 12px}
+#systems .corner{flex:1;border:1px solid #d3d6db;background:white;border-radius:18px;padding:8px 0;color:#202329;font-weight:650;cursor:pointer}
+#systems .corner[aria-pressed=true]{background:#191b20;color:white}
+#systems .corner:disabled{opacity:.32;cursor:default}
+#systems .detail{font-size:13px;text-align:left;line-height:1.4}
+#systems .refs{font-size:12px;line-height:1.55;color:#505863}
+#systems .sys:after{content:'›';color:#8a9096}
+#overview .draft-note{overflow-wrap:anywhere}

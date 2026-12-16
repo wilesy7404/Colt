@@ -1,3 +1,4 @@
+import { loadMechanical } from './mechanical.js';
 import { GLTFLoader } from '../vendor/addons/loaders/GLTFLoader.js';
 import { modelConfig, profileFor } from '../model-config.js';
 import { createCar } from './car.js';
@@ -138,6 +139,7 @@ function shellOutline(THREE, root) {
   const dirs = OUTLINE_DIRS.map((d) => new THREE.Vector3(...d).normalize());
   root.traverse((obj) => {
     if (!obj.isMesh || !obj.geometry || !obj.geometry.attributes.position) return;
+    if (obj.userData.team_id) return;
     const pos = obj.geometry.attributes.position;
     const best = dirs.map(() => ({ dot: -Infinity, point: null }));
     for (let i = 0; i < pos.count; i += 1) {
@@ -199,7 +201,11 @@ export async function loadRaceCar(THREE, anchorDoc, edit) {
     const shell = 'silver';
     const pack = await loadLiveryPack(params.get('livery'));
     buildDoc = await loadBuild(params.get('build'));
-    const dressed = dressGhost(THREE, group, anchorDoc, { shell, pack, build: buildDoc });
+    const mechanical = await loadMechanical().catch(err => {
+      console.warn('Mechanical model unavailable. Using dashboard fallback.', err);
+      return null;
+    });
+    const dressed = dressGhost(THREE, group, anchorDoc, { shell, pack, build: buildDoc, mechanical });
     bound = dressed;
     focus = dressed.setFocus;
   } else {

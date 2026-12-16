@@ -1,3 +1,4 @@
+import { install } from './mechanical.js';
 // Ghost shell over a solid inner frame. The shell fresnel is #111 so the
 // silhouette reads on a white page. Red is kept for the selected part.
 
@@ -1195,6 +1196,7 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
 
   addRollCage(THREE, inner, root);
 
+  const replaced = inner.children.filter(o => !/^part-(coolant|brake-fluid|oil)$/.test(o.name));
   const wingMat = solidMaterial(THREE, 0x4a4a48, 0.4, 0.45);
   const wingX = rearX - 0.45;
   for (const z of [0.32, -0.32]) {
@@ -1230,8 +1232,10 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
   const bumperX = rearFaceX(THREE, root);
   exhaust.visible = true;
   exhaust.position.set(bumperX + 0.28, 0.32, 0);
+  const previousCount = inner.children.length;
   addFuelTank(THREE, inner, materials, rearX);
   addDrivetrain(THREE, inner, materials, frontX, rearX);
+  replaced.push(exhaust,...inner.children.slice(previousCount));
   for (const z of [0.78, -0.78]) {
     const vent = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.05, 0.02), wingMat);
     vent.position.set(frontX - 0.15, 0.62, z);
@@ -1376,6 +1380,7 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
     }
   }
 
+  if (options.mechanical && hubs.lf && hubs.rf && hubs.lr && hubs.rr) install(THREE, options.mechanical, inner, hubs, callouts, replaced);
   return {
     tags,
     zones,
