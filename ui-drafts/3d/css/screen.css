@@ -836,3 +836,21 @@ body.no-webgl #cams { display:none }
 .logForm label{display:block;font:500 14px system-ui;margin:12px 0}
 .logForm input,.logForm select{display:block;box-sizing:border-box;min-width:0;width:100%;padding:12px;background:white;color:#151922;border:1px solid #cbd1d8;font:16px system-ui;border-radius:8px;margin-top:5px}
 #systems .reading{display:block;font:500 12px/1.5 system-ui;color:#526170;margin-top:4px}
+
+/* Trackside dashboard */
+#overview .dashGroup{font:700 11px system-ui;text-transform:uppercase;letter-spacing:.14em;color:#5c6471;margin:22px 0 10px}
+#systems .dashGrid{margin:10px 0 14px;gap:10px}
+#systems .dashCard{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;position:relative;min-height:80px;padding:13px 14px;line-height:1.25;font-size:16px;overflow-wrap:anywhere;border-radius:13px;transition:background .15s,border-color .15s}
+#systems .dashCard:after{content:'';position:absolute;top:17px;right:16px;height:6px;width:6px;border-top:2px solid #89909a;border-right:2px solid #89909a;transform:rotate(45deg)}
+#systems .dashCard small{font:700 12px ui-monospace,monospace;color:#ba1018;margin-bottom:9px}
+#systems .quick .dashCard{background:#191c22;border-color:#191c22;color:white;min-height:103px;font-size:21px}
+#systems .quick small{color:#ff7878}
+#systems .quick .subtitle{color:#d4d8df;font:500 13px/1.35 system-ui;margin-top:4px}
+#systems .quick .dashCard:hover{background:#2b3039}
+#systems .dashCard:focus-visible,#systems .dashCard:active{outline:3px solid #d81821;outline-offset:1px}
+#systems .secondary>summary,#systems .fluidMenu>summary{font:650 16px system-ui;color:#333941;padding:16px 0}
+#telemetry .readout{box-sizing:border-box;border:1px solid #d9dde2;border-radius:12px;margin:12px 0;padding:16px;color:#191c22;background:#fff}
+#telemetry .readout-top b{font:700 19px system-ui}
+#telemetry .more{border-top:1px solid #e5e8ec;padding-top:12px;margin-top:12px;font:700 17px system-ui}
+#telemetry .temps{font:600 15px system-ui}
+@media(max-width:420px){#systems .dashCard{padding:12px;font-size:15px}#systems .quick .dashCard{font-size:18px}#systems .quick .subtitle{font-size:12px}#overview .list-open{font-size:12px;padding:0 10px}#overview h2{font-size:19px}}

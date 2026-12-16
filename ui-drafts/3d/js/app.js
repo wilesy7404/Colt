@@ -441,7 +441,7 @@ const tabPre = document.getElementById('tab-pre');
 const tabTel = document.getElementById('tab-tel');
 
 const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-let mode = 'pre';
+let mode = 'overview';
 let openId = null;
 let returnFocus = null;
 let viewName = 'iso';
@@ -517,7 +517,7 @@ panel.addEventListener('keydown', onPanelKey);
 buildCameraButtons();
 document.getElementById('cams').addEventListener('click', onCameraClick);
 document.getElementById('about-close').addEventListener('click', () => document.getElementById('about').close());
-document.body.dataset.mode = 'pre';
+document.body.dataset.mode = mode;
 
 if (!glAvailable()) {
   showFallback('WebGL is unavailable, so the car is shown as a list.');
@@ -689,7 +689,7 @@ function renderChecklist() {
 }
 renderChecklist();
 updateSummary();
-renderSystems();
+if(mode!=='overview')renderSystems();
 paintSamples(0);
 
 setInterval(() => {
@@ -701,10 +701,11 @@ function setMode(next) {
   flight=null;catalog?.reset();
   mode = next;
   document.body.dataset.mode = next;
+  document.getElementById(next==='tel'?'telemetry':next==='pre'?'checklist':'overview').scrollTop=0;
   const telemetry = next === 'tel';
   tabPre.setAttribute('aria-selected', String(next === 'pre'));
   tabTel.setAttribute('aria-selected', String(telemetry));
-  modeNote.textContent = telemetry ? 'SAMPLE DATA - NOT LIVE' : 'EXAMPLE DATA · SAMPLE BUILD';
+  modeNote.textContent = telemetry ? 'SAMPLE DATA - NOT LIVE' : next==='pre'?'DRAFT CHECKLIST':'350Z   /   TRACKSIDE';
   tabOverview.setAttribute('aria-selected', String(next === 'overview'));
   if (openId) closePart();
   selectedId = hoverId = openSystem = null;

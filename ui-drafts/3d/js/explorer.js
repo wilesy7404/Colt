@@ -59,7 +59,7 @@ export function explorer(root,move){
   change(r);
  }
  const add=orders(panel,active.concat(rearParts));
- const systems=Object.keys(priority);
+ 
  let system='',family='',corner='',id='',motion=null,chosen=[],box=null;
  const matches=r=>(!family||!r.hidden)&&r.system===system&&(!corner||r.corner===corner)&&(!family||r.family===family)&&(!id||r.key===id);
  const unique=rows=>[...new Map(rows.map(r=>[r.key,r])).values()];
@@ -85,21 +85,45 @@ export function explorer(root,move){
   else {system='';corner=''}
   change()
  }
+ function grid(parent=host){return element('div',parent,'','sectionGrid dashGrid')}
+ function card(parent,label,fn,number,sub=''){
+  const b=button('',fn,'blockPart dashCard');
+  parent.append(b);
+  element('small',b,number);
+  const title=element('span',b,label);
+  if(sub)element('span',b,sub,'subtitle');
+  return title;
+ }
+ function dashboard(){
+  const quick=grid();quick.classList.add('quick');
+  card(quick,'Tires',()=>openSystem('Wheels & tires'),'01','Wheels & service');
+  card(quick,'Fuel',()=>openSystem('Fuel'),'02','Pumps & fuel log');
+  card(quick,'Telemetry',()=>document.getElementById('tab-tel').click(),'03','Sample readings');
+  card(quick,'Brakes',()=>openSystem('Brakes'),'04','Wear & history');
+  for(const [label,systems] of [['Powertrain',['Engine','Transmission','Drivetrain','Exhaust']],['Handling',['Front suspension','Rear suspension','Steering']]]){
+   element('h3',host,label,'dashGroup');
+   const section=grid();
+   systems.forEach((sys,i)=>card(section,sys,()=>openSystem(sys),String(i+1).padStart(2,'0')));
+  }
+  button('About this model',()=>document.getElementById('about').showModal(),'about-link');
+ }
  function render(){
   host.replaceChildren();panel.scrollTop=0;
   const selected=focus.values().next().value||chosen[0];
   const detail=id||family&&!wideshot&&unique([...focus]).length===1;
   const where=({LF:'Left front',RF:'Right front',LR:'Left rear',RR:'Right rear'})[corner||selected?.loc]||selected?.loc||'';
-  heading.textContent=section?sections[section]:detail?selected.title:family||system||'Vehicle systems';
-  hint.textContent=!system?'Tap a system or select it on the car.':id?'':system;
+  heading.textContent=section?sections[section]:detail?selected.title:family||system||'Driver dashboard';
+  hint.textContent=!system?'350Z   /   Trackside':id?'':system;
   hint.hidden=!!detail||!family&&!!system;
   if(!system){
-   for(const sys of systems)if(all.some(r=>r.system===sys))button(sys,()=>openSystem(sys),'check-row sys');
-   button('About this model',()=>document.getElementById('about').showModal(),'about-link');
+   dashboard();
    return;
   }
   button('‹ '+(section?'DNA cat-back':id&&hasSiblings()?family:family?system:'All systems'),back,'return');
-  if(!family)fluidMenu(host,system);
+  if(!family){
+   fluidMenu(host,system);
+   if(system==='Fuel')host.querySelector('.fluidMenu').open=true;
+  }
   if(hasCorners()){
    const row=element('div',host,'','corners');
    for(const c of ['LF','RF','LR','RR','']){
@@ -122,13 +146,20 @@ export function explorer(root,move){
    const families=[...new Set(chosen.filter(r=>!r.hidden).map(r=>r.family))].sort((a,b)=>a.localeCompare(b));
    const main=priority[system].filter(g=>families.includes(g));
    const rest=families.filter(g=>!main.includes(g));
-   const list=g=>{const row=button(g,()=>choose(g),'check-row sys');if(system==='Brakes'){const name=element('span',row,g);row.firstChild.remove();brakeReading(name,g,corner)}};
-   main.forEach(list);
+   function cards(parent,entries,offset){
+    if(!entries.length)return;
+    const group=grid(parent);
+    entries.forEach((g,i)=>{
+     const title=card(group,g,()=>choose(g),String(offset+i+1).padStart(2,'0'));
+     if(system==='Brakes')brakeReading(title,g,corner);
+    });
+   }
+   cards(host,main,0);
    if(rest.length&&main.length){
     const extra=element('details',host,'','secondary');
     element('summary',extra,'More parts');
-    for(const g of rest)extra.append(list(g));
-   }else rest.forEach(list);
+    cards(extra,rest,main.length);
+   }else cards(host,rest,0);
   }else if(id===dna){
    if(section>=5){
     const gasket=section===5;

@@ -3,20 +3,20 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>DM Racing — 3D draft</title>
+  <title>DM Racing — Driver dashboard</title>
   <link rel="icon" type="image/svg+xml" href="../img/dm-icon-on-black.svg">
   <link rel="icon" type="image/png" sizes="64x64" href="../img/dm-icon-64.png">
   <link rel="apple-touch-icon" href="../img/dm-icon-512.png">
   <link rel="stylesheet" href="css/screen.css">
 </head>
-<body data-mode="pre">
+<body data-mode="overview">
   <header class="bar">
     <img class="logo" src="img/dm-racing-black.svg" alt="DM Racing">
-    <p class="mode-note" id="mode-note">EXAMPLE DATA · SAMPLE BUILD</p>
+    <p class="mode-note" id="mode-note">350Z   /   TRACKSIDE</p>
     <div class="tabs" role="tablist" aria-label="Screens">
-      <button type="button" id="tab-pre" role="tab" aria-selected="true" aria-controls="stage">Pre-race</button>
+      <button type="button" id="tab-pre" role="tab" aria-selected="false" aria-controls="stage">Pre-race</button>
       <button type="button" id="tab-tel" role="tab" aria-selected="false" aria-controls="stage">Telemetry</button>
-      <button type="button" id="tab-overview" role="tab" aria-selected="false" aria-controls="stage">Overview</button>
+      <button type="button" id="tab-overview" role="tab" aria-selected="true" aria-controls="stage">Dashboard</button>
     </div>
   </header>
   <div class="shell">
@@ -59,8 +59,8 @@
     <aside class="checklist" id="telemetry" aria-label="Telemetry">
       <h2>Tires &amp; brakes</h2><p class="draft-note">Simulated readings · temperatures in °F</p>
     </aside>
-    <aside class="checklist" id="overview" aria-label="Vehicle systems">
-      <h2>Vehicle systems</h2><p class="draft-note">Choose a system here or on the car.</p>
+    <aside class="checklist" id="overview" aria-label="Driver dashboard">
+      <h2>Driver dashboard</h2><p class="draft-note">Loading car…</p>
       <div id="systems"></div>
     </aside>
     <aside class="panel" id="panel" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="panel-title">
