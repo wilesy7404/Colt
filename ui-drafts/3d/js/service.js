@@ -1,3 +1,4 @@
+import {measuredHistory} from './pit.js';
 import {element as el} from './orders.js';
 const motul='Motul · confirm the exact product and DOT grade on the bottle.';
 const fluids={
@@ -10,6 +11,7 @@ const fluids={
 };
 const key='dm.z33.track.history.v1';
 function read(){const rows=JSON.parse(localStorage.getItem(key)||'[]');return rows.sort((a,b)=>b.date.localeCompare(a.date))}
+function historyRows(){return [...read(),...measuredHistory()].sort((a,b)=>b.date.localeCompare(a.date))}
 function btn(host,title,fn){
  const b=el('button',host,title,'logBtn');b.type='button';b.onclick=fn;return b;
 }
@@ -44,7 +46,7 @@ export function service(host,sys,title,where='',fluid=false){
  function update(){
   root.replaceChildren();
   let rows;
-  try{rows=read().filter(r=>r.sys===sys&&r.title===title&&(!where||r.where===where))}
+  try{rows=historyRows().filter(r=>r.sys===sys&&r.title===title&&(!where||r.where===where))}
   catch{el('p',root,'History unavailable on this browser.');return}
   const bar=el('div',root,'','serviceBar');
   el('strong',bar,fluid?title:'Service history');
@@ -74,7 +76,7 @@ export function brakeReading(host,title,corner){
  if(!corner||!['Brake pads','Rotors'].includes(title))return;
  const where={LF:'Left front',RF:'Right front',LR:'Left rear',RR:'Right rear'}[corner];
  try{
-  const rows=read().filter(r=>r.sys==='Brakes'&&r.title===title&&r.where===where);
+  const rows=historyRows().filter(r=>r.sys==='Brakes'&&r.title===title&&r.where===where);
   if(!rows.length)return;
   const last=rows.find(r=>r.action==='Replaced');
   const reading=rows.find(r=>r.details?.includes(' mm')&&(!last||r.date>=last.date));

@@ -5,7 +5,8 @@ import { RoomEnvironment } from '../vendor/addons/environments/RoomEnvironment.j
 import { createContactShadow } from './car.js';
 import { cameraPresets, presetById } from './camera-presets.js';
 import { applyLook } from './ghost.js';
-import { CHECKLIST, HEALTH, HEALTH_CYCLE, applyHealth, exampleChecks, groupStatus } from './health-car.js';
+import {inspections} from './pit.js';
+import { applyHealth } from './health-car.js';
 import { loadRaceCar, pickZone } from './model.js';
 import { TELEMETRY_SAMPLE } from './example-status.js';
 import { DOT, LEGEND, PANEL_FOOTER, PARTS, openItemsLine, partById } from './view.js';
@@ -602,24 +603,9 @@ function blankItem(el, partId, kind) {
   return { el, partId, kind, x: 0, y: 0, w: 44, h: 44, ax: 0, ay: 0, show: false };
 }
 
-const checkState = exampleChecks();
-
-function healthMap() {
-  const map = {};
-  for (const group of CHECKLIST) map[group.id] = groupStatus(group, checkState);
-  return map;
-}
-
-function paintInspection() {
-  if (!sceneBits || mode !== 'pre') return;
-  applyHealth(THREE, sceneBits.model.group, healthMap());
-}
-
-function updateSummary() {
-  const counts = {ok:0, watch:0, fail:0, nodata:0};
-  for (const group of CHECKLIST) for (const item of group.items) counts[checkState[item.id] || 'nodata']++;
-  document.getElementById('summary').textContent =
-    `${counts.ok} OK · ${counts.watch} watch · ${counts.fail} need action · ${counts.nodata} unchecked`;
+let inspectionHealth={};
+function paintInspection(){
+ if(sceneBits&&mode==='pre')applyHealth(THREE,sceneBits.model.group,inspectionHealth);
 }
 
 function renderSystems() {
@@ -644,51 +630,9 @@ function renderSystems() {
   }
 }
 
-function renderChecklist() {
-  const host = document.getElementById('check-groups');
-  if (!host) return;
-  host.replaceChildren();
-  for (const group of CHECKLIST) {
-    const section = document.createElement('section');
-    section.className = 'check-group';
-    const title = document.createElement('h3');
-    title.textContent = group.label;
-    const spec = document.createElement('p');
-    spec.className = 'spec';
-    spec.textContent = group.spec;
-    spec.hidden = !group.spec || group.spec === 'No spec entered';
-    section.append(title, spec);
-    for (const item of group.items) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'check-row';
-      const dot = document.createElement('i');
-      const name = document.createElement('span');
-      name.textContent = item.label;
-      const state = document.createElement('b');
-      const paint = () => {
-        const health = HEALTH[checkState[item.id] || 'nodata'];
-        dot.className = `dot ${health.key}`;
-        state.textContent = health.label;
-      };
-      paint();
-      btn.append(dot, name, state);
-      btn.addEventListener('click', () => {
-        const key = checkState[item.id] || 'nodata';
-        const index = HEALTH_CYCLE.indexOf(key);
-        checkState[item.id] = HEALTH_CYCLE[(index + 1) % HEALTH_CYCLE.length];
-        paint();
-        updateSummary();
-        paintInspection();
-        kick();
-      });
-      section.append(btn);
-    }
-    host.append(section);
-  }
-}
-renderChecklist();
-updateSummary();
+inspections(document.getElementById('checklist'),health=>{
+ inspectionHealth=health;paintInspection();if(mode==='pre')kick();
+});
 if(mode!=='overview')renderSystems();
 paintSamples(0);
 
@@ -705,7 +649,7 @@ function setMode(next) {
   const telemetry = next === 'tel';
   tabPre.setAttribute('aria-selected', String(next === 'pre'));
   tabTel.setAttribute('aria-selected', String(telemetry));
-  modeNote.textContent = telemetry ? 'SAMPLE DATA - NOT LIVE' : next==='pre'?'DRAFT CHECKLIST':'350Z   /   TRACKSIDE';
+  modeNote.textContent = telemetry ? 'SAMPLE DATA - NOT LIVE' : next==='pre'?'LOCAL LOG':'350Z   /   TRACKSIDE';
   tabOverview.setAttribute('aria-selected', String(next === 'overview'));
   if (openId) closePart();
   selectedId = hoverId = openSystem = null;

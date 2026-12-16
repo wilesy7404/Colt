@@ -854,3 +854,55 @@ body.no-webgl #cams { display:none }
 #telemetry .more{border-top:1px solid #e5e8ec;padding-top:12px;margin-top:12px;font:700 17px system-ui}
 #telemetry .temps{font:600 15px system-ui}
 @media(max-width:420px){#systems .dashCard{padding:12px;font-size:15px}#systems .quick .dashCard{font-size:18px}#systems .quick .subtitle{font-size:12px}#overview .list-open{font-size:12px;padding:0 10px}#overview h2{font-size:19px}}
+
+/* Track inspection and pit controls */
+#checklist{font:500 14px/1.4 system-ui;color:#191c22;--rule:#dfe3e9;scroll-padding-top:124px}
+#checklist button,#checklist input{min-height:46px;border:1px solid var(--rule);background:white;border-radius:10px;font:650 14px system-ui;color:#242831;padding:8px 10px;touch-action:manipulation}
+#checklist button{cursor:pointer}
+#checklist input{display:block;box-sizing:border-box;min-width:0;width:100%;font-size:16px;margin:4px 0 7px;background:#f8f9fb}
+#checklist input:focus,#checklist button:focus-visible{outline:2px solid #be1724;outline-offset:1px}
+#checklist summary{min-height:46px;cursor:pointer;padding:14px 0;font-weight:700}
+.pitTabs,.pitHead,.pitMeta,.pitTimer,.pitChoices{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.pitTabs{position:sticky;top:-18px;z-index:3;padding:12px 0;background:white}
+#checklist .pitTabs button{flex:1;padding:5px 2px}
+#checklist .pitTabs [aria-pressed=true]{background:#191c22;color:#fff}
+#checklist .pitHead h2{font-size:20px;line-height:1.12;margin:0}
+#checklist .pitHead button{font-size:13px;color:#ae101b}
+.pitMeta,.pitNote,#checklist label,.pitPast{font:550 12px/1.5 system-ui;color:#515d6d}
+.pitMeta{margin:7px 0}
+#checklist .pitPast summary{padding:12px 0;min-height:44px}
+.pitPast button{width:100%;margin-bottom:5px}
+.pitTimer{padding:10px 14px;background:#191c22;color:white;border-radius:13px}
+.pitTimer strong{font:700 30px ui-monospace,monospace}
+.pitStatus{position:sticky;top:52px;z-index:2;background:#edf1f5;font-size:12px;text-align:center;padding:12px 3px;border-radius:9px;font-variant-numeric:tabular-nums}
+#checklist [data-level=fail],#checklist .pitAlerts button{background:#ffe7e7;color:#ac0e1c}
+#checklist [data-level=watch]{background:#fff0ce;color:#865003}
+#checklist .pitAlerts button{width:100%;margin-top:6px}
+.pitBlock{border:1px solid var(--rule);border-radius:13px;padding:0 13px;margin:10px 0;background:white}
+.pitBlock>summary{font-size:16px}
+.pitBlock>summary b{float:right;background:#eef1f4;color:#4e5966;border-radius:6px;padding:4px 8px;font:650 12px system-ui}
+.pitBlock[open]{padding-bottom:12px}
+.pitBlock h4,.pitRole{display:block;margin:8px 0;text-transform:uppercase;font:750 11px system-ui;letter-spacing:.09em;color:#ac101c}
+.pitGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px 10px}
+#checklist label{display:block;min-width:0}
+.pitGrid label small:not(:empty){display:block;margin-bottom:6px;font:600 12px system-ui;color:#344963}
+.pitLine{border-top:1px solid #ebeef2;padding:11px 0}
+.pitLine>span{display:block;margin-bottom:8px}
+#checklist .pitChoices button{flex:1;padding:6px 2px;font-size:13px}
+#checklist .pitChoices [aria-pressed=true]{background:#14643e;color:white}
+#checklist .pitChoices [aria-pressed=true][data-state=watch]{background:#915100}
+#checklist .pitChoices [aria-pressed=true][data-state=fail]{background:#bd1423}
+#checklist .pitChoices [aria-pressed=true][data-state=skip]{background:#505966}
+#checklist input[hidden]{display:none}
+.quickStop .pitLine{display:grid;grid-template-columns:minmax(0,1fr) 123px;align-items:center;gap:8px;padding:7px 0}
+.quickStop .pitLine span{margin:0}
+.quickStop .pitLine input{grid-column:1/-1}
+.quickStop .pitRole{margin:0 0 5px}
+@media(min-width:768px){#checklist{flex-basis:clamp(370px,43vw,550px)}}
+@media(max-width:767px) and (min-height:501px){
+ body[data-mode=pre] .stage{flex:0 0 24%}
+ body[data-mode=pre]:has(.quickStop) .stage{position:absolute;visibility:hidden;pointer-events:none}
+ #checklist{padding-top:5px}
+ .pitTabs{top:-5px}
+ .pitStatus{top:64px}
+}

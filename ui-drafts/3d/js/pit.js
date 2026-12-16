@@ -1,0 +1,227 @@
+// Display values are manual observations. No sensor feed or automatic clearance.
+const modes=['Pre-race','Endurance','HPDE / TT'];
+const corners=['LF','RF','LR','RR'],long=['Left front','Right front','Left rear','Right rear'];
+const store='dm.z33.inspections.v1';
+const blank=()=>({created:new Date().toISOString(),values:{},states:{}});
+const field=(key,label,unit='',step='any')=>({key,label,unit,step});
+const text=(key,label)=>field(key,label,'','text');
+function plan(mode){
+ const pre=mode===0,fast=mode===1,sections=[];
+ function group(name,category,checks,fields=[],role=''){
+  const items=checks.map(label=>({label,category,key:name+' / '+label}));
+  sections.push({name,items,fields,role});
+ }
+ const gauge=(k,l,u)=>field(k,l,u);
+ const info=[text('event','Track / event'),text('run','Session / stint'),text('driver',fast?'Driver in':'Driver'),text('tech','Crew chief / tech'),field('laps','Laps','laps'),field('hours','Engine time','h'),text('surface','Track conditions'),field('ambient','Air','°F'),field('track','Track','°F'),text('set','Tire set ID'),field('cycles','Heat cycles','cycles'),text('rules','Series / pit rules')];
+ const fuel=[field('fuelIn','Fuel on arrival','gal'),field('fuelAdd','Added','gal'),field('fuelOut','Fuel at departure','gal'),text('grade','Fuel type')];
+ const feedback=[text('feedback','Driver report'),text('warnings','Warnings / codes'),text('balance','Entry / mid / exit'),text('fix','Work done / next action')];
+ if(fast){
+  group('Box call','',['Stop plan, crew roles and event rules confirmed','Driver report received • faults relayed'],[], 'Chief');
+  group('Fuel','fuel',['Fuel plan and required fire cover confirmed','Fuel service complete or skipped per plan','Cap secured • no spill or leak'],[], 'Fuel lead');
+  group('Driver','',['Harness, head restraint and net checked','Radio check • door latched'],[], 'Cockpit');
+  group('Walkaround','wheels',['Tires and wheels clear • wheel work verified','No fresh leaks, smoke or loose panels','Windshield and cooling openings clear'],[], 'Crew');
+  group('Release check','',['Crew, tools and equipment clear','Pit timing and exit lane checked'],[], 'Chief');
+  group('Stop log','',[],[text('driver','Driver in'),text('out','Driver out'),field('fuelAdd','Fuel added','gal'),...corners.map(c=>field(c+'hot',c+' hot','psi')),text('work','Tires / work done'),text('feedback','Driver report'),text('run','Stint'),text('event','Track / event'),text('tech','Crew chief'),text('rules','Event rules / minimum time')]);
+  return sections;
+ }
+ if(pre)group('Event & setup','',['Event tech requirements reviewed','Previous faults and repairs reviewed'],info);
+ else {
+  group('Hot readings','wheels',['Hot readings recorded or exceptions noted'],corners.flatMap(c=>[field(c+'hot',c+' hot','psi'),...['Inner','Middle','Outer'].map(z=>field(c+'temp'+z,c+' '+z,'°F')),field(c+'brakeTemp',c+' rotor','°F')]));
+  group('Driver debrief','',['Faults, pedal feel and vibration reviewed','Data and lap notes saved'],[...feedback,text('lap','Best lap'),text('change','Next setup change'),...info]);
+ }
+ corners.forEach((c,i)=>{
+  const wheel=(k,l,u)=>gauge(c+k,l,u);
+  const tyre=[wheel(pre?'cold':'out',pre?'Cold pressure':'Next out','psi'),...['Inner','Middle','Outer'].map(z=>wheel('tread'+z,z+' tread','mm')),wheel('torque','Lug torque','lb-ft'),text(c+'tire','Tire ID / compound'),text(c+'autel','Autel report ID')];
+  const brake=[wheel('inPad','Inner lining','mm'),wheel('outPad','Outer lining','mm'),wheel('disc','Rotor thickness','mm'),wheel('wear','Autel disc wear','mm'),wheel('tir','Lateral runout','mm TIR'),wheel('dtv','Thickness variation','mm'),text(c+'tool','Runout tool / method'),text(c+'brake','Pad / rotor ID')];
+  group(c+' · '+long[i],'wheels',['Tread, shoulders and sidewalls','Wheel, valve and lug condition','Wheel fastening verified'],tyre);
+  const g=sections.at(-1);
+  g.corner=c;g.brake=brake;
+  for(const label of ['Visible pads and retaining hardware','Rotor faces, cracks and heat marks','Caliper, hose and leakage'])g.items.push({key:c+' / '+label,label,category:i<2?'front-brakes':'rear-brakes'});
+  for(const label of ['Hub play and noise','Linkage, boots and damper condition'])g.items.push({key:c+' / '+label,label,category:i<2?'front-suspension':'rear-suspension'});
+  if(pre)g.setup=[wheel('height','Ride height','mm'),wheel('camber','Camber','°'),wheel('toe','Toe','°'),wheel('weight','Corner weight','lb'),text(c+'datum','Ride height datum')];
+ });
+ group('Brakes & clutch','front-brakes',['Pedal feel and travel','Brake fluid level and condition','Clutch operation, fluid and slave','Accessible hard lines and unions'],[text('brFluid','Brake fluid / date'),text('clFluid','Clutch fluid / date'),field('moisture','Fluid moisture','%'),field('boiling','Tested boiling point','°F'),field('brAdd','Brake top-up','mL'),field('clAdd','Clutch top-up','mL')]);
+ group('Engine & cooling','engine',['Engine oil level and condition','Oil filter, sandwich plate and cooler connections','Coolant level and visible leaks','Radiator, ducting, hoses and clamps','Fans, belt and pulleys','Intake and throttle return','Battery restraint and terminals','Faults and warning lights reviewed'],[text('oil','Oil product / grade'),text('coolant','Coolant mix'),field('oilAdd','Oil added','qt'),field('waterAdd','Coolant added','qt'),field('offV','Battery off','V'),field('onV','Charging','V'),field('rpm','Test speed','rpm'),field('oilP','Oil pressure','psi'),field('oilT','Oil temp','°F'),field('waterT','Coolant temp','°F'),field('maxT','Peak coolant','°F'),field('maxOil','Peak oil temp','°F'),field('minOil','Min running oil','psi'),text('codes','Scan / DTCs')]);
+ group('Fuel system','fuel',['Both pump modules and pickup behavior','Visible lines, filler and cap','No fuel odor or leaks'],[...fuel,field('pressure','Fuel pressure','psi'),text('pump','Pump / starvation notes')]);
+ group('Steering & chassis','front-suspension',['Steering play, assist and fluid','Rack, tie rods and accessible mounts','Front subframe, arms and sway links'],[text('ps','Steering fluid'),field('psAdd','Top-up','mL')]);
+ group('Rear chassis','rear-suspension',['Rear subframe and differential mounts','Springs, adjusters and sway links','Underbody and accessible witness marks']);
+ group('Driveline','drivetrain',['Shifting and abnormal vibration','Gearbox, differential and seals','Driveshaft and CV boots'],[text('gear','Gear oil / last change'),text('diff','Diff oil / last change'),field('gearT','Gearbox temp','°F'),field('diffT','Diff temp','°F')]);
+ group('Exhaust & body','exhaust',['Flanges, hangers and heat shields','Splitter, panels and wing secure','Hood and hatch latched','Glass, mirrors and lights']);
+ group('Cockpit & safety','',['Seat, mounts and cage padding','Harness condition, dates and anchors','Window net and release','Fire system status and inspection date','Master switch and safety labels','Pedals clear • no loose objects','Helmet, head restraint and personal gear','Tow points and vehicle numbers','Radio, transponder and data logger'],[text('dates','Equipment expiry dates'),text('radio','Channel / transponder')]);
+ group('Final review','',['Issues reviewed with crew chief','Driver brief and event tech complete','Vehicle and pit area clear'],[...(pre?feedback:[]),text('chief','Reviewed by')]);
+ return sections;
+}
+
+export function inspections(host,onChange){
+ let db={runs:modes.map(blank),history:[],mode:0},saved=true,view=null,clock;
+ try{db=JSON.parse(localStorage.getItem(store))||db}catch{saved=false}
+ const el=(p,tag,label='',cls='')=>{const e=document.createElement(tag);e.className=cls;e.textContent=label;p.append(e);return e};
+ function button(p,label,action,cls=''){const b=el(p,'button',label,cls);b.type='button';b.onclick=action;return b}
+ const records=()=>[...db.runs.map((r,m)=>({...r,m})),...db.history];
+ const allFields=g=>[...g.fields,...g.brake||[],...g.setup||[]];
+ let mode,run,groups,items,status,saveLabel,update;
+ function save(){
+  try{localStorage.setItem(store,JSON.stringify(db));saved=true}catch{saved=false}
+  saveLabel.textContent=saved?'Saved on this browser':'Not saved • export now';
+ }
+ function health(){
+  const result={};
+  for(const {category,key} of items){
+   if(!category)continue;
+   const s=run.states[key]||'open',v=s==='skip'?'open':s;
+   const rank={ok:1,open:2,watch:3,fail:4};
+   if(!result[category]||rank[v]>rank[result[category]])result[category]=v;
+  }
+  return Object.fromEntries(['engine','drivetrain','front-suspension','rear-suspension','front-brakes','rear-brakes','fuel','exhaust','wheels'].map(k=>[k,result[k]==='open'?'nodata':result[k]||'nodata']));
+ }
+ function exportCSV(){
+  const lines=[['Mode','Started','Track','Session','Section','Item','Value','Unit','Status','Notes']];
+  for(const r of records()){
+   const v=r.values;
+   const row=(...data)=>lines.push([modes[r.m],r.created,v.event,v.run,...data]);
+   for(const g of plan(r.m)){
+    for(const f of allFields(g))if(v[f.key])row(g.name,f.label,v[f.key],f.unit);
+    for(const i of g.items)row(g.name,i.label,'','',r.states[i.key]||'open',v[i.key]);
+    if(v[g.name])row(g.name,'Notes',v[g.name]);
+   }
+   if(r.start)row('Timer','Elapsed',Math.floor(((r.end||Date.now())-r.start)/1000),'s');
+  }
+  const content=lines.map(line=>line.map(v=>{let t=String(v??'');if(/^\s*[=+@-]/.test(t)&&!Number.isFinite(Number(t)))t="'"+t;return '"'+t.replaceAll('"','""')+'"'}).join(',')).join('\r\n');
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\uFEFF',content],{type:'text/csv;charset=utf-8'}));a.download='DM-Racing-inspections.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000);
+ }
+ function draw(){
+  clearInterval(clock);host.replaceChildren();host.scrollTop=0;
+  mode=view?.m??db.mode;run=view||db.runs[mode];groups=plan(mode);items=groups.flatMap(g=>g.items);
+  const fast=mode===1,v=run.values;host.classList.toggle('quickStop',fast);
+  const tabs=el(host,'div','','pitTabs');
+  modes.forEach((label,m)=>{const b=button(tabs,label,()=>{db.mode=m;view=null;save();draw()});b.setAttribute('aria-pressed',String(mode===m))});
+  const head=el(host,'div','','pitHead');
+  el(head,'h2',view?'Saved record':['Baseline inspection','Quick stop','Between sessions'][mode]);
+  const tools=el(head,'div','','pitTools');
+  if(view)button(tools,'Back to current',()=>{view=null;draw()});
+  else button(tools,mode?'New stop':'New baseline',()=>{
+   if(!saved)return alert('Storage unavailable. Export this record first.');
+   if(Object.values(run.states).includes('fail'))return alert('Resolve or reassess active holds before archiving.');
+   if(run.start&&!run.end)return alert('Stop the timer first.');
+   if(!confirm('Archive this record and start a blank '+modes[mode]+' checklist?'))return;
+   db.history.unshift({...run,m:mode});db.runs[mode]=blank();save();draw();
+  });
+  const stamp=r=>new Date(r.created).toLocaleString([], {month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'});
+  const meta=el(host,'div','','pitMeta');el(meta,'span',stamp(run));saveLabel=el(meta,'span',view?'Read only':saved?'On this browser':'Storage unavailable');
+  const past=el(host,'details','','pitPast');
+  el(past,'summary','History & export');
+  button(past,'Export all CSV',exportCSV);
+  for(const r of db.history)button(past,[modes[r.m],stamp(r),r.values.event,r.values.run].filter(Boolean).join(' · '),()=>{view=r;draw()});
+  if(!db.history.length)el(past,'p','New stops archive the current checklist. Each mode keeps its own record.');
+  if(fast){
+   const timer=el(host,'div','','pitTimer');
+   const time=el(timer,'strong');
+   function tick(){const seconds=run.start?Math.max(0,Math.floor(((run.end||Date.now())-run.start)/1000)):0;time.textContent=[Math.floor(seconds/60),seconds%60].map(n=>String(n).padStart(2,'0')).join(':')}
+   tick();if(run.start&&!run.end)clock=setInterval(tick,500);
+   if(!view&&!run.end)button(timer,run.start?'Stop timer':'Start timer',()=>{run[run.start?'end':'start']=Date.now();save();draw()});
+   else el(timer,'span','Stop time');
+  }
+  const baseline=mode===0?db.history.find(r=>r.m===0&&r.created<run.created):
+   run.baseline?records().find(r=>r.m===0&&r.created===run.baseline):db.runs[0];
+  const base=baseline?.values||{};
+  function touch(){
+   run.updated=new Date().toISOString();
+   if(mode===2&&!run.baseline)run.baseline=baseline?.created;
+  }
+  el(host,'p',fast?'Follow event fueling and crew rules. Only the crew chief signals release.':mode===0?'No disassembly. Leave inaccessible readings blank and mark the check N/V. Autel wear and dial indicator runout are separate.':'Capture hot pressures and temperatures first. Recheck wear against the pre-race readings.','pitNote');
+  if(!fast&&baseline&&Object.keys(base).length)el(host,'p',(mode?'Pre-race':'Previous')+' · '+stamp(baseline)+' '+(base.event||''),'pitNote');
+  status=el(host,'div','','pitStatus');const report=el(host,'div','','pitAlerts');
+  const refs=[],comparisons=[];
+  function input(parent,f){
+   const label=el(parent,'label',f.label+(f.unit?' · '+f.unit:'')),i=el(label,'input');
+   i.type=f.step==='text'?'text':'number';if(i.type==='number'){i.step='any';i.inputMode='decimal'}
+   i.value=v[f.key]??'';i.readOnly=!!view;i.autocomplete='off';i.dataset.reading=f.key;
+   const comp=el(label,'small');
+   const compare=()=>{comp.textContent='';
+    if(!fast&&f.unit&&base[f.key]&&baseline!==run&&!(v.event&&base.event&&v.event!==base.event)){
+     const d=Number(i.value)-Number(base[f.key]);
+     comp.textContent=(mode?'Pre ':'Prior ')+base[f.key]+(i.value?' · Δ '+(d>0?'+':'')+Number(d.toFixed(3)):'');
+    }
+   };
+   comparisons.push(compare);compare();
+   i.oninput=()=>{touch();(run.times??={})[f.key]=run.updated;v[f.key]=i.value;if(f.key==='event')comparisons.forEach(cb=>cb());else compare();save();update(false)};
+  }
+  function fields(parent,list){
+   const grid=el(parent,'div','','pitGrid');
+   list.forEach(f=>input(grid,f));
+  }
+  for(const [index,g] of groups.entries()){
+   const card=el(host,'details','','pitBlock');card.open=fast?!!g.items.length:index===0;
+   const title=el(card,'summary');el(title,'span',g.name);const badge=el(title,'b');refs.push({g,badge,card});
+   if(g.role)el(card,'small',g.role,'pitRole');
+   if(g.corner)el(card,'h4','Wheel & tire');
+   if(g.fields.length)fields(card,g.fields);
+   if(g.brake){el(card,'h4','Brakes');fields(card,g.brake)}
+   if(g.setup){const setup=el(card,'details');el(setup,'summary','Setup readings');fields(setup,g.setup)}
+   for(const item of g.items){
+    const line=el(card,'div','','pitLine'),k=item.key;
+    el(line,'span',item.label);
+    const choices=el(line,'div','','pitChoices');
+    const note=el(line,'input');note.placeholder='Finding / corrective action';note.setAttribute('aria-label',item.label+' notes');note.value=v[k]||'';note.readOnly=!!view;note.oninput=()=>{v[k]=note.value;save()};
+    function refresh(){
+     for(const b of choices.children)b.setAttribute('aria-pressed',String(run.states[k]===b.dataset.state));
+     note.hidden=!['watch','fail','skip'].includes(run.states[k])&&!note.value;
+    }
+    const opts=fast?[['ok','Done'],['fail','Hold']]:[['ok','OK'],['watch','Watch'],['fail','Hold'],['skip','N/V']];
+    for(const [state,name] of opts){
+     const b=button(choices,name,()=>{touch();if(run.states[k]===state)delete run.states[k];else run.states[k]=state;refresh();save();update(true)});
+     b.dataset.state=state;b.disabled=!!view;b.setAttribute('aria-label',item.label+' • '+name);
+    }
+    refresh();
+   }
+   if(!fast||!g.items.length)input(card,text(g.name,'Notes'));
+  }
+  update=paint=>{
+   const count=(list,s)=>list.filter(i=>run.states[i.key]===s).length;
+   const open=items.filter(i=>!run.states[i.key]).length;
+   const holds=count(items,'fail'),watch=count(items,'watch'),skip=count(items,'skip');
+   status.dataset.level=holds?'fail':watch||skip?'watch':'open';
+   status.textContent=[open+' open',count(items,'ok')+' done',holds+' hold',!fast&&watch+' watch',!fast&&skip+' N/V'].filter(Boolean).join(' · ');
+   report.replaceChildren();
+   for(const {g,badge,card} of refs){
+    const done=g.items.filter(i=>run.states[i.key]).length;
+    const readings=allFields(g).filter(f=>v[f.key]).length;
+    badge.textContent=g.items.length?done+'/'+g.items.length:readings+' logged';
+    badge.dataset.level=count(g.items,'fail')?'fail':count(g.items,'watch')||count(g.items,'skip')?'watch':'open';
+    for(const i of g.items)if(run.states[i.key]==='fail')button(report,'Hold · '+g.name+' · '+i.label,()=>{card.open=true;card.scrollIntoView({block:'start'})});
+   }
+   if(!view)db.runs.forEach((other,m)=>{
+    if(m===mode)return;
+    for(const [k,s] of Object.entries(other.states))if(s==='fail')button(report,modes[m]+' hold · '+k,()=>tabs.children[m].click());
+   });
+   if(paint)onChange(health());
+  };
+  el(host,'p','N/V = not verified. Measurements are manual. Counts do not authorize release.','pitNote');
+  update(true);
+ }
+ draw();
+}
+
+// Derive diagram readings at display time. Never write inspection data into
+// the replacement log or copy a transient draft on every keystroke.
+export function measuredHistory(){
+ const db=JSON.parse(localStorage.getItem(store)||'null');
+ if(!db)return [];
+ const rows=[];
+ for(const r of [...db.runs.map((r,m)=>({...r,m})),...db.history]){
+  const v=r.values;
+  for(const [i,c] of corners.entries()){
+   function add(sys,title,fields){
+    const details=fields.filter(([key])=>v[c+key]).map(([key,label,unit='mm'])=>label+' '+v[c+key]+' '+unit).join(' · ');
+    if(!details)return;
+    const at=r.times?.[c+fields.find(([key])=>v[c+key])[0]]||r.updated||r.created,dt=new Date(at);
+    const date=new Date(dt-dt.getTimezoneOffset()*60000).toISOString().slice(0,10);
+    rows.push({at,date,sys,title,where:long[i],action:modes[r.m]+' check',details});
+   }
+   add('Brakes','Brake pads',[['inPad','Inner'],['outPad','Outer']]);
+   add('Brakes','Rotors',[['disc','Rotor'],['wear','Disc wear'],['tir','Runout'],['dtv','Variation']]);
+   add('Wheels & tires','Tires',[['cold','Cold','psi'],['hot','Hot','psi'],['out','Out','psi'],['treadInner','Inner'],['treadMiddle','Middle'],['treadOuter','Outer']]);
+  }
+ }
+ return rows.sort((a,b)=>b.at.localeCompare(a.at));
+}
