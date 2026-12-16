@@ -182,6 +182,7 @@ async function enter(){
    data.checks=[...new Set(data.checks.split('\n').map(x=>x.trim()).filter(Boolean))];
    if(data.checks.length>12||data.checks.some(x=>x.length>100))throw Error('Use up to 12 lines, 100 characters each.');
    if(server)await api('dashboard','POST',data);else localStorage.setItem('dm.preview.team',JSON.stringify(data));
+   if(!server)sessionStorage.setItem("dm.resumeAdmin","1");
    location.reload();
   });
   el(dlg,'h3','Crew accounts');
@@ -199,19 +200,39 @@ async function enter(){
  }
 }
 async function start(){
- if(!server){
-  document.querySelector('#signIn h1').textContent='Team preview';
-  el(entry,'p','Explore the dashboard without a password. Real accounts require the team server.','fine');
-  const demo=role=>{sessionStorage.setItem('dm.previewRole',role);user={displayName:role==='administrator'?'Admin':'Crew',role};enter()};
-  const previewRole=sessionStorage.getItem('dm.previewRole');if(['administrator','race_day'].includes(previewRole)){demo(previewRole);return}
-  btn(entry,'Preview as admin',()=>demo('administrator'),'action');
-  btn(entry,'Preview as crew',()=>demo('race_day'),'wide');return;
- }
  if(token){
   try{user=(await api('me')).user;await enter();return}
   catch{sessionStorage.removeItem('dm.session');token=''}
  }
  const f=el(entry,'form');input(f,'Username','username');input(f,'Password','password','password','',256);
+ if(!server){
+  // Hosted demo has no authentication endpoint. Keep credentials off this page.
+  f.onsubmit=e=>e.preventDefault();
+  for(const field of f.elements)field.disabled=true;
+  btn(f,'Sign in',()=>{},'action').disabled=true;
+  const note=el(entry,'p','Sign-in is available on the team server.','fine');
+  const demo=role=>{
+   user={displayName:role==='administrator'?'Admin':'Crew',role};
+   enter();
+  };
+  if(sessionStorage.getItem('dm.resumeAdmin')==='1'){
+   sessionStorage.removeItem('dm.resumeAdmin');demo('administrator');return;
+  }
+  const preview=el(entry,'div');preview.hidden=true;
+  const toggle=btn(entry,'Team preview',()=>{
+   note.hidden=true;preview.hidden=false;toggle.hidden=true;f.hidden=true;
+   document.querySelector('#signIn h1').textContent='Team preview';
+   preview.querySelector('button').focus();
+  },'wide');
+  el(preview,'p','Preview changes stay on this iPad.','fine');
+  btn(preview,'Preview as admin',()=>demo('administrator'),'action');
+  btn(preview,'Preview as crew',()=>demo('race_day'),'wide');
+  btn(preview,'Back to sign in',()=>{
+   preview.hidden=true;toggle.hidden=false;f.hidden=false;note.hidden=false;
+   document.querySelector('#signIn h1').textContent='Sign in';toggle.focus();
+  },'wide backLogin');
+  return;
+ }
  submit(f,'Sign in',async data=>{
   const result=await api('session','POST',data);
   token=result.token;user=result.user;sessionStorage.setItem('dm.session',token);await enter();

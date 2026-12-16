@@ -993,3 +993,7 @@ button,summary{touch-action:manipulation}
  .checklist:not(#checklist){flex-basis:40%}
  #cams button{padding:0 5px;font-size:12px}
 }
+#signIn input:disabled{background:#f8f9fa;opacity:1}
+#signIn button:disabled{cursor:default}
+#signIn .backLogin{margin-top:10px;border:0;color:#a80d18}
+#signIn .fine{text-align:center;margin:8px 0 18px}
