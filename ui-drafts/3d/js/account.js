@@ -48,9 +48,6 @@ async function enter(){
  try{choice=JSON.parse(localStorage.getItem(prefs))||{}}catch{}
  document.body.classList.toggle('largeTargets',!!choice.large);
  if(team.brief){const note=el(document.querySelector('#overview'),'p',team.brief,'teamBrief');document.querySelector('#systems').before(note)}
- const mode=document.querySelector('#mode-note');
- const brand=()=>{if(document.body.dataset.mode==='overview')mode.textContent=team.team+' / '+team.car};
- new MutationObserver(brand).observe(document.body,{attributes:true,attributeFilter:['data-mode']});brand();
  document.querySelector('#settings').onclick=()=>{settings();dlg.showModal()};
  document.body.classList.remove('locked');
  document.querySelector('#signIn').remove();
@@ -146,6 +143,7 @@ async function enter(){
  }
  function settings(){
   panel('Settings');
+  el(dlg,"p",[team.team,team.car].filter(Boolean).join(" / "),"fine");
   el(dlg,'p',user.displayName+' · '+(server?user.role==='administrator'?'Administrator':'Crew':'Preview only'),'eyebrow');
   if(!server){
    const adminView=user.role==='administrator';

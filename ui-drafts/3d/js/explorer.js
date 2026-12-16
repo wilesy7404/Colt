@@ -113,8 +113,8 @@ export function explorer(root,move){
   const detail=id||family&&!wideshot&&unique([...focus]).length===1;
   const where=({LF:'Left front',RF:'Right front',LR:'Left rear',RR:'Right rear'})[corner||selected?.loc]||selected?.loc||'';
   heading.textContent=section?sections[section]:detail?selected.title:family||system||'Driver dashboard';
-  hint.textContent=!system?'350Z   /   Trackside':id?'':system;
-  hint.hidden=!!detail||!family&&!!system;
+  hint.textContent=system||'';
+  hint.hidden=!system||!!detail||!family;
   if(!system){
    dashboard();
    return;

@@ -651,7 +651,8 @@ function setMode(next) {
   const telemetry = next === 'tel';
   tabPre.setAttribute('aria-selected', String(next === 'pre'));
   tabTel.setAttribute('aria-selected', String(telemetry));
-  modeNote.textContent = telemetry ? 'SAMPLE DATA - NOT LIVE' : next==='pre'?'LOCAL LOG':'350Z   /   TRACKSIDE';
+  modeNote.hidden = next === 'overview';
+  modeNote.textContent = telemetry ? 'Sample data · Not live' : next === 'pre' ? 'Local log' : '';
   tabOverview.setAttribute('aria-selected', String(next === 'overview'));
   if (openId) closePart();
   selectedId = hoverId = openSystem = null;
