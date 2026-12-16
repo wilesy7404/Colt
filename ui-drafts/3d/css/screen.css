@@ -937,3 +937,10 @@ body.locked>.shell,body.locked>.bar{display:none}
 .teamBrief{padding:12px;border-left:3px solid #bd101a;background:#f6f7fa;white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.4 system-ui}
 body.largeTargets :is(#checklist,#systems,#account) button{min-height:58px}
 @media(max-width:900px){#mode-note{display:none}#settings{margin-left:auto}}
+#tab-pre[hidden],#checklist button[hidden]{display:none}
+#checklist .raceLink{display:block;width:100%;text-align:left;color:#a80d18;border:none;background:#f7f7f9;margin:0 0 12px;overflow-wrap:anywhere}
+#checklist .pitStatus{display:flex;align-items:center;gap:8px;padding:5px 8px}
+#checklist .pitStatus span{flex:1}
+#checklist .pitStatus button{background:#191c22;color:white;min-height:44px}
+#account .raceDate{padding:10px 0;border-bottom:1px solid #ddd;overflow-wrap:anywhere}
+#account .raceDate h3,#account .raceDate p{margin:5px 0}

@@ -1,3 +1,4 @@
+import {raceWeek,scheduled,displayDate} from './calendar.js';
 const server=location.pathname.startsWith('/race/');
 const entry=document.querySelector('#entry'),dlg=document.querySelector('#account');
 const defaults={team:'DM Racing',car:'350Z',brief:'',checks:[]};
@@ -53,8 +54,88 @@ async function enter(){
  document.querySelector('#settings').onclick=()=>{settings();dlg.showModal()};
  document.body.classList.remove('locked');
  document.querySelector('#signIn').remove();
+ const calendarKey='dm.preview.events.v1';
+ const canEdit=user.role==='administrator';
+ let events=[],vehicle,week,available=false;
+ const tab=document.querySelector('#tab-pre');
+ window.raceDates=[];
+ async function refreshCalendar(){
+  week=raceWeek();
+  try{
+   if(server){
+    if(!vehicle){
+     const cars=(await api('vehicles')).vehicles;
+     vehicle=cars.find(c=>/350z/i.test(c.model))||cars[0];
+    }
+    events=(await api('events')).events.filter(e=>e.vehicleId===vehicle?.id);
+   }else events=JSON.parse(localStorage.getItem(calendarKey)||'[]');
+   available=true;
+  }catch{available=false}
+  const dates=scheduled(events,week);
+  const changed=JSON.stringify(dates)!==JSON.stringify(window.raceDates);
+  window.raceDates=dates;
+  tab.textContent=dates.length?'Checks':'Calendar';
+  if(changed)window.dispatchEvent(new Event('race-week'));
+ }
+ function calendar(){
+  panel('Race calendar');
+  el(dlg,'p',available?'Checks appear Monday through Sunday, Dallas time.':'Could not refresh the calendar. Showing last known dates.','fine');
+  if(!server)el(dlg,'p','Preview calendar · This browser only','eyebrow');
+  const lines=events.filter(e=>e.startsOn).sort((a,b)=>a.startsOn.localeCompare(b.startsOn));
+  if(!lines.length)el(dlg,'p','No track days scheduled.');
+  const history=el(dlg,'details');el(history,'summary','Past events');
+  async function commit(event,data){
+   if(server){
+    if(event)await api('events/'+encodeURIComponent(event.id)+'/dates','POST',data);
+    else await api('events','POST',{...data,vehicleId:vehicle.id});
+   }else{
+    const next=event?events.map(e=>e.id===event.id?{...e,...data}:e):[...events,{...data,id:crypto.randomUUID()}];
+    localStorage.setItem(calendarKey,JSON.stringify(next));
+   }
+   await refreshCalendar();calendar();
+  }
+  function datesForm(parent,event){
+   const f=el(parent,'form');
+   if(!event){
+    input(f,'Event / track','name','text','',80);
+    const type=el(el(f,'label','Driving activity'),'select');type.name='series';
+    for(const label of ['Endurance','HPDE','Time trial','Test day','Race'])el(type,'option',label);
+   }
+   const start=input(f,'First day','startsOn','date',event?.startsOn||'');
+   const end=input(f,'Last day (optional)','endsOn','date',event?.endsOn||'');end.required=false;
+   start.onchange=()=>{end.min=start.value};
+   submit(f,event?'Save dates':'Schedule event',async data=>{
+    data.endsOn ||= data.startsOn;
+    if(data.endsOn<data.startsOn||(!event&&!data.name.trim()))throw Error('Check event name and dates.');
+    await commit(event,data);
+   });
+  }
+  for(const event of lines){
+   const active=window.raceDates.some(e=>e.id===event.id);
+   const row=el((event.endsOn||event.startsOn)<week.start?history:dlg,'section','','raceDate');
+   el(row,'small',[active?'THIS WEEK':'',event.series].filter(Boolean).join(' · '),'eyebrow');
+   el(row,'h3',event.name);
+   el(row,'p',displayDate(event.startsOn)+(event.endsOn&&event.endsOn!==event.startsOn?' – '+displayDate(event.endsOn):''),'fine');
+   if(active)btn(row,'Open checks',()=>{dlg.close();window.dispatchEvent(new CustomEvent('open-race',{detail:event.id}))},'action');
+   if(canEdit&&!server){
+    const edit=el(row,'details');el(edit,'summary','Change dates');datesForm(edit,event);
+    btn(edit,'Remove from calendar',async()=>{
+     if(!confirm('Remove these dates? Saved inspections will remain.'))return;
+     try{await commit(event,{startsOn:null,endsOn:null})}catch(e){el(edit,'p',e.message,'notice')}
+    });
+   }
+  }
+  history.hidden=history.children.length===1;
+  if(canEdit){el(dlg,'h3','Add track day');datesForm(dlg)}
+  btn(dlg,'Inspection history',()=>window.showRaceHistory(dlg,panel),'wide');
+ }
+ window.openCalendar=()=>{calendar();if(!dlg.open)dlg.showModal()};
+ await refreshCalendar();
+ setInterval(refreshCalendar,60000);
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshCalendar()});
+ window.addEventListener('storage',e=>{if(e.key===calendarKey)refreshCalendar()});
  await import('./app.js');
- if(choice.start==='pre')document.querySelector('#tab-pre').click();
+ if(choice.start==='pre'&&window.raceDates.length)document.querySelector('#tab-pre').click();
  if(server){
   window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
   setInterval(()=>api('me').catch(()=>{}),60000);
@@ -66,10 +147,11 @@ async function enter(){
  function settings(){
   panel('Settings');
   el(dlg,'p',user.displayName+' · '+(server?user.role==='administrator'?'Administrator':'Crew':'Preview only'),'eyebrow');
+  btn(dlg,'Race calendar',calendar,'wide');
   if(user.role==='administrator')btn(dlg,'Admin panel',admin,'action');
   el(dlg,'h3','On this device');
   const f=el(dlg,'form'),s=el(el(f,'label','Opening screen'),'select');
-  for(const [id,label] of [['overview','Dashboard'],['pre','Checks']])el(s,'option',label).value=id;
+  for(const [id,label] of [['overview','Dashboard'],['pre','Checks during race week']])el(s,'option',label).value=id;
   s.value=choice.start||'overview';
   const l=el(f,'label','Larger touch targets','toggle'),c=el(l,'input');c.type='checkbox';c.checked=!!choice.large;
   submit(f,'Save preferences',()=>{

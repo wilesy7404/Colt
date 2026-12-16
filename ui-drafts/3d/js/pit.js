@@ -73,12 +73,16 @@ const tips=[
  ['Toe · alignment report','Copy individual toe for each wheel in degrees. Use positive for toe-in and negative for toe-out. Leave blank if you only have total toe or a reading in mm.'],
  ['Corner weight · scales','Use four zeroed, level pads with the driver in gear or equivalent ballast. Record each pad in lb. Do not guess from total vehicle weight.']
 ];
+function allRuns(db){
+ const current=[db.runs,...Object.values(db.parked||{})];
+ return [...current.flatMap(list=>list.map((r,m)=>({...r,m}))),...db.history];
+}
 export function inspections(host,onChange){
  let db={runs:modes.map(blank),history:[],mode:0},saved=true,view=null,clock;
  try{db=JSON.parse(localStorage.getItem(store))||db}catch{saved=false}
  const el=(p,tag,label='',cls='')=>{const e=document.createElement(tag);e.className=cls;e.textContent=label;p.append(e);return e};
  function button(p,label,action,cls=''){const b=el(p,'button',label,cls);b.type='button';b.onclick=action;return b}
- const records=()=>[...db.runs.map((r,m)=>({...r,m})),...db.history];
+ const records=()=>allRuns(db);
  const allFields=g=>[...g.fields,...g.extra||[],...g.brake||[],...g.setup||[]];
  db.drivers??=[];
  let mode,run,groups,items,status,saveLabel,update;
@@ -122,6 +126,7 @@ export function inspections(host,onChange){
   const fast=mode===1,v=run.values;host.classList.toggle('quickStop',fast);
   const tabs=el(host,'div','','pitTabs');
   modes.forEach((label,m)=>{const b=button(tabs,label,()=>{db.mode=m;view=null;save();draw()});b.setAttribute('aria-pressed',String(mode===m))});
+  button(host,event.name+'  ·  Calendar',window.openCalendar,'raceLink');
   const head=el(host,'div','','pitHead');
   el(head,'h2',view?'Saved record':['Pre-race inspection','Quick stop','Between sessions'][mode]);
   const tools=el(head,'div','','pitTools');
@@ -131,15 +136,15 @@ export function inspections(host,onChange){
    if(Object.values(run.states).includes('fail'))return alert('Resolve or reassess active holds before archiving.');
    if(run.start&&!run.end)return alert('Stop the timer first.');
    if(!confirm('Archive this record and start a blank '+modes[mode]+' checklist?'))return;
-   db.history.unshift({...run,m:mode});db.runs[mode]=blank();save();draw();
+   db.history.unshift({...run,m:mode});db.runs[mode]=newRecord();save();draw();
   });
   const stamp=r=>new Date(r.created).toLocaleString([], {month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'});
   const meta=el(host,'div','','pitMeta');el(meta,'span',stamp(run));saveLabel=el(meta,'span',view?'Read only':saved?'On this browser':'Storage unavailable');
   const past=el(host,'details','','pitPast');
   el(past,'summary','History & export');
   button(past,'Export all CSV',exportCSV);
-  for(const r of db.history)button(past,[modes[r.m],stamp(r),r.values.event,r.values.run].filter(Boolean).join(' · '),()=>{view=r;draw()});
-  if(!db.history.length)el(past,'p','New stops archive the current checklist. Each mode keeps its own record.');
+  for(const r of db.history.filter(r=>r.eventId===db.current))button(past,[modes[r.m],stamp(r),r.values.event,r.values.run].filter(Boolean).join(' · '),()=>{view=r;draw()});
+  if(!db.history.some(r=>r.eventId===db.current))el(past,'p','New stops archive the current checklist. Each mode keeps its own record.');
   if(fast){
    const timer=el(host,'div','','pitTimer');
    const time=el(timer,'strong');
@@ -148,7 +153,7 @@ export function inspections(host,onChange){
    if(!view&&!run.end)button(timer,run.start?'Stop timer':'Start timer',()=>{run[run.start?'end':'start']=Date.now();save();draw()});
    else el(timer,'span','Stop time');
   }
-  const baseline=mode===0?db.history.find(r=>r.m===0&&r.created<run.created):
+  const baseline=mode===0?db.history.find(r=>r.m===0&&r.eventId===run.eventId&&r.created<run.created):
    run.baseline?records().find(r=>r.m===0&&r.created===run.baseline):db.runs[0];
   const base=baseline?.values||{};
   function touch(){
@@ -158,6 +163,15 @@ export function inspections(host,onChange){
   el(host,'p',pre?'Extra readings are optional. N/V means not verified.':fast?'Follow event fueling and crew rules. Only the crew chief signals release.':mode===0?'No disassembly. Leave inaccessible readings blank and mark the check N/V. Autel wear and dial indicator runout are separate.':'Capture hot pressures and temperatures first. Recheck wear against the pre-race readings.','pitNote');
   if(!fast&&baseline&&Object.keys(base).length)el(host,'p',(mode?'Pre-race':'Previous')+' · '+stamp(baseline)+' '+(base.event||''),'pitNote');
   status=el(host,'div','','pitStatus');const report=el(host,'div','','pitAlerts');
+  function jump(key){
+   const line=[...host.querySelectorAll('.pitLine')].find(l=>l.dataset.check===key);
+   if(!line)return;
+   line.closest('.pitBlock').open=true;line.closest('details').open=true;
+   line.scrollIntoView({block:'center'});
+   line.querySelector('button').focus({preventScroll:true});
+  }
+  const next=button(status,'Next open',()=>jump(items.find(i=>!run.states[i.key])?.key));
+  const counts=el(status,'span');
   const refs=[],comparisons=[];
   function input(parent,f){
    const label=el(parent,'label',f.label+(f.unit?' · '+f.unit:'')),i=el(label,'input');
@@ -241,7 +255,7 @@ export function inspections(host,onChange){
    if(g.extra){const d=el(card,'details');el(d,'summary','Tread & rotor readings');fields(d,g.extra)}
    if(g.setup){const setup=el(card,'details');el(setup,'summary','Setup readings');fields(setup,g.setup);el(setup,'p',tips[1][1],'pitNote')}
    function check(card,item){
-    const line=el(card,'div','','pitLine'),k=item.key;line.dataset.check=k;line.dataset.check=k;
+    const line=el(card,'div','','pitLine'),k=item.key;line.dataset.check=k;
     el(line,'span',item.label);
     const choices=el(line,'div','','pitChoices');
     const note=el(line,'input');note.placeholder='Finding / corrective action';note.setAttribute('aria-label',item.label+' notes');note.value=v[k]||'';note.readOnly=!!view;note.oninput=()=>{v[k]=note.value;save()};
@@ -272,7 +286,7 @@ export function inspections(host,onChange){
    const open=items.filter(i=>!run.states[i.key]).length;
    const holds=count([...items,...hidden],'fail'),watch=count([...items,...hidden],'watch'),skip=count(items,'skip');
    status.dataset.level=holds?'fail':watch||skip?'watch':'open';
-   status.textContent=[open+' open',count(items,'ok')+' done',holds+' hold',!fast&&watch+' watch',!fast&&skip+' N/V'].filter(Boolean).join(' · ');
+   next.hidden=!!view||open===0;counts.textContent=[open+' open',count(items,'ok')+' done',holds+' hold',!fast&&watch+' watch',!fast&&skip+' N/V'].filter(Boolean).join(' · ');
    report.replaceChildren();
    for(const i of hidden)if(['watch','fail'].includes(run.states[i.key]))button(report,(run.states[i.key]==='fail'?'Hold':'Watch')+' · '+i.key,()=>{const b=[...host.querySelectorAll('.pitLine')].find(x=>x.dataset.check===i.key);if(b){b.closest('.pitBlock').open=true;b.closest('details').open=true;b.scrollIntoView({block:'center'})}});
 
@@ -281,7 +295,7 @@ export function inspections(host,onChange){
     const readings=allFields(g).filter(f=>v[f.key]).length;
     badge.textContent=g.items.length?done+'/'+g.items.length:readings+' logged';
     badge.dataset.level=count(g.items,'fail')?'fail':count(g.items,'watch')||count(g.items,'skip')?'watch':'open';
-    for(const i of g.items)if(run.states[i.key]==='fail')button(report,'Hold · '+g.name+' · '+i.label,()=>{card.open=true;card.scrollIntoView({block:'start'})});
+    for(const i of g.items)if(run.states[i.key]==='fail')button(report,'Hold · '+g.name+' · '+i.label,()=>jump(i.key));
    }
    if(!view)db.runs.forEach((other,m)=>{
     if(m===mode)return;
@@ -292,7 +306,41 @@ export function inspections(host,onChange){
   el(host,'p','N/V = not verified. Measurements are manual. Counts do not authorize release.','pitNote');
   update(true);
  }
- draw();
+ let event;
+ function newRecord(){const r=blank();r.eventId=event.id;r.values.event=event.name;return r}
+ function select(id){
+  const dates=window.raceDates;
+  event=dates.find(e=>e.id===id)||dates.find(e=>e.id===db.current)||dates[0];
+  if(!event){clearInterval(clock);host.replaceChildren();return}
+  if(event.id!==db.current){
+   db.parked??={};
+   if(db.current||db.runs.some(r=>Object.keys(r.values).length||Object.keys(r.states).length))db.parked[db.current||'legacy']=db.runs;
+   db.runs=db.parked[event.id]||modes.map(newRecord);
+   delete db.parked[event.id];db.current=event.id;db.mode=0;
+  }
+  view=null;draw();
+ }
+ window.addEventListener('race-week',()=>select());
+ window.addEventListener('open-race',e=>select(e.detail));
+ window.showRaceHistory=(dlg,panel)=>{
+  panel('Inspection history');
+  button(dlg,'‹ Calendar',window.openCalendar);
+  button(dlg,'Export all CSV',exportCSV,'action');
+  const rows=records().filter(r=>Object.keys(r.states).length||Object.keys(r.values).some(k=>k!=='event'&&r.values[k])||r.start).sort((a,b)=>b.created.localeCompare(a.created));
+  if(!rows.length)el(dlg,'p','No recorded inspections on this device.');
+  for(const r of rows){
+   const d=el(dlg,'details');
+   el(d,'summary',[r.values.event,modes[r.m],new Date(r.created).toLocaleDateString(),r.values.run].filter(Boolean).join(' · '));
+   for(const g of plan(r.m,r.custom||[])){
+    const lines=[];
+    for(const f of allFields(g))if(r.values[f.key])lines.push(f.label+' · '+r.values[f.key]+' '+f.unit);
+    for(const i of g.items)if(r.states[i.key]||r.values[i.key])lines.push([i.label,({fail:'Hold',watch:'Watch',ok:'OK',skip:'N/V'})[r.states[i.key]],r.values[i.key]].filter(Boolean).join(' · '));
+    if(r.values[g.name])lines.push(r.values[g.name]);
+    if(lines.length){el(d,'h3',g.name);for(const l of lines)el(d,'p',l,'fine')}
+   }
+  }
+ };
+ select();
 }
 
 // Derive diagram readings at display time. Never write inspection data into
@@ -301,7 +349,7 @@ export function measuredHistory(){
  const db=JSON.parse(localStorage.getItem(store)||'null');
  if(!db)return [];
  const rows=[];
- for(const r of [...db.runs.map((r,m)=>({...r,m})),...db.history]){
+ for(const r of allRuns(db)){
   const v=r.values;
   for(const [i,c] of corners.entries()){
    function add(sys,title,fields){
