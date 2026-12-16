@@ -2,23 +2,28 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>DM Racing — Driver dashboard</title>
-  <link rel="icon" type="image/svg+xml" href="../img/dm-icon-on-black.svg">
-  <link rel="icon" type="image/png" sizes="64x64" href="../img/dm-icon-64.png">
-  <link rel="apple-touch-icon" href="../img/dm-icon-512.png">
+  <meta name="theme-color" content="#ffffff">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="DM Racing">
+  <link rel="manifest" href="app.webmanifest">
+  <link rel="preload" as="image" href="img/dm-racing-black.svg">
+  <link rel="icon" type="image/png" sizes="192x192" href="img/dm-icon-192.png">
+  <link rel="apple-touch-icon" href="img/dm-icon-512.png">
   <link rel="stylesheet" href="css/screen.css">
 </head>
 <body data-mode="overview" class="locked">
+  <div id="launch" aria-hidden="true"><img src="img/dm-racing-black.svg" alt="" fetchpriority="high"></div>
   <main id="signIn"><section><img src="img/dm-racing-black.svg" alt="DM Racing"><p class="eyebrow">350Z  /  TEAM ACCESS</p><h1>Sign in</h1><div id="entry"></div></section></main>
   <dialog id="account"></dialog>
   <header class="bar">
     <img class="logo" src="img/dm-racing-black.svg" alt="DM Racing">
     <p class="mode-note" id="mode-note">350Z   /   TRACKSIDE</p>
     <div class="tabs" role="tablist" aria-label="Screens">
-      <button type="button" id="tab-pre" role="tab" aria-selected="false" aria-controls="stage">Calendar</button>
-      <button type="button" id="tab-tel" role="tab" aria-selected="false" aria-controls="stage">Telemetry</button>
-      <button type="button" id="tab-overview" role="tab" aria-selected="true" aria-controls="stage">Dashboard</button>
+      <button type="button" id="tab-overview" role="tab" aria-selected="true" aria-controls="stage"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 4h7v7H3z M14 4h7v7h-7z M3 15h7v5H3z M14 15h7v5h-7z"/></svg><span>Dashboard</span></button>
+      <button type="button" id="tab-pre" role="tab" aria-selected="false" aria-controls="stage"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 5h18v16H3z M3 10h18 M8 3v4 M16 3v4 M8 15l3 3 5-5"/></svg><span>Calendar</span></button>
+      <button type="button" id="tab-tel" role="tab" aria-selected="false" aria-controls="stage"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 13h5l3-9 4 16 3-10 2 3h3"/></svg><span>Telemetry</span></button>
     </div>
     <button id="settings" aria-label="Settings">Settings</button>
   </header>

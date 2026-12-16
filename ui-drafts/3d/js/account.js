@@ -74,7 +74,7 @@ async function enter(){
   const dates=scheduled(events,week);
   const changed=JSON.stringify(dates)!==JSON.stringify(window.raceDates);
   window.raceDates=dates;
-  tab.textContent=dates.length?'Checks':'Calendar';
+  tab.querySelector('span').textContent=dates.length?'Checks':'Calendar';
   if(changed)window.dispatchEvent(new Event('race-week'));
  }
  function calendar(){
