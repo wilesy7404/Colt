@@ -787,3 +787,24 @@ body.no-webgl #cams { display:none }
 #systems .refs{font-size:12px;line-height:1.55;color:#505863}
 #systems .sys:after{content:'›';color:#8a9096}
 #overview .draft-note{overflow-wrap:anywhere}
+#overview .order-bar{display:flex;justify-content:flex-end;margin-bottom:10px}
+#overview button,#overview .supplier{min-height:46px;touch-action:manipulation}
+#overview .list-open,.order-sheet button{border:1px solid #d8dce1;border-radius:12px;background:white;color:#181b20;padding:0 15px;font:600 14px system-ui;cursor:pointer}
+#overview .primary{display:block;background:#191c22;color:white;border:none;border-radius:12px;padding:14px;width:100%;font:600 15px system-ui;cursor:pointer}
+#overview .supplier{display:inline-flex;align-items:center;font:600 14px system-ui;color:#a70811;text-decoration:none}
+#overview .order-sheet{width:min(440px,94vw);max-height:84dvh;overflow:auto;overscroll-behavior:contain;margin:auto;padding:0 20px 20px;border:0;border-radius:18px;color:#16191e;background:#fff;font:15px/1.4 system-ui}
+.order-sheet::backdrop{background:#09111d77}
+.order-sheet .order-top{display:flex;justify-content:space-between;align-items:center;position:sticky;top:0;background:white;padding:14px 0}
+.order-sheet p,#systems .refs{color:#58616d;font:14px/1.45 system-ui;margin:6px 0 16px}
+.order-row{border-top:1px solid #eee;padding-top:15px}
+.order-row strong,#systems .pn{font:700 20px ui-monospace,monospace;user-select:all}
+.order-row .qty{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:12px}
+.order-row .qty button{min-width:46px}
+#systems .pn-type{font:650 11px system-ui;letter-spacing:.07em;color:#68717a;margin-top:8px}
+#systems .pn{display:block;margin:5px 0 13px}
+#systems .detail{display:flex;gap:10px;justify-content:space-between;font-size:14px;min-height:56px;overflow-wrap:anywhere}
+#systems .detail b{color:#434b57;font:600 13px monospace}
+#systems .sys{min-height:52px;text-align:left}
+#systems .sys:after{margin-left:auto}
+#systems .corner{min-height:44px}
+#overview h2{line-height:1.2;overflow-wrap:anywhere}

@@ -17,3 +17,8 @@ js/dna.js uses 88.9 mm outside diameter at the rolled tips. Change tipOD to 114.
 Coordinates are local millimeters relative to the front axle, with negative X rearward and positive Z to vehicle right. The viewer scales the assembly uniformly to align a 2650 mm modeled wheelbase to the shell's hub centers. The dashboard is a visual reference. Neither fit, exhaust clearance, emissions configuration nor cage safety is certified.
 
 Serve this folder via HTTP. The standalone download embeds assets for local use. Mobile and desktop use simplified geometry at different resolutions. The original rendering budget is exceeded. Use a device with WebGL2 enabled.
+
+## Parts list
+The display groups repeated Nissan numbers within a system and the order list consolidates them globally. One click adds one service unit, regardless of how many model meshes it represents. Use the quantity controls to request multiples. The list stays in the current browser's local storage. CSV export is the shareable copy. Supplier links open separately and no orders are submitted.
+
+Catalog references are drawn from the project's Nissan 2003 and 2004 parts tables. Nissan catalog supersessions used for the brakes include 40206-CD005, 43206-CD005, D1060-CD00C, D4060-CD00B and 41129-12U26. Some codes refer to parent assemblies. A catalog entry alone does not verify applicability to this VIN. Unresolved items remain visible for inspection and cannot be added. The neutral DNA model uses the polished kit listing. The separate LINK pipes and converter estimates are outside the kit.

@@ -1,3 +1,5 @@
+import {numbers,names,parents} from './catalog.js';
+import {orders,element,vendor} from './orders.js';
 import * as T from 'three';
 const brake=(i,front)=>{
  const map=front?[
@@ -49,40 +51,89 @@ export function explorer(root,move){
   if(o.visible)draw.push({o,record:byMesh.get(o),original:o.material,order:o.renderOrder});
  });
  const all=[...items.values()];
+ const parentIDs=new Set(parents);
+ const dna='CBE-350Z-G35-D-T2';
+ const families={'40206-CD005':'Rotors','43206-CD005':'Rotors','D1060-CD00C':'Brake pads','D4060-CD00B':'Brake pads','41218-12U26':'Pad hardware','44218-12U26':'Pad hardware','41129-12U26':'Bleeders','41120-12U25':'Caliper seals','GSP26-8UAS2':'TEIN coilovers'};
+ for(const r of all){
+  r.pn=r.id.startsWith('DNA-')?dna:numbers[r.id]||'';
+  if(r.pn===dna)r.family='DNA cat-back';
+  if(r.id.startsWith('LINK-'))r.family='Front connections';
+  if(r.system==='Roll cage')r.family='CageKits road race cage';
+  if(r.system==='Brakes'&&/caliper assy/i.test(names[r.pn]))r.family='Calipers';
+  if(families[r.pn])r.family=families[r.pn];
+  r.title=r.pn===dna?'DNA dual cat-back':names[r.pn]||r.label;
+  if(r.id==='S8-0031')r.title='Z1 billet front cover';
+  if(r.system==='Roll cage')r.title=r.family;
+  const unknown=r.title.replace(/^(LH|RH|L|R|S) /,'').replace(/[- ]?\d+$/,'');
+  r.key=r.pn||'review/'+r.system+'/'+r.family+'/'+unknown;
+ }
+ // One SKU belongs to one menu section per system, even if it spans several meshes.
+ const familyBySKU=new Map();
+ for(const r of all){
+  const k=r.system+'|'+r.key;
+  if(!familyBySKU.has(k))familyBySKU.set(k,r.family);
+  r.family=familyBySKU.get(k);
+ }
+ const add=orders(panel,all);
  const systems=['Brakes','Engine','Transmission','Drivetrain','Front suspension','Rear suspension','Steering','Wheels & tires','Fuel','Exhaust','Roll cage'];
  let system='',family='',corner='',id='',motion=null,chosen=[],box=null;
- const matches=r=>r.system===system&&(!corner||r.corner===corner)&&(!family||r.family===family)&&(!id||r.id===id);
+ const matches=r=>r.system===system&&(!corner||r.corner===corner)&&(!family||r.family===family)&&(!id||r.key===id);
+ const unique=rows=>[...new Map(rows.map(r=>[r.key,r])).values()];
+ function choose(g,key=''){
+  family=g;id=key;
+  const rows=unique(all.filter(matches));if(!id&&rows.length===1)id=rows[0].key;
+  change();
+ }
  function button(text,fn,cls='check-row',count){
   const b=document.createElement('button');b.className=cls;b.textContent=text;b.onclick=fn;
   if(count!=null){const n=document.createElement('b');n.textContent=count;b.append(n)}
   host.append(b);return b;
  }
- function back(){if(id)id='';else if(family)family='';else {system='';corner=''}change()}
+ function hasSiblings(){return unique(all.filter(r=>r.system===system&&r.family===family&&(!corner||r.corner===corner))).length>1}
+ function back(){
+  if(panel.querySelector('dialog[open]'))return;
+  if(id&&hasSiblings())id='';
+  else if(family){id='';family=''}
+  else {system='';corner=''}
+  change()
+ }
  function render(){
   host.replaceChildren();panel.scrollTop=0;
-  heading.textContent=id?chosen[0].label:family||system||'Vehicle systems';
-  hint.textContent=!system?'Select a system or tap the car.':id?id+' · Catalog reference '+(chosen[0].ref||'unconfirmed'):system==='Exhaust'?'DNA dual cat-back · 88.9 mm tips · estimated routing':chosen.length+' parts · '+(family?'Select a part for its reference.':'Choose a component to isolate it.');
+  const selected=chosen[0];
+  heading.textContent=id?selected.title:family||system||'Vehicle systems';
+  hint.textContent=!system?'Choose a system or tap the car.':id?'':system;
+  hint.hidden=!!id||!family&&!!system;
   if(!system){
-   for(const sys of systems){const count=all.filter(r=>r.system===sys).length;if(count)button(sys,()=>{system=sys;change()},'check-row sys',count)}
+   for(const sys of systems)if(all.some(r=>r.system===sys))button(sys,()=>{system=sys;change()},'check-row sys');
    return;
   }
-  button('‹ '+(id?family:family?system:'All systems'),back,'return');
+  button('‹ '+(id&&hasSiblings()?family:family?system:'All systems'),back,'return');
   if(system==='Brakes'||system==='Wheels & tires'){
-   const row=document.createElement('div');row.className='corners';host.append(row);
+   const row=element('div',host,'','corners');
    for(const c of ['','LF','RF','LR','RR']){
-    const btn=button(c||'All',()=>{corner=c;id='';change()},'corner');
+    const btn=button(c||'All',()=>{corner=c;if(family)choose(family);else change()},'corner');
     btn.disabled=!all.some(r=>r.system===system&&(!family||r.family===family)&&(!c||r.corner===c));
     btn.setAttribute('aria-pressed',String(c===corner));row.append(btn);
    }
   }
   if(!family){
-   const groups=[...new Set(chosen.map(r=>r.family))].sort((a,b)=>a==='Brake pads'?-1:b==='Brake pads'?1:a.localeCompare(b));
-   for(const g of groups)button(g,()=>{family=g;change()},'check-row sys',chosen.filter(r=>r.family===g).length)
+   const groups=[...new Set(chosen.map(r=>r.family))].sort((a,b)=>a==='Brake pads'||a==='DNA cat-back'?-1:b==='Brake pads'||b==='DNA cat-back'?1:a.localeCompare(b));
+   for(const g of groups)button(g,()=>choose(g),'check-row sys');
+  }else if(id){
+   const p=selected.pn;
+   if(p){
+    const kit=p===dna||p==='GSP26-8UAS2';
+    element('div',host,kit?'KIT NUMBER':chosen.some(r=>parentIDs.has(r.id))?'NISSAN OEM · PARENT ASSEMBLY':'NISSAN OEM','pn-type');
+    element('strong',host,p,'pn');
+    if(!kit)element('p',host,'Check VIN and production date for fitment.','refs');
+    if(p===dna)element('p',host,'Complete system · polished variant shown. Check tip option.','refs');
+    button('Add to parts list',()=>add(p),'primary');vendor(host,p);
+   }else element('p',host,'Part number unconfirmed. Check the installed part before ordering.','refs');
+   button('All systems',()=>{system=family=corner=id='';change()},'check-row');
   }else{
-   const refs=[...new Set(chosen.map(r=>r.ref).filter(Boolean))];
-   if(!id&&refs.length&&refs.length<=3){const p=document.createElement('p');p.className='refs';p.textContent='Catalog leads · '+refs.join(' · ');host.append(p)}
-   if(id)button('All systems',()=>{system=family=corner=id='';change()},'check-row');
-   else for(const r of chosen)button((r.corner?r.corner+' · ':'')+r.label,()=>{id=r.id;change()},'check-row detail',r.id);
+   for(const r of unique(chosen).sort((a,b)=>Number(!!b.pn)-Number(!!a.pn)||a.title.localeCompare(b.title))){
+    button(r.title,()=>choose(family,r.key),'check-row detail',r.pn||'Check');
+   }
   }
  }
  const ghost=new T.MeshStandardMaterial({color:0x7c8794,roughness:.7,transparent:true,opacity:.062,depthWrite:false,side:T.FrontSide});
@@ -92,7 +143,7 @@ export function explorer(root,move){
   const fades=new Map();
   for(const d of draw){
    const {o,record:r,original:mat}=d;
-   const live=r&&matches(r),other=r&&r.system===system&&(!corner||r.corner===corner);
+   const live=r&&matches(r),other=!id&&r&&r.system===system&&(!corner||r.corner===corner);
    d.to=!system||live?1:other ? .062 : 0;
    d.from=d.alpha??1;d.alpha=d.from;
    d.final=d.to===1?mat:ghost;
@@ -100,7 +151,7 @@ export function explorer(root,move){
    if(!o.visible||d.from===d.to){o.material=d.final;d.temp=null;continue}
    const key=mat.uuid+':'+d.from+':'+d.to;
    if(!fades.has(key)){
-    const m=mat.clone();m.transparent=true;m.depthWrite=false;fades.set(key,m);
+    const m=mat.clone();m.transparent=true;m.forceSinglePass=true;m.depthWrite=false;fades.set(key,m);
    }
    d.temp=fades.get(key);o.material=d.temp;
   }
@@ -129,10 +180,11 @@ export function explorer(root,move){
    const r=byMesh.get(h.object);
    if(!r||!h.object.visible||(system&&!matches(r)))continue;
    if(!system)system=r.system;
-   else if(!family){family=r.family;corner=r.corner||corner}
-   else id=r.id;
-   change();return;
+   else if(!family){corner=r.corner||corner;choose(r.family);return true}
+   else id=r.key;
+   change();return true;
   }
+  return false;
  }
  render();
  return {get box(){return box},reset,hit,back,animate,all};

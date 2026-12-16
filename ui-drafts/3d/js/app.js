@@ -38,7 +38,7 @@ function fly(box,corner,system){
  const {camera,controls}=sceneBits;
  cameraTurn=null;viewName='iso';paintCams();
  const center=controls.target.clone(),pos=camera.position.clone(),view={...camera.view};
- const dir=corner?new THREE.Vector3(.32,.25,corner.startsWith('L')?-1:1):system==='Exhaust'?new THREE.Vector3(-.48,-.83,1):system==='Brakes'?new THREE.Vector3(.55,.88,1):presetDirection();
+ const dir=corner?new THREE.Vector3(.55,.25,corner.startsWith('L')?-1:1):system==='Exhaust'?new THREE.Vector3(-.48,-.83,1):system==='Brakes'?new THREE.Vector3(.55,.88,1):presetDirection();
  frameCar(dir);
  flight={start:performance.now(),pos,center,view,to:camera.position.clone(),end:controls.target.clone(),targetView:{...camera.view}};
  camera.position.copy(pos);controls.target.copy(center);camera.lookAt(center);
@@ -1072,7 +1072,18 @@ async function startWebGL() {
     pointer.y = -((clientY - box.top) / box.height) * 2 + 1;
     raycaster.setFromCamera(pointer, camera);
     const hits = raycaster.intersectObject(model.group, true);
-    if(catalog && click){catalog.hit(hits);return null}
+    if(catalog && click){
+      if(catalog.hit(hits))return null;
+      // Probe only on misses. Exact geometry always wins over nearby targets.
+      const center=pointer.clone();
+      for(const r of [5,11])for(let i=0;i<8;i++){
+        const a=i*Math.PI/4;
+        pointer.set(center.x+2*r*Math.cos(a)/box.width,center.y+2*r*Math.sin(a)/box.height);
+        raycaster.setFromCamera(pointer,camera);
+        if(catalog.hit(raycaster.intersectObject(model.group,true)))return null;
+      }
+      return null;
+    }
     for (const hit of hits) {
       let obj = hit.object;
       while (obj) {

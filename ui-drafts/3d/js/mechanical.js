@@ -1,3 +1,4 @@
+import {rotor} from './rotors.js';
 import {catback} from './dna.js';
 import { GLTFLoader } from '../vendor/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from '../vendor/meshopt.js';
@@ -35,6 +36,7 @@ export function install(THREE, model, inner, hubs, callouts, replaced) {
     const name = node.name;
     let system = ({1:'suspension',2:'suspension',3:'brakes',4:'drivetrain',5:'wheels',7:'engine',8:'drivetrain',9:'fuel'})[stage];
     const num=Number(meta.team_id.split('-')[1]);
+    if(stage===1 && num<=2)rotor(node,num===1);
     if (stage === 1 && (num<=4 || (num>=107 && num<=108) || (num>=111 && num<=180))) system='brakes';
     if (stage===7 && num>=608 && num<=645) system='exhaust';
     let category = system;
