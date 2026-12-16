@@ -147,6 +147,13 @@ async function enter(){
  function settings(){
   panel('Settings');
   el(dlg,'p',user.displayName+' · '+(server?user.role==='administrator'?'Administrator':'Crew':'Preview only'),'eyebrow');
+  if(!server){
+   const adminView=user.role==='administrator';
+   btn(dlg,adminView?'Switch to crew preview':'Switch to admin preview',()=>{
+    sessionStorage.setItem('dm.nextPreview',adminView?'race_day':'administrator');
+    location.reload();
+   },'action');
+  }
   btn(dlg,'Race calendar',calendar,'wide');
   if(user.role==='administrator')btn(dlg,'Admin panel',admin,'action');
   el(dlg,'h3','On this device');
@@ -204,7 +211,24 @@ async function start(){
   try{user=(await api('me')).user;await enter();return}
   catch{sessionStorage.removeItem('dm.session');token=''}
  }
- const f=el(entry,'form');input(f,'Username','username');input(f,'Password','password','password','',256);
+ const f=el(entry,'form');
+ const name=input(f,'Username','username');
+ name.autocapitalize='none';name.spellcheck=false;
+ const password=input(f,'Password','password','password','',256);
+ if(server){
+  const wrap=el(f,'div','','reveal');
+  wrap.append(password.parentElement);
+  const show=btn(wrap,'Show',()=>{
+   const hidden=password.type==='password';
+   password.type=hidden?'text':'password';
+   show.textContent=hidden?'Hide':'Show';
+   show.setAttribute('aria-label',hidden?'Hide password':'Show password');
+  });
+  show.setAttribute('aria-label','Show password');
+  document.addEventListener('visibilitychange',()=>{
+   if(document.hidden&&password.type==='text')show.click();
+  });
+ }
  if(!server){
   // Hosted demo has no authentication endpoint. Keep credentials off this page.
   f.onsubmit=e=>e.preventDefault();
@@ -215,8 +239,9 @@ async function start(){
    user={displayName:role==='administrator'?'Admin':'Crew',role};
    enter();
   };
-  if(sessionStorage.getItem('dm.resumeAdmin')==='1'){
-   sessionStorage.removeItem('dm.resumeAdmin');demo('administrator');return;
+  const next=sessionStorage.getItem('dm.nextPreview');
+  if(['race_day','administrator'].includes(next)){
+   sessionStorage.removeItem('dm.nextPreview');demo(next);return;
   }
   const preview=el(entry,'div');preview.hidden=true;
   const toggle=btn(entry,'Team preview',()=>{
