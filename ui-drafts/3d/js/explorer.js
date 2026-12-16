@@ -1,3 +1,4 @@
+import {clusters,sections,joints,sectionOf} from './focus.js';
 import {numbers,names,parents} from './catalog.js';
 import {orders,element,vendor} from './orders.js';
 import * as T from 'three';
@@ -34,7 +35,7 @@ function identify(o){
  else if(stage===9){system='Fuel';family=/electric pump/i.test(label)?'Pumps':/tank|strap|protector|filler/i.test(label)?'Tank & straps':'Module components'}
  else if(stage===10){system='Roll cage';family=/plate/i.test(label)?'Landing plates':'Tubes'}
  if(!system)throw Error('Unmapped '+id);
- return {id,system,family,corner,label,ref:m.ref||m.reference||''};
+ return {id,system,family,corner,label,section:m.section,joint:m.joint,side:m.side,hardware:m.family,ref:m.ref||m.reference||''};
 }
 export function explorer(root,move){
  const host=document.querySelector('#systems'),panel=document.querySelector('#overview'),heading=panel.querySelector('h2'),hint=panel.querySelector('p');
@@ -67,6 +68,20 @@ export function explorer(root,move){
   const unknown=r.title.replace(/^(LH|RH|L|R|S) /,'').replace(/[- ]?\d+$/,'');
   r.key=r.pn||'review/'+r.system+'/'+r.family+'/'+unknown;
  }
+ // Small brake hardware stays attached to its caliper in the viewer.
+ for(const r of all){
+  if(r.system==='Brakes'&& !['Rotors','Brake pads','Pad hardware','Dust shields','Mounting bolts','Calipers'].includes(r.family)){
+   const housing=all.find(h=>h.corner===r.corner&&h.family==='Calipers'&&h.pn);
+   if(housing){r.family='Calipers';r.pn=housing.pn;r.key=housing.key;r.title=housing.title}
+  }
+ }
+ let section=0,position=0,groups=[],focus=new Set(),wideshot=false,targets=[];
+ const hasCorners=()=>system==='Brakes'||system==='Wheels & tires';
+ function openSystem(sys,r){
+  system=sys;family=id='';corner=hasCorners()?r?.corner||'LF':'';
+  section=position=0;wideshot=false;
+  change(r);
+ }
  // One SKU belongs to one menu section per system, even if it spans several meshes.
  const familyBySKU=new Map();
  for(const r of all){
@@ -79,10 +94,11 @@ export function explorer(root,move){
  let system='',family='',corner='',id='',motion=null,chosen=[],box=null;
  const matches=r=>r.system===system&&(!corner||r.corner===corner)&&(!family||r.family===family)&&(!id||r.key===id);
  const unique=rows=>[...new Map(rows.map(r=>[r.key,r])).values()];
- function choose(g,key=''){
+ function choose(g,key='',source){
+  position=section=0;wideshot=false;
   family=g;id=key;
   const rows=unique(all.filter(matches));if(!id&&rows.length===1)id=rows[0].key;
-  change();
+  change(source);
  }
  function button(text,fn,cls='check-row',count){
   const b=document.createElement('button');b.className=cls;b.textContent=text;b.onclick=fn;
@@ -92,6 +108,8 @@ export function explorer(root,move){
  function hasSiblings(){return unique(all.filter(r=>r.system===system&&r.family===family&&(!corner||r.corner===corner))).length>1}
  function back(){
   if(panel.querySelector('dialog[open]'))return;
+  position=0;wideshot=false;
+  if(section){section=0;change();return}
   if(id&&hasSiblings())id='';
   else if(family){id='';family=''}
   else {system='';corner=''}
@@ -100,25 +118,72 @@ export function explorer(root,move){
  function render(){
   host.replaceChildren();panel.scrollTop=0;
   const selected=chosen[0];
-  heading.textContent=id?selected.title:family||system||'Vehicle systems';
-  hint.textContent=!system?'Choose a system or tap the car.':id?'':system;
+  heading.textContent=section?sections[section]:id?selected.title:family||system||'Vehicle systems';
+  hint.textContent=!system?'Tap a system or select it on the car.':id?'':system;
   hint.hidden=!!id||!family&&!!system;
   if(!system){
-   for(const sys of systems)if(all.some(r=>r.system===sys))button(sys,()=>{system=sys;change()},'check-row sys');
+   for(const sys of systems)if(all.some(r=>r.system===sys))button(sys,()=>openSystem(sys),'check-row sys');
    return;
   }
-  button('‹ '+(id&&hasSiblings()?family:family?system:'All systems'),back,'return');
-  if(system==='Brakes'||system==='Wheels & tires'){
+  button('‹ '+(section?'DNA cat-back':id&&hasSiblings()?family:family?system:'All systems'),back,'return');
+  if(hasCorners()){
    const row=element('div',host,'','corners');
-   for(const c of ['','LF','RF','LR','RR']){
-    const btn=button(c||'All',()=>{corner=c;if(family)choose(family);else change()},'corner');
+   for(const c of ['LF','RF','LR','RR','']){
+    const btn=button(c||'All',()=>{corner=c;position=0;if(family)choose(family);else change()},'corner');
     btn.disabled=!all.some(r=>r.system===system&&(!family||r.family===family)&&(!c||r.corner===c));
     btn.setAttribute('aria-pressed',String(c===corner));row.append(btn);
    }
   }
+  if(groups.length>1){
+   const nav=element('div',host,'','focusNav');
+   const step=n=>{position=(position+n+groups.length)%groups.length;wideshot=false;change()};
+   nav.append(button('‹',()=>step(-1),'step'));nav.firstChild.ariaLabel='Previous location';
+   const r=groups[position][0];
+   const label=section>=5?joints[r.joint-1]+' · '+r.side:section?r.side+' side':'Location '+(position+1)+' of '+groups.length;
+   element('span',nav,wideshot?'All locations':label);
+   nav.append(button('›',()=>step(1),'step'));nav.lastChild.ariaLabel='Next location';
+   nav.append(button(wideshot?'Close-up':'Show all',()=>{wideshot=!wideshot;change()},'focusMode'));
+  }
   if(!family){
-   const groups=[...new Set(chosen.map(r=>r.family))].sort((a,b)=>a==='Brake pads'||a==='DNA cat-back'?-1:b==='Brake pads'||b==='DNA cat-back'?1:a.localeCompare(b));
-   for(const g of groups)button(g,()=>choose(g),'check-row sys');
+   const families=[...new Set(chosen.map(r=>r.family))].sort((a,b)=>a.localeCompare(b));
+   const primary=system==='Brakes'?['Brake pads','Rotors','Calipers','Pad hardware']:system==='Exhaust'?['DNA cat-back','Manifolds & hardware','Front connections']:families.filter(f=>!/bolt|nut|hardware|fastener|shield|gasket|seal|clamp|washer|cap|clip|stud/i.test(f));
+   const main=primary.filter(g=>families.includes(g)).slice(0,6);
+   const rest=families.filter(g=>!main.includes(g));
+   const list=g=>button(g,()=>choose(g),'check-row sys');
+   main.forEach(list);
+   if(rest.length&&main.length){
+    const extra=element('details',host,'','secondary');
+    element('summary',extra,'More parts');
+    for(const g of rest)extra.append(list(g));
+   }else rest.forEach(list);
+  }else if(id===dna){
+   if(section>=5){
+    const gasket=section===5;
+    element('p',host,gasket?'8 two-bolt gaskets shown · 1 per flange joint.':'16 bolts and 16 nuts shown · 2 pairs per joint.','refs');
+    element('strong',host,'Included with the DNA kit','hardware-title');
+    element('p',host,'No separate DNA number verified. Confirm sizing before ordering loose hardware.','refs');
+    const refs=element('details',host,'','secondary');
+    element('summary',refs,'Factory references only');
+    element('p',refs,gasket?'Nissan 20692-1E810, 20691-0P600 and 20692-65J00 are stock exhaust gaskets. DNA flange fit is unverified.':'Nissan 20606-AF400 and 20606-5L70A are stock special bolts. DNA flange fit is unverified.','refs');
+    const link=element('a',refs,'Nissan exhaust diagram','supplier');
+    link.href='https://www.nissanpartsdeal.com/parts-list/2003-nissan-350z/exhaust_cooling/exhaust_tube_muffler.html';link.target='_blank';link.rel='noopener';
+    vendor(host,dna);
+   }else if(section){
+    element('p',host,'Section '+section+' of 4 · supplied with the complete kit.','refs');
+    const row=element('div',host,'','corners');
+    for(let n=1;n<=4;n++){
+     const b=button('0'+n,()=>viewSection(n),'corner');b.setAttribute('aria-pressed',String(n===section));b.ariaLabel=sections[n];row.append(b);
+    }
+    button('Gaskets',()=>viewSection(5),'check-row sys');button('Bolts & nuts',()=>viewSection(6),'check-row sys');
+   }else{
+    element('strong',host,dna,'pn');
+    const grid=element('div',host,'','sectionGrid');
+    sections.slice(1).forEach((name,i)=>{
+     const b=button(name,()=>viewSection(i+1),'blockPart');grid.append(b);
+     b.prepend(element('small',document.createDocumentFragment(),i<4?'0'+(i+1):'HARDWARE'));
+    });
+    button('Add complete kit to list',()=>add(dna),'primary');vendor(host,dna);
+   }
   }else if(id){
    const p=selected.pn;
    if(p){
@@ -137,15 +202,37 @@ export function explorer(root,move){
   }
  }
  const ghost=new T.MeshStandardMaterial({color:0x7c8794,roughness:.7,transparent:true,opacity:.062,depthWrite:false,side:T.FrontSide});
- function change(){
-  chosen=all.filter(matches);
-  box=system?new T.Box3():null;for(const r of chosen)box.union(r.box);
+ function viewSection(n,source){section=n;position=0;wideshot=false;change(source)}
+ function change(source){
+  chosen=all.filter(r=>matches(r)&&(!section||sectionOf(r)===section));
+  groups=[];
+  if(section){
+   const map=new Map();
+   for(const r of chosen){
+    const k=section>=5?r.joint+r.side:r.side;
+    if(!map.has(k))map.set(k,[]);
+    map.get(k).push(r);
+   }
+   groups=[...map.values()];
+  }else if(!hasCorners()&&chosen.length>1&&id!==dna){
+   groups=clusters(chosen).sort((a,b)=>b.length-a.length);
+  }
+  if(source)position=groups.findIndex(g=>g.includes(source));
+  if(position<0||position>=groups.length)position=0;
+  focus=new Set(groups.length>1&&!wideshot?groups[position]:chosen);
+  box=system?new T.Box3():null;for(const r of focus)box.union(r.box);
+  targets=[];
+  const isolated=groups.length>1&&!wideshot;
   const fades=new Map();
   for(const d of draw){
    const {o,record:r,original:mat}=d;
-   const live=r&&matches(r),other=!id&&r&&r.system===system&&(!corner||r.corner===corner);
+   const live=r&&focus.has(r),other=!isolated&&!id&&family&&r&&r.system===system&&(!corner||r.corner===corner);
+   if(r&&(!system||live))targets.push(o);
    d.to=!system||live?1:other ? .062 : 0;
-   d.from=d.alpha??1;d.alpha=d.from;
+   d.from=d.alpha??1;
+   // Do not turn thousands of opaque pieces into overlapping transparent surfaces.
+   if(r&&(d.to===0||d.to===1&&d.from===0))d.from=d.to;
+   d.alpha=d.from;
    d.final=d.to===1?mat:ghost;
    o.visible=d.from>0||d.to>0;o.renderOrder=live?0:d.order;
    if(!o.visible||d.from===d.to){o.material=d.final;d.temp=null;continue}
@@ -156,7 +243,7 @@ export function explorer(root,move){
    d.temp=fades.get(key);o.material=d.temp;
   }
   motion?.forEach(m=>m.dispose());motion=fades;
-  render();move(box,corner,system);
+  render();move(box,corner,section===6?'Bolt':section===5?'Joint':system);
  }
  function animate(t){
   if(!motion)return;
@@ -171,7 +258,7 @@ export function explorer(root,move){
   if(t>=1){motion.forEach(m=>m.dispose());motion=null}
  }
  function reset(){
-  system=family=corner=id='';box=null;
+  system=family=corner=id='';box=null;position=section=0;groups=[];wideshot=false;targets=draw.filter(d=>d.record).map(d=>d.o);
   for(const d of draw){d.o.visible=true;d.o.material=d.original;d.o.renderOrder=d.order;d.alpha=1;d.temp=null}
   motion?.forEach(m=>m.dispose());motion=null;render();
  }
@@ -179,13 +266,15 @@ export function explorer(root,move){
   for(const h of hits){
    const r=byMesh.get(h.object);
    if(!r||!h.object.visible||(system&&!matches(r)))continue;
-   if(!system)system=r.system;
-   else if(!family){corner=r.corner||corner;choose(r.family);return true}
-   else id=r.key;
-   change();return true;
+   if(!system){openSystem(r.system,r);return true}
+   else if(!family){corner=r.corner||corner;choose(r.family,'',r);return true}
+   else if(id===dna&&!section){viewSection(sectionOf(r)||1,r);return true}
+   else {id=r.key;corner=r.corner||corner;wideshot=false}
+   change(r);return true;
   }
   return false;
  }
  render();
- return {get box(){return box},reset,hit,back,animate,all};
+ targets=draw.filter(d=>d.record).map(d=>d.o);
+ return {get targets(){return targets},get box(){return box},reset,hit,back,animate,all};
 }

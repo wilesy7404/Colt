@@ -22,3 +22,9 @@ Serve this folder via HTTP. The standalone download embeds assets for local use.
 The display groups repeated Nissan numbers within a system and the order list consolidates them globally. One click adds one service unit, regardless of how many model meshes it represents. Use the quantity controls to request multiples. The list stays in the current browser's local storage. CSV export is the shareable copy. Supplier links open separately and no orders are submitted.
 
 Catalog references are drawn from the project's Nissan 2003 and 2004 parts tables. Nissan catalog supersessions used for the brakes include 40206-CD005, 43206-CD005, D1060-CD00C, D4060-CD00B and 41129-12U26. Some codes refer to parent assemblies. A catalog entry alone does not verify applicability to this VIN. Unresolved items remain visible for inspection and cannot be added. The neutral DNA model uses the polished kit listing. The separate LINK pipes and converter estimates are outside the kit.
+
+Overview keeps installed coordinates. Location controls focus on groups separated by clear gaps in the geometry. These are visual groupings, not verified service boundaries. Brake calipers include their small internal hardware in the viewer.
+
+DNA CBE-350Z-G35-D-T2 is one order line. The four section views are paired left and right. The model illustrates eight connections including two inlets, with one gasket and two bolt/nut pairs per joint. Counts and shapes describe this model, not a verified packing list. The kit listing includes hardware and gaskets. No standalone DNA numbers or matching Nissan flange dimensions were confirmed. Stock references are for comparison only.
+https://shop.redline360.com/products/dna-exhaust-nissan-350z-g35-03-09-catback-stainless-or-burnt-tip
+https://www.nissanpartsdeal.com/parts-list/2003-nissan-350z/exhaust_cooling/exhaust_tube_muffler.html

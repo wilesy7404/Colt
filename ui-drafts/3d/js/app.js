@@ -38,7 +38,7 @@ function fly(box,corner,system){
  const {camera,controls}=sceneBits;
  cameraTurn=null;viewName='iso';paintCams();
  const center=controls.target.clone(),pos=camera.position.clone(),view={...camera.view};
- const dir=corner?new THREE.Vector3(.55,.25,corner.startsWith('L')?-1:1):system==='Exhaust'?new THREE.Vector3(-.48,-.83,1):system==='Brakes'?new THREE.Vector3(.55,.88,1):presetDirection();
+ const dir=system==='Bolt'?new THREE.Vector3(-.38,.86,.45):system==='Joint'?new THREE.Vector3(-1,.28,.42):corner?new THREE.Vector3(.55,.25,corner.startsWith('L')?-1:1):system==='Exhaust'?new THREE.Vector3(-.48,-.83,1):system==='Brakes'?new THREE.Vector3(.55,.88,1):presetDirection();
  frameCar(dir);
  flight={start:performance.now(),pos,center,view,to:camera.position.clone(),end:controls.target.clone(),targetView:{...camera.view}};
  camera.position.copy(pos);controls.target.copy(center);camera.lookAt(center);
@@ -205,13 +205,16 @@ function safeFrame(phone, open) {
 
 function modelCorners() {
   if (!sceneBits || !sceneBits.model) return CAR_CORNERS;
-  const box = catalog?.box || new THREE.Box3().setFromObject(sceneBits.model.group);
+  const box = catalog?.box || (sceneBits.fullBounds ??= new THREE.Box3().setFromObject(sceneBits.model.group));
+  if(sceneBits.fitPoints && sceneBits.boundCache===box)return sceneBits.fitPoints;
+  sceneBits.boundCache=box;
   const pts = [];
   for (const x of [box.min.x, box.max.x]) {
     for (const y of [box.min.y, box.max.y]) {
       for (const z of [box.min.z, box.max.z]) pts.push(new THREE.Vector3(x, y, z));
     }
   }
+  sceneBits.fitPoints=pts;
   return pts;
 }
 
@@ -1071,7 +1074,8 @@ async function startWebGL() {
     pointer.x = ((clientX - box.left) / box.width) * 2 - 1;
     pointer.y = -((clientY - box.top) / box.height) * 2 + 1;
     raycaster.setFromCamera(pointer, camera);
-    const hits = raycaster.intersectObject(model.group, true);
+    const targets=catalog && click?catalog.targets:null;
+    const hits = targets?raycaster.intersectObjects(targets,false):raycaster.intersectObject(model.group,true);
     if(catalog && click){
       if(catalog.hit(hits))return null;
       // Probe only on misses. Exact geometry always wins over nearby targets.
@@ -1080,7 +1084,7 @@ async function startWebGL() {
         const a=i*Math.PI/4;
         pointer.set(center.x+2*r*Math.cos(a)/box.width,center.y+2*r*Math.sin(a)/box.height);
         raycaster.setFromCamera(pointer,camera);
-        if(catalog.hit(raycaster.intersectObject(model.group,true)))return null;
+        if(catalog.hit(raycaster.intersectObjects(targets,false)))return null;
       }
       return null;
     }
@@ -1160,6 +1164,8 @@ async function startWebGL() {
 
 
     const gliding = stepFlight() || stepTurn();
+    const ratio=gliding?Math.min(1,window.devicePixelRatio||1):Math.min(2,window.devicePixelRatio||1);
+    if(renderer.getPixelRatio()!==ratio)renderer.setPixelRatio(ratio);
     if (!gliding) syncCarFrame();
     else sceneBits.free = visibleRect();
     controls.autoRotate = autoOn && !openId && !gliding && cameraPresets.allowOrbit;

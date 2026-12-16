@@ -808,3 +808,21 @@ body.no-webgl #cams { display:none }
 #systems .sys:after{margin-left:auto}
 #systems .corner{min-height:44px}
 #overview h2{line-height:1.2;overflow-wrap:anywhere}
+#overview {scroll-padding:18px}
+#overview .order-bar {float:right;margin:0 0 8px 8px}
+#overview .list-open{min-height:38px;padding:0 10px;font-size:12px;border-radius:20px}
+#overview>h2{padding-top:5px;line-height:1.28}
+#systems{clear:both}
+#systems .secondary>summary{cursor:pointer;padding:17px 0;color:#555d66;font-size:14px}
+#systems .secondary {border-bottom:1px solid #eee}
+#systems .focusNav{display:flex;align-items:center;gap:6px;margin:5px 0 15px}
+#systems .focusNav span{flex:1;text-align:center;font:600 13px/1.3 system-ui}
+#systems .step,#systems .focusMode{padding:0;border:1px solid #d5d8db;border-radius:12px;background:white;color:#24282d;cursor:pointer}
+#systems .step{font-size:24px;min-width:42px}
+#systems .focusMode{font:600 12px system-ui;padding:0 9px}
+.sectionGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:16px 0}
+#systems .blockPart{border:1px solid #dadde0;background:white;text-align:left;color:#181c21;border-radius:10px;font:600 14px system-ui;padding:12px;cursor:pointer}
+#systems .blockPart small{display:block;color:#b10b08;letter-spacing:.06em;font-size:11px;margin-bottom:5px}
+#systems .blockPart:hover,#systems .step:hover,#systems .focusMode:hover{background:#f5f6f7}
+#systems .hardware-title{font:600 16px system-ui}
+#systems .corner{min-width:0}
