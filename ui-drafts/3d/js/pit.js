@@ -52,21 +52,42 @@ function plan(mode){
  return sections;
 }
 
+// Quick mode is a filtered view of the same checklist. Both views share readings and findings.
+function essentials(groups){
+ const compact=[];
+ const pick=(name,indices)=>{const g=groups.find(x=>x.name===name);return indices.map(i=>g.items[i])};
+ compact.push({...groups[0],name:'Session',fields:groups[0].fields.filter(f=>['event','run','tech','set'].includes(f.key)),items:pick('Event & setup',[0,1])});
+ for(const g of groups.filter(g=>g.corner)){
+  compact.push({...g,fields:g.fields.slice(0,2).filter(f=>f.key.endsWith('cold')).concat(g.fields[4]),brake:g.brake.slice(0,2),items:[g.items[0],g.items[2],g.items[3]],extra:[...g.fields.slice(1,4),...g.brake.slice(2)]});
+ }
+ compact.push({name:'Walkaround',fields:[],items:[...pick('Engine & cooling',[0,1,2]),...pick('Fuel system',[2]),...pick('Brakes & clutch',[0,1]),...pick('Steering & chassis',[0])]});
+ compact.push({name:'Driver & release',fields:[],items:[...pick('Cockpit & safety',[1,3,5]),...pick('Final review',[0,1,2])]});
+ return compact;
+}
+const driverFields=[['driver','Driver name'],['weight','Suited weight · lb'],['seat','Seat / insert'],['mirrors','Mirror marks'],['belts','Harness notes'],['radio','Radio / cooling']];
+const tips=[
+ ['Before measuring','Use the same level spot, cold pressures, fuel load and driver weight. Record the fuel and driver. Straighten the wheels and settle the suspension. Repeat under the same conditions.'],
+ ['Ride height · tape measure','Measure vertically from the wheel center to a marked fender lip. Record mm and the exact mark for each corner. This tracks changes at that corner, not ground clearance.'],
+ ['Camber · gauge','Zero a camber gauge per its instructions. Reference the wheel rim, not the tire sidewall. Record signed degrees. Top tilted inward is negative.'],
+ ['Toe · alignment report','Copy individual toe for each wheel in degrees. Use positive for toe-in and negative for toe-out. Leave blank if you only have total toe or a reading in mm.'],
+ ['Corner weight · scales','Use four zeroed, level pads with the driver in gear or equivalent ballast. Record each pad in lb. Do not guess from total vehicle weight.']
+];
 export function inspections(host,onChange){
  let db={runs:modes.map(blank),history:[],mode:0},saved=true,view=null,clock;
  try{db=JSON.parse(localStorage.getItem(store))||db}catch{saved=false}
  const el=(p,tag,label='',cls='')=>{const e=document.createElement(tag);e.className=cls;e.textContent=label;p.append(e);return e};
  function button(p,label,action,cls=''){const b=el(p,'button',label,cls);b.type='button';b.onclick=action;return b}
  const records=()=>[...db.runs.map((r,m)=>({...r,m})),...db.history];
- const allFields=g=>[...g.fields,...g.brake||[],...g.setup||[]];
- let mode,run,groups,items,status,saveLabel,update;
+ const allFields=g=>[...g.fields,...g.extra||[],...g.brake||[],...g.setup||[]];
+ db.drivers??=[];
+ let full=false,mode,run,groups,items,status,saveLabel,update;
  function save(){
   try{localStorage.setItem(store,JSON.stringify(db));saved=true}catch{saved=false}
   saveLabel.textContent=saved?'Saved on this browser':'Not saved • export now';
  }
  function health(){
   const result={};
-  for(const {category,key} of items){
+  for(const {category,key} of plan(mode).flatMap(g=>g.items)){
    if(!category)continue;
    const s=run.states[key]||'open',v=s==='skip'?'open':s;
    const rank={ok:1,open:2,watch:3,fail:4};
@@ -79,6 +100,7 @@ export function inspections(host,onChange){
   for(const r of records()){
    const v=r.values;
    const row=(...data)=>lines.push([modes[r.m],r.created,v.event,v.run,...data]);
+   if(r.profile)for(const [k,label] of driverFields)if(k!=='driver'&&r.profile[k])row('Driver preset',label,r.profile[k]);
    for(const g of plan(r.m)){
     for(const f of allFields(g))if(v[f.key])row(g.name,f.label,v[f.key],f.unit);
     for(const i of g.items)row(g.name,i.label,'','',r.states[i.key]||'open',v[i.key]);
@@ -91,12 +113,14 @@ export function inspections(host,onChange){
  }
  function draw(){
   clearInterval(clock);host.replaceChildren();host.scrollTop=0;
-  mode=view?.m??db.mode;run=view||db.runs[mode];groups=plan(mode);items=groups.flatMap(g=>g.items);
+  mode=view?.m??db.mode;run=view||db.runs[mode];const complete=plan(mode),quick=mode===0&&!full&&!view;
+  groups=quick?essentials(complete):complete;items=groups.flatMap(g=>g.items);
+  const hidden=quick?complete.flatMap(g=>g.items).filter(i=>!items.includes(i)):[];
   const fast=mode===1,v=run.values;host.classList.toggle('quickStop',fast);
   const tabs=el(host,'div','','pitTabs');
   modes.forEach((label,m)=>{const b=button(tabs,label,()=>{db.mode=m;view=null;save();draw()});b.setAttribute('aria-pressed',String(mode===m))});
   const head=el(host,'div','','pitHead');
-  el(head,'h2',view?'Saved record':['Baseline inspection','Quick stop','Between sessions'][mode]);
+  el(head,'h2',view?'Saved record':[quick?'Quick pre-race':'Full pre-race','Quick stop','Between sessions'][mode]);
   const tools=el(head,'div','','pitTools');
   if(view)button(tools,'Back to current',()=>{view=null;draw()});
   else button(tools,mode?'New stop':'New baseline',()=>{
@@ -108,6 +132,10 @@ export function inspections(host,onChange){
   });
   const stamp=r=>new Date(r.created).toLocaleString([], {month:'short',day:'numeric',year:'numeric',hour:'numeric',minute:'2-digit'});
   const meta=el(host,'div','','pitMeta');el(meta,'span',stamp(run));saveLabel=el(meta,'span',view?'Read only':saved?'On this browser':'Storage unavailable');
+  if(mode===0&&!view){
+   const choices=el(host,'div','','pitTabs pitScope');
+   ['Quick','Full inspection'].forEach((name,i)=>{const b=button(choices,name,()=>{full=!!i;draw()});b.setAttribute('aria-pressed',String(full===!!i))});
+  }
   const past=el(host,'details','','pitPast');
   el(past,'summary','History & export');
   button(past,'Export all CSV',exportCSV);
@@ -128,7 +156,7 @@ export function inspections(host,onChange){
    run.updated=new Date().toISOString();
    if(mode===2&&!run.baseline)run.baseline=baseline?.created;
   }
-  el(host,'p',fast?'Follow event fueling and crew rules. Only the crew chief signals release.':mode===0?'No disassembly. Leave inaccessible readings blank and mark the check N/V. Autel wear and dial indicator runout are separate.':'Capture hot pressures and temperatures first. Recheck wear against the pre-race readings.','pitNote');
+  el(host,'p',quick?'Frequent checks only. Full inspection shares the same data.':fast?'Follow event fueling and crew rules. Only the crew chief signals release.':mode===0?'No disassembly. Leave inaccessible readings blank and mark the check N/V. Autel wear and dial indicator runout are separate.':'Capture hot pressures and temperatures first. Recheck wear against the pre-race readings.','pitNote');
   if(!fast&&baseline&&Object.keys(base).length)el(host,'p',(mode?'Pre-race':'Previous')+' · '+stamp(baseline)+' '+(base.event||''),'pitNote');
   status=el(host,'div','','pitStatus');const report=el(host,'div','','pitAlerts');
   const refs=[],comparisons=[];
@@ -144,22 +172,69 @@ export function inspections(host,onChange){
     }
    };
    comparisons.push(compare);compare();
-   i.oninput=()=>{touch();(run.times??={})[f.key]=run.updated;v[f.key]=i.value;if(f.key==='event')comparisons.forEach(cb=>cb());else compare();save();update(false)};
+   i.oninput=()=>{touch();(run.times??={})[f.key]=run.updated;v[f.key]=i.value;if(f.key==='event'||f.key.endsWith('weight'))comparisons.forEach(cb=>cb());else compare();save();update(false)};
   }
   function fields(parent,list){
    const grid=el(parent,'div','','pitGrid');
    list.forEach(f=>input(grid,f));
+  }
+  function presets(){
+   const card=el(host,'details','','pitBlock driverCard');
+   const title=el(card,'summary',mode===1?'Incoming driver':'Driver preset');
+   el(title,'b',v.driver||'Select');
+   if(!view&&db.drivers.length){
+    const select=el(card,'select');select.setAttribute('aria-label','Choose driver');
+    el(select,'option','Load a saved driver…').value='';
+    db.drivers.forEach((d,i)=>el(select,'option',d.driver).value=i);
+    select.onchange=()=>{
+     if(select.value==='')return;
+     setDriver(db.drivers[select.value]);draw();
+    };
+   }
+   function setDriver(data){
+    v.driver=data.driver;run.profile={...data};save();
+   }
+   const grid=el(card,'div','','pitGrid'),inputs={};
+   for(const [k,label] of driverFields){
+    const i=el(el(grid,'label',label),'input');
+    i.value=k==='driver'?v.driver||'':run.profile?.[k]||'';i.readOnly=!!view;
+    if(k==='weight'){i.type='number';i.min='0';i.step='any'}
+    inputs[k]=i;
+   }
+   if(view)return;
+   const msg=el(card,'p','Load a driver or save a name and optional preferences. Verify fit every swap.','pitNote');
+   button(card,'Save & use driver',()=>{
+    const data=Object.fromEntries(driverFields.map(([k])=>[k,inputs[k].value.trim()]));
+    if(!data.driver||!inputs.weight.validity.valid){msg.textContent='Enter a name and check the weight.';return}
+    const i=db.drivers.findIndex(d=>d.driver.toLowerCase()===data.driver.toLowerCase());
+    if(i>=0&&!confirm('Update the saved preset for '+data.driver+'?'))return;
+    db.drivers[i<0?db.drivers.length:i]=data;setDriver(data);draw();
+   });
+   button(card,'New driver',()=>{for(const i of Object.values(inputs))i.value='';inputs.driver.focus()});
+  }
+  presets();
+  if(mode===0){
+   const guide=el(host,'details','','pitBlock guide');
+   el(guide,'summary','How to measure setup');
+   for(const [label,tip] of tips){el(guide,'strong',label);el(guide,'p',tip,'pitNote')}
+   const result=el(guide,'p','','pitNote');
+   const recalc=()=>{
+    const w=corners.map(c=>Number(v[c+'weight']));
+    result.textContent=w.every(x=>x>0)?'Total '+w.reduce((a,b)=>a+b,0).toFixed(1)+' lb · RF + LR crossweight '+(100*(w[1]+w[2])/w.reduce((a,b)=>a+b,0)).toFixed(1)+'%':'Enter all four weights to see total and crossweight.';
+   };
+   recalc();comparisons.push(recalc);
   }
   for(const [index,g] of groups.entries()){
    const card=el(host,'details','','pitBlock');card.open=fast?!!g.items.length:index===0;
    const title=el(card,'summary');el(title,'span',g.name);const badge=el(title,'b');refs.push({g,badge,card});
    if(g.role)el(card,'small',g.role,'pitRole');
    if(g.corner)el(card,'h4','Wheel & tire');
-   if(g.fields.length)fields(card,g.fields);
+   if(g.fields.length)fields(card,g.fields.filter(f=>f.key!=='driver'));
    if(g.brake){el(card,'h4','Brakes');fields(card,g.brake)}
-   if(g.setup){const setup=el(card,'details');el(setup,'summary','Setup readings');fields(setup,g.setup)}
+   if(g.extra){const d=el(card,'details');el(d,'summary','Tread & rotor readings');fields(d,g.extra)}
+   if(g.setup){const setup=el(card,'details');el(setup,'summary','Setup readings');fields(setup,g.setup);el(setup,'p',tips[1][1],'pitNote')}
    for(const item of g.items){
-    const line=el(card,'div','','pitLine'),k=item.key;
+    const line=el(card,'div','','pitLine'),k=item.key;line.dataset.check=k;
     el(line,'span',item.label);
     const choices=el(line,'div','','pitChoices');
     const note=el(line,'input');note.placeholder='Finding / corrective action';note.setAttribute('aria-label',item.label+' notes');note.value=v[k]||'';note.readOnly=!!view;note.oninput=()=>{v[k]=note.value;save()};
@@ -174,15 +249,17 @@ export function inspections(host,onChange){
     }
     refresh();
    }
-   if(!fast||!g.items.length)input(card,text(g.name,'Notes'));
+   if(!quick&&(!fast||!g.items.length))input(card,text(g.name,'Notes'));
   }
   update=paint=>{
    const count=(list,s)=>list.filter(i=>run.states[i.key]===s).length;
    const open=items.filter(i=>!run.states[i.key]).length;
-   const holds=count(items,'fail'),watch=count(items,'watch'),skip=count(items,'skip');
+   const holds=count([...items,...hidden],'fail'),watch=count([...items,...hidden],'watch'),skip=count(items,'skip');
    status.dataset.level=holds?'fail':watch||skip?'watch':'open';
    status.textContent=[open+' open',count(items,'ok')+' done',holds+' hold',!fast&&watch+' watch',!fast&&skip+' N/V'].filter(Boolean).join(' · ');
    report.replaceChildren();
+   for(const i of hidden)if(['watch','fail'].includes(run.states[i.key]))button(report,(run.states[i.key]==='fail'?'Hold':'Watch')+' · '+i.key,()=>{full=true;draw();const b=[...host.querySelectorAll('.pitLine')].find(x=>x.dataset.check===i.key);if(b){b.closest('details').open=true;b.scrollIntoView({block:'center'})}});
+
    for(const {g,badge,card} of refs){
     const done=g.items.filter(i=>run.states[i.key]).length;
     const readings=allFields(g).filter(f=>v[f.key]).length;

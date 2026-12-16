@@ -906,3 +906,9 @@ body.no-webgl #cams { display:none }
  .pitTabs{top:-5px}
  .pitStatus{top:64px}
 }
+#checklist .pitScope{position:static;padding:7px 0 0}
+#checklist .driverCard select{display:block;width:100%;padding:10px;min-height:48px;background:white;border:1px solid var(--rule);border-radius:10px;font:16px system-ui;margin-bottom:10px}
+#checklist .driverCard button:first-of-type{background:#191c22;color:white;margin-right:5px}
+.driverCard summary b{max-width:45%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#checklist .guide strong{display:block;margin-top:10px}
+#checklist .guide p{font-size:14px;margin:4px 0 12px}
