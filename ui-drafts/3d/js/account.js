@@ -117,7 +117,7 @@ async function enter(){
    el(row,'h3',event.name);
    el(row,'p',displayDate(event.startsOn)+(event.endsOn&&event.endsOn!==event.startsOn?' – '+displayDate(event.endsOn):''),'fine');
    if(active)btn(row,'Open checks',()=>{dlg.close();window.dispatchEvent(new CustomEvent('open-race',{detail:event.id}))},'action');
-   if(canEdit&&!server){
+   if(canEdit){
     const edit=el(row,'details');el(edit,'summary','Change dates');datesForm(edit,event);
     btn(edit,'Remove from calendar',async()=>{
      if(!confirm('Remove these dates? Saved inspections will remain.'))return;

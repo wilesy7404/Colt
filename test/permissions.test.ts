@@ -295,6 +295,7 @@ const ROUTE_ACCESS: {
   { method: 'POST', pathname: '/api/sessions', access: 'crew' },
   { method: 'POST', pathname: '/api/sessions/:id/corrections', access: 'admin', action: 'session_correction_rejected', entityType: 'session', entity: 'id' },
   { method: 'POST', pathname: '/api/dashboard', access: 'admin', action: 'dashboard_rejected', entityType: 'dashboard', entity: 'team' },
+  { method: 'POST', pathname: '/api/events/:id/dates', access:'admin', action:'event_dates_rejected', entityType:'event', entity:'id' },
   { method: 'POST', pathname: '/api/events', access: 'admin', action: 'event_create_rejected', entityType: 'event', entity: 'events' },
   { method: 'POST', pathname: '/api/defects', access: 'crew' },
   { method: 'POST', pathname: '/api/defects/:id/resolve', access: 'admin', action: 'defect_resolve_rejected', entityType: 'defect', entity: 'id' },

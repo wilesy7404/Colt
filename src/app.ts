@@ -72,7 +72,7 @@ import {
   type MeasurementSpec,
 } from './maintenance.ts';
 import { correctUsageSession } from './usage.ts';
-import { many, one } from './db.ts';
+import { many, one, withTransaction } from './db.ts';
 import {
   asObject,
   nonNegative,
@@ -694,6 +694,22 @@ export function buildRoutes(): Route[] {
         ),
       });
     }, { action: 'event_create_rejected', entityType: 'event', entity: 'events', message: 'Only an administrator can configure events.' }),
+    route('POST', '/api/events/:id/dates', ({db,res,user,params,body}) => {
+      const actor=rejectUnlessAdmin(db,user,'event_dates_rejected','event',params.id,'Only admins can adjust the calendar.');
+      const input=asObject(body);
+      const valid=(s:unknown):s is string=>typeof s==='string' && /^\d{4}-\d{2}-\d{2}$/.test(s) &&
+        Number.isFinite(Date.parse(s)) && new Date(s).toISOString().slice(0,10)===s;
+      const start=input.startsOn,end=input.endsOn;
+      if(!(start===null&&end===null)&&!(valid(start)&&valid(end)&&start<=end))
+        throw new AppError(400,'Enter a valid date range.', 'validation');
+      withTransaction(db,()=>{
+        const before=db.one('SELECT starts_on, ends_on FROM events WHERE id=?',[params.id]);
+        if(!before)throw new AppError(404,'Event not found.','not_found');
+        db.run('UPDATE events SET starts_on=?,ends_on=?,updated_at=? WHERE id=?',[start,end,new Date().toISOString(),params.id]);
+        audit(db,{actorUserId:actor.id,action:'event_dates_changed',entityType:'event',entityId:params.id,before,after:{startsOn:start,endsOn:end}});
+      });
+      send(res,200,{ok:true});
+    },{action:'event_dates_rejected',entityType:'event',entity:'id',rejectBeforeBody:true}),
     route('GET', '/api/defects', ({ db, res, user }) => {
       requireUser(user);
       send(res, 200, { defects: camelize(listDefects(db)) });
