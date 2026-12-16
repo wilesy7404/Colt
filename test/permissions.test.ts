@@ -294,6 +294,7 @@ const ROUTE_ACCESS: {
   { method: 'POST', pathname: '/api/inspections/:id/resolve', access: 'admin', action: 'inspection_resolve_rejected', entityType: 'inspection', entity: 'id' },
   { method: 'POST', pathname: '/api/sessions', access: 'crew' },
   { method: 'POST', pathname: '/api/sessions/:id/corrections', access: 'admin', action: 'session_correction_rejected', entityType: 'session', entity: 'id' },
+  { method: 'POST', pathname: '/api/dashboard', access: 'admin', action: 'dashboard_rejected', entityType: 'dashboard', entity: 'team' },
   { method: 'POST', pathname: '/api/events', access: 'admin', action: 'event_create_rejected', entityType: 'event', entity: 'events' },
   { method: 'POST', pathname: '/api/defects', access: 'crew' },
   { method: 'POST', pathname: '/api/defects/:id/resolve', access: 'admin', action: 'defect_resolve_rejected', entityType: 'defect', entity: 'id' },
@@ -978,5 +979,17 @@ test('a stud install is refused until an administrator approves the catalog item
     const committed = await api(base, adminToken, 'POST', `/api/maintenance-transactions/${draft.body.transaction.id}/commit`);
     assert.equal(committed.status, 200);
     assert.equal(committed.body.transaction.status, 'committed');
+  });
+});
+
+test('dashboard revisions are protected and readable by the team', async () => {
+  await withServer(async ({base}) => {
+    const admin=await login(base,'admin'),crew=await login(base,'crew');
+    const data={team:'DM',car:'350Z',brief:'Garage 4',checks:['Check radio']};
+    assert.equal((await fetch(base+'/api/dashboard')).status,401);
+    assert.equal((await api(base,admin,'POST','/api/dashboard',data)).status,200);
+    assert.equal((await api(base,crew,'POST','/api/dashboard',{...data,team:'X'})).status,403);
+    assert.deepEqual((await api(base,crew,'GET','/api/dashboard')).body,data);
+    assert.equal((await fetch(base+'/race/')).status,200);
   });
 });

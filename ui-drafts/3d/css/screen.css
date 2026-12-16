@@ -912,3 +912,28 @@ body.no-webgl #cams { display:none }
 .driverCard summary b{max-width:45%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 #checklist .guide strong{display:block;margin-top:10px}
 #checklist .guide p{font-size:14px;margin:4px 0 12px}
+
+body.locked>.shell,body.locked>.bar{display:none}
+#signIn{display:grid;place-items:center;background:#15181d;height:100dvh;overflow:auto;padding:20px}
+#signIn section,#account{width:min(410px,100%);padding:26px;background:white;color:#16191f;border:0;border-radius:18px;font:15px/1.45 system-ui}
+#signIn img{width:168px;margin:8px 0 28px}
+#signIn h1,#account h2{letter-spacing:-.04em;margin:4px 0 16px}
+#account{margin:auto;max-width:94vw;max-height:90dvh;overflow:auto;overscroll-behavior:contain}
+#account::backdrop{background:#10162088}
+#account .accountTop,.toggle{display:flex;align-items:center;justify-content:space-between}
+:is(#account,#signIn) .eyebrow{font:700 12px system-ui;color:#ae1019;text-transform:uppercase;letter-spacing:.06em}
+:is(#account,#signIn) label{display:block;font-weight:600;font-size:14px;margin:12px 0}
+:is(#account,#signIn) :is(input:not([type=checkbox]),textarea,select){display:block;border:1px solid #d1d6dc;border-radius:10px;font:16px system-ui;padding:12px;width:100%;margin-top:4px;color:#191d23;background:#fafbfd}
+#account .toggle{display:flex;min-height:44px}
+#account input[type=checkbox]{width:24px;height:24px}
+:is(#account,#signIn) button,#settings{font:650 14px system-ui;min-height:44px;border:1px solid #ddd;border-radius:10px;padding:9px 12px;color:#181c22;background:white;cursor:pointer}
+:is(#account,#signIn) .action{background:#181c22;color:white;min-height:50px;width:100%;margin:8px 0}
+:is(#account,#signIn) .wide{width:100%}
+:is(#account,#signIn) .fine{font:14px/1.5 system-ui;color:#535d69}
+.notice{color:#a70b18;font-size:14px}
+#account summary{cursor:pointer;padding:14px 0;font-weight:650}
+#settings{margin-left:6px}
+#mode-note{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.teamBrief{padding:12px;border-left:3px solid #bd101a;background:#f6f7fa;white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.4 system-ui}
+body.largeTargets :is(#checklist,#systems,#account) button{min-height:58px}
+@media(max-width:900px){#mode-note{display:none}#settings{margin-left:auto}}

@@ -168,6 +168,26 @@ export function createApp(db: Store): http.Server {
 
 export function buildRoutes(): Route[] {
   return [
+    route('GET', '/api/dashboard', ({ db, res, user }) => {
+      requireUser(user);
+      const latest = db.one<{after_json:string}>(
+        "SELECT after_json FROM audit_records WHERE action='dashboard_saved' AND entity_type='dashboard' ORDER BY created_at DESC, rowid DESC LIMIT 1"
+      );
+      send(res, 200, latest ? JSON.parse(latest.after_json) : { team:'DM Racing', car:'350Z', brief:'', checks:[] });
+    }),
+    route('POST', '/api/dashboard', ({ db, res, user, body }) => {
+      const actor = rejectUnlessAdmin(db,user,'dashboard_rejected','dashboard','team','Only admins can edit team settings.');
+      const input=asObject(body);
+      const team=reqString(input,'team'), car=reqString(input,'car'), brief=optString(input,'brief')||'';
+      const checks=input.checks;
+      if(team.length>48||car.length>32||brief.length>300||!Array.isArray(checks)||checks.length>12||
+        checks.some(v=>typeof v!=='string'||!v.trim()||v.length>100)){
+        throw new AppError(400,'Use up to 12 checklist lines, 100 characters each.','validation');
+      }
+      const settings={team,car,brief,checks:[...new Set(checks.map(v=>v.trim()))]};
+      audit(db,{actorUserId:actor.id,action:'dashboard_saved',entityType:'dashboard',entityId:'team',after:settings});
+      send(res,200,settings);
+    }, {action:'dashboard_rejected',entityType:'dashboard',entity:'team',rejectBeforeBody:true}),
     route('GET', '/api/health', ({ res }) => {
       send(res, 200, {
         ok: true,
@@ -1097,7 +1117,9 @@ function camelize(value: unknown): unknown {
 }
 
 function serveStatic(pathname: string, res: http.ServerResponse): void {
-  const base = publicDir;
+  const race = pathname.startsWith('/race/');
+  const base = race ? path.join(rootDir, 'ui-drafts', '3d') : publicDir;
+  if (race) pathname = pathname.slice(5);
   const relative = pathname.replace(/^\//, '');
   const requested = relative === '' ? 'index.html' : relative;
   const full = path.normalize(path.join(base, requested));

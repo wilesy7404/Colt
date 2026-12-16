@@ -1,4 +1,4 @@
-const key='dm.z33.parts.v1';
+const key='dm.z33.parts.v1'+(window.raceScope||'');
 const direct={
  'D1060-CD00C':'https://parts.nissanusa.com/parts/nissan-disc-brake-pad-set-d1060cd00c',
  'D4060-CD00B':'https://parts.nissanusa.com/parts/nissan-disc-brake-pad-set-d4060cd00b',

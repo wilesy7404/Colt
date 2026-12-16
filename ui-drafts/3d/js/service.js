@@ -9,7 +9,7 @@ const fluids={
  Steering:[['Power steering fluid','Confirm the team fill.']],
  Fuel:[['Race fuel','Confirm fuel type with the team.']]
 };
-const key='dm.z33.track.history.v1';
+const key='dm.z33.track.history.v1'+(window.raceScope||'');
 function read(){const rows=JSON.parse(localStorage.getItem(key)||'[]');return rows.sort((a,b)=>b.date.localeCompare(a.date))}
 function historyRows(){return [...read(),...measuredHistory()].sort((a,b)=>b.date.localeCompare(a.date))}
 function btn(host,title,fn){
