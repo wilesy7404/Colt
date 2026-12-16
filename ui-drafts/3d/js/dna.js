@@ -75,8 +75,7 @@ export function catback(T, parent, tipOD=88.9) {
   side=s<0?'LH':'RH';
   const a=[-350,82,255*s],b=[-705,-141,258*s];
   const down=pipe('front pipe','Front pipes',[a,[-425,30,256*s],[-595,-80,258*s],b,[-775,-150,258*s],[-850,-150,258*s]],28);
-  const cat=shell('converter','Converters',a,b,[[66,28],[80,30],[116,53],[124,56],[130,55],[302,55],[306,56],[314,54],[351,30],[360,28]]);
-  for(const obj of [down,cat]){
+  for(const obj of [down]){
    obj.userData.team_id='LINK-'+obj.userData.team_id.slice(4);
    obj.userData.reference='Estimated connection · upstream of kit';
   }

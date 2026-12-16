@@ -1198,34 +1198,6 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
 
   const replaced = inner.children.filter(o => !/^part-(coolant|brake-fluid|oil)$/.test(o.name));
   const wingMat = solidMaterial(THREE, 0x4a4a48, 0.4, 0.45);
-  const wingX = rearX - 0.45;
-  for (const z of [0.32, -0.32]) {
-    const upright = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.28, 0.015), wingMat);
-    upright.position.set(wingX, 1.02, z);
-    upright.raycast = () => {};
-    inner.add(upright);
-  }
-  const wing = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.015, 1.15), wingMat);
-  wing.position.set(wingX - 0.02, 1.16, 0);
-  wing.raycast = () => {};
-  inner.add(wing);
-  const lip = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.03, 1.05), wingMat);
-  lip.position.set(wingX + 0.28, 0.95, 0);
-  lip.raycast = () => {};
-  inner.add(lip);
-  for (const z of [0.28, -0.28]) {
-    const lamp = new THREE.Mesh(
-      new THREE.BoxGeometry(0.04, 0.08, 0.28),
-      new THREE.MeshStandardMaterial({ color: 0x2a0505, roughness: 0.2, transparent: true, opacity: 0.72 }),
-    );
-    lamp.position.set(rearX - 0.48, 0.78, z < 0 ? -0.62 : 0.62);
-    lamp.raycast = () => {};
-    inner.add(lamp);
-  }
-  const hoodVent = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.04, 0.18), wingMat);
-  hoodVent.position.set(frontX + 0.35, 0.86, 0);
-  hoodVent.raycast = () => {};
-  inner.add(hoodVent);
   const exhaust = addCatback(THREE, inner, materials);
   exhaust.visible = false;
   root.updateMatrixWorld(true);
@@ -1259,20 +1231,6 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
   seat.raycast = () => {};
   inner.add(seat);
 
-  const killPos = new THREE.Vector3(rearX - 0.55, 0.72, -0.55);
-  const firePos = new THREE.Vector3(rearX - 0.55, 0.6, -0.38);
-  for (const [part, pos, color] of [['kill', killPos, 0xc41212], ['fire', firePos, 0xe10600]]) {
-    const marker = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.02, 12), solidMaterial(THREE, color, 0.1, 0.4));
-    marker.name = `part-${part}`;
-    marker.rotation.x = Math.PI / 2;
-    marker.position.copy(pos);
-    marker.userData.inner = true;
-    marker.userData.part = part;
-    marker.userData.solidMat = marker.material;
-    marker.userData.hotMat = materials.hot;
-    addOutline(THREE, marker);
-    inner.add(marker);
-  }
   const hookMat = solidMaterial(THREE, 0x8a8a86, 0.45, 0.35);
   const towFront = new THREE.Mesh(new THREE.TorusGeometry(0.05, 0.012, 8, 16), hookMat);
   towFront.name = 'part-tow-front';
@@ -1295,7 +1253,7 @@ export function dressGhost(THREE, root, anchorDoc, options = {}) {
   addOutline(THREE, towRear);
   inner.add(towRear);
 
-  if (options.pack) applyLiveryPack(THREE, inner, options.pack);
+  if (options.pack && !options.mechanical) applyLiveryPack(THREE, inner, options.pack);
 
   const tags = {};
   const zones = [];

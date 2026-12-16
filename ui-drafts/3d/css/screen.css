@@ -826,3 +826,13 @@ body.no-webgl #cams { display:none }
 #systems .blockPart:hover,#systems .step:hover,#systems .focusMode:hover{background:#f5f6f7}
 #systems .hardware-title{font:600 16px system-ui}
 #systems .corner{min-width:0}
+#systems .fluidMenu{border-bottom:1px solid #dce1e6;margin:0 0 6px}
+#systems .fluidMenu>summary{font-weight:650;cursor:pointer;padding:14px 0}
+.service{margin:14px 0;padding:12px 14px;background:#f4f6f8;border-radius:12px;font:14px/1.45 system-ui;color:#1b222c}
+.service p{margin:6px 0;color:#485567;overflow-wrap:anywhere}
+.service summary{padding:10px 0;cursor:pointer}
+.serviceBar{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.logBtn{border:1px solid #ccd2d8;background:white;border-radius:10px;min-height:44px;padding:0 14px;color:#161e28;font:600 14px system-ui;cursor:pointer}
+.logForm label{display:block;font:500 14px system-ui;margin:12px 0}
+.logForm input,.logForm select{display:block;box-sizing:border-box;min-width:0;width:100%;padding:12px;background:white;color:#151922;border:1px solid #cbd1d8;font:16px system-ui;border-radius:8px;margin-top:5px}
+#systems .reading{display:block;font:500 12px/1.5 system-ui;color:#526170;margin-top:4px}

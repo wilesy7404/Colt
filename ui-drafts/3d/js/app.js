@@ -38,7 +38,7 @@ function fly(box,corner,system){
  const {camera,controls}=sceneBits;
  cameraTurn=null;viewName='iso';paintCams();
  const center=controls.target.clone(),pos=camera.position.clone(),view={...camera.view};
- const dir=system==='Bolt'?new THREE.Vector3(-.38,.86,.45):system==='Joint'?new THREE.Vector3(-1,.28,.42):corner?new THREE.Vector3(.55,.25,corner.startsWith('L')?-1:1):system==='Exhaust'?new THREE.Vector3(-.48,-.83,1):system==='Brakes'?new THREE.Vector3(.55,.88,1):presetDirection();
+ const dir=system==='Arms'?new THREE.Vector3(1,1.3,.32):system==='Links'?new THREE.Vector3(.85,.31,-.65):system==='Alternator'?new THREE.Vector3(1,.44,.85):system==='Accessory'?new THREE.Vector3(1,.13,.22):system==='Bolt'?new THREE.Vector3(-.38,.86,.45):system==='Joint'?new THREE.Vector3(-1,.28,.42):corner?new THREE.Vector3(.55,.25,corner.startsWith('L')?-1:1):system==='Exhaust'?new THREE.Vector3(-.48,-.83,1):system==='Brakes'?new THREE.Vector3(.55,.88,1):presetDirection();
  frameCar(dir);
  flight={start:performance.now(),pos,center,view,to:camera.position.clone(),end:controls.target.clone(),targetView:{...camera.view}};
  camera.position.copy(pos);controls.target.copy(center);camera.lookAt(center);
@@ -516,7 +516,6 @@ backBtn.addEventListener('click', () => closePart());
 panel.addEventListener('keydown', onPanelKey);
 buildCameraButtons();
 document.getElementById('cams').addEventListener('click', onCameraClick);
-document.getElementById('about-open').addEventListener('click', () => document.getElementById('about').showModal());
 document.getElementById('about-close').addEventListener('click', () => document.getElementById('about').close());
 document.body.dataset.mode = 'pre';
 
@@ -1164,7 +1163,7 @@ async function startWebGL() {
 
 
     const gliding = stepFlight() || stepTurn();
-    const ratio=gliding?Math.min(1,window.devicePixelRatio||1):Math.min(2,window.devicePixelRatio||1);
+    const ratio=gliding?Math.min(1,window.devicePixelRatio||1):Math.min(2,Math.max(catalog?.box?1.5:1,window.devicePixelRatio||1));
     if(renderer.getPixelRatio()!==ratio)renderer.setPixelRatio(ratio);
     if (!gliding) syncCarFrame();
     else sceneBits.free = visibleRect();

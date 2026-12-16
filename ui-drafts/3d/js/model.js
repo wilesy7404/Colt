@@ -199,7 +199,7 @@ export async function loadRaceCar(THREE, anchorDoc, edit) {
   } else if (!procedural) {
     const params = typeof location !== 'undefined' ? new URLSearchParams(location.search) : new URLSearchParams();
     const shell = 'silver';
-    const pack = await loadLiveryPack(params.get('livery'));
+    const pack = null;
     buildDoc = await loadBuild(params.get('build'));
     const mechanical = await loadMechanical().catch(err => {
       console.warn('Mechanical model unavailable. Using dashboard fallback.', err);
