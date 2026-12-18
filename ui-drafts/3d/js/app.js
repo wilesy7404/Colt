@@ -806,14 +806,27 @@ function fittedPose(azimuth, elevation) {
   return pose;
 }
 
+function refitStage() {
+  if (!sceneBits) return;
+  const { renderer } = sceneBits;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(Math.max(1, stage.clientWidth), Math.max(1, stage.clientHeight), false);
+  renderer.setViewport(0, 0, stage.clientWidth, stage.clientHeight);
+  if (!glide) frameCar(viewDirection(viewName || 'iso'));
+  if (mode === 'pre' || mode === 'tel') paintInspection();
+  sceneBits.controls.enabled = false;
+  kick();
+}
+
+function refitAfterLayout() {
+  requestAnimationFrame(() => requestAnimationFrame(refitStage));
+}
+
 function lockInspection() {
   if (!sceneBits || (mode !== 'pre' && mode !== 'tel')) return;
   viewName = 'iso';
   glide = null;
-  frameCar(viewDirection('iso'));
-  sceneBits.controls.enabled = false;
-  paintInspection();
-  kick();
+  refitStage();
 }
 
 function renderTelemetry() {
@@ -898,15 +911,8 @@ function setMode(next) {
   if (next === 'pre' || next === 'tel') {
     viewName = 'iso';
     glide = null;
-    requestAnimationFrame(() => lockInspection());
-  } else if (sceneBits && !openId) {
-    viewName = 'iso';
-    glide = null;
-    requestAnimationFrame(() => {
-      frameCar(viewDirection('iso'));
-      kick();
-    });
   }
+  refitAfterLayout();
   paintInspection();
 }
 
@@ -1294,16 +1300,13 @@ async function startWebGL() {
   let sampleT = 0;
 
   function resize() {
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(Math.max(1, stage.clientWidth), Math.max(1, stage.clientHeight), false);
-    if (!glide) frameCar(viewDirection(viewName));
-    kick();
+    refitStage();
   }
   resize();
   paintInspection();
   new ResizeObserver(resize).observe(stage);
-  window.addEventListener('orientationchange', () => resize());
-  if (window.visualViewport) window.visualViewport.addEventListener('resize', () => resize());
+  window.addEventListener('orientationchange', () => refitAfterLayout());
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', () => refitAfterLayout());
 
   function frame() {
     if (window.__pause) {

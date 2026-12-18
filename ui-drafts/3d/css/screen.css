@@ -583,7 +583,9 @@ body.pin-layout .chips {
 
 body[data-mode="tel"] .open-items,
 body[data-mode="tel"] .checklist,
-body[data-mode="pre"] .telemetry { display: none !important; }
+body[data-mode="pre"] .telemetry,
+body[data-mode="pre"] .panel,
+body[data-mode="tel"] .panel { display: none !important; }
 body[data-mode="pre"] .hint,
 body[data-mode="tel"] .hint,
 body[data-mode="pre"] .open-items,
@@ -594,12 +596,25 @@ body[data-mode="pre"] .crumb,
 body[data-mode="tel"] .crumb,
 body[data-mode="pre"] #leaders,
 body[data-mode="tel"] #leaders { display: none !important; }
+html:has(body[data-mode="pre"]),
+html:has(body[data-mode="tel"]) {
+  height: auto;
+  overflow-y: auto;
+}
+body[data-mode="pre"],
+body[data-mode="tel"] {
+  height: auto;
+  min-height: 100%;
+  overflow: visible;
+}
 body[data-mode="pre"] .shell,
 body[data-mode="tel"] .shell {
   display: flex;
+  flex: none;
   flex-direction: column;
+  height: auto;
   min-height: 0;
-  overflow: auto;
+  overflow: visible;
 }
 body[data-mode="pre"] .stage,
 body[data-mode="tel"] .stage {
@@ -648,13 +663,30 @@ body[data-mode="tel"] .telemetry {
 .telemetry { display: none; }
 body[data-mode="tel"] .telemetry { display: block; }
 @media (min-width: 768px) {
+  html:has(body[data-mode="pre"]),
+  html:has(body[data-mode="tel"]) {
+    height: 100%;
+    overflow: hidden;
+  }
+  body[data-mode="pre"],
+  body[data-mode="tel"] {
+    height: 100%;
+    overflow: hidden;
+  }
   body[data-mode="pre"] .shell,
-  body[data-mode="tel"] .shell { flex-direction: row; overflow: hidden; }
+  body[data-mode="tel"] .shell {
+    flex: 1;
+    flex-direction: row;
+    height: auto;
+    min-height: 0;
+    overflow: hidden;
+  }
   body[data-mode="pre"] .stage,
   body[data-mode="tel"] .stage { flex: 1 1 auto; height: auto; min-height: 0; }
   body[data-mode="pre"] .checklist,
   body[data-mode="tel"] .telemetry {
     flex: 0 0 min(400px, 38vw);
+    min-height: 0;
     overflow: auto;
     border-top: 0;
     border-left: 1px solid var(--line);
