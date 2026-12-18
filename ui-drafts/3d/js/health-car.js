@@ -143,6 +143,53 @@ function meshCategory(mesh) {
   return null;
 }
 
+export function applyOverview(THREE, root, selected) {
+  if (!root) return;
+  const shell = root.userData.shellMat;
+  if (shell) {
+    shell.uniforms.uOpacity.value = selected ? 0.28 : 0.4;
+    shell.uniforms.uEdge.value = 0.7;
+    shell.uniforms.uColor.value.set(0xf7f8fa);
+    shell.uniforms.uRim.value.set(0xd5dbe2);
+  }
+  const mats = root.userData.overviewMats || (root.userData.overviewMats = {});
+  root.traverse((obj) => {
+    if (!obj.isMesh || !obj.material || !obj.material.emissive) return;
+    const category = meshCategory(obj);
+    if (!category) return;
+    if (!obj.userData.baseMat) obj.userData.baseMat = obj.material;
+    if (!selected) {
+      obj.material = obj.userData.baseMat;
+      obj.renderOrder = 0;
+      return;
+    }
+    const on = category === selected;
+    const key = on ? 'select' : 'ghost';
+    if (!mats[key]) {
+      const mat = obj.userData.baseMat.clone();
+      mat.transparent = true;
+      mat.depthTest = false;
+      mat.depthWrite = false;
+      if (on) {
+        mat.color.set(0x2a2a2a);
+        mat.emissive.set(0xe10600);
+        mat.emissiveIntensity = 1.05;
+        mat.opacity = 1;
+      } else {
+        mat.color.set(0xc5ccd2);
+        mat.emissive.set(0x000000);
+        mat.emissiveIntensity = 0;
+        mat.opacity = 0.16;
+      }
+      mats[key] = mat;
+    }
+    obj.material = mats[key];
+    obj.renderOrder = on ? 6 : 3;
+  });
+  const outlines = root.userData.outlines || {};
+  for (const lines of Object.values(outlines)) lines.visible = false;
+}
+
 export function applyHealth(THREE, root, byCategory) {
   if (!root) return;
   const shell = root.userData.shellMat;

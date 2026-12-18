@@ -4,10 +4,10 @@ import { RoomEnvironment } from '../vendor/addons/environments/RoomEnvironment.j
 import { createContactShadow } from './car.js';
 import { cameraPresets, presetById } from './camera-presets.js';
 import { applyLook } from './ghost.js';
-import { CHECKLIST, HEALTH, HEALTH_CYCLE, applyHealth, exampleChecks, groupStatus } from './health-car.js';
+import { CHECKLIST, HEALTH, HEALTH_CYCLE, applyHealth, applyOverview, exampleChecks, groupStatus } from './health-car.js';
 import { loadRaceCar, pickZone } from './model.js';
 import { TELEMETRY_SAMPLE } from './example-status.js';
-import { DOT, LEGEND, PANEL_FOOTER, PARTS, openItemsLine, partById } from './view.js';
+import { DOT, LEGEND, PANEL_FOOTER, PARTS, TORQUE_SOURCE, openItemsLine, partById } from './view.js';
 
 const GLIDE_MS = cameraPresets.glideMs;
 
@@ -422,6 +422,7 @@ const panelFoot = document.getElementById('panel-foot');
 const backBtn = document.getElementById('panel-back');
 const tabPre = document.getElementById('tab-pre');
 const tabTel = document.getElementById('tab-tel');
+const tabOver = document.getElementById('tab-over');
 
 const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 let mode = 'pre';
@@ -657,6 +658,7 @@ for (const item of [...tags, ...readouts]) {
 
 tabPre.addEventListener('click', () => setMode('pre'));
 tabTel.addEventListener('click', () => setMode('tel'));
+tabOver.addEventListener('click', () => setMode('over'));
 backBtn.addEventListener('click', () => closePart());
 panel.addEventListener('keydown', onPanelKey);
 buildCameraButtons();
@@ -896,24 +898,94 @@ function renderChecklist() {
 }
 renderChecklist();
 
+const OVERVIEW_SYSTEMS = [
+  ...['engine', 'drivetrain', 'front-suspension', 'rear-suspension', 'front-brakes', 'rear-brakes', 'fuel', 'exhaust'].map((id) => {
+    const cat = CATEGORIES.find((item) => item.id === id);
+    return { id, label: cat.label, parts: cat.parts.map((item) => item.name), spec: 'No spec entered' };
+  }),
+  {
+    id: 'wheels',
+    label: 'Wheels/Tires',
+    parts: ['LF wheel', 'RF wheel', 'LR wheel', 'RR wheel'],
+    spec: TORQUE_SOURCE,
+  },
+];
+
+function paintOverview() {
+  if (!sceneBits || mode !== 'over') return;
+  applyOverview(THREE, sceneBits.model.group, selectedId);
+}
+
+function paintOverviewList() {
+  const host = document.getElementById('overview-list');
+  const detail = document.getElementById('overview-detail');
+  if (!host || !detail) return;
+  if (!host.childElementCount) {
+    for (const system of OVERVIEW_SYSTEMS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'system-row';
+      btn.dataset.system = system.id;
+      const name = document.createElement('b');
+      name.textContent = system.label;
+      const count = document.createElement('small');
+      count.textContent = `${system.parts.length} ${system.parts.length === 1 ? 'part' : 'parts'}`;
+      btn.append(name, count);
+      btn.addEventListener('click', () => toggleOverview(system.id));
+      host.append(btn);
+    }
+  }
+  for (const btn of host.querySelectorAll('.system-row')) {
+    btn.setAttribute('aria-pressed', String(btn.dataset.system === selectedId));
+  }
+  const system = OVERVIEW_SYSTEMS.find((item) => item.id === selectedId);
+  detail.hidden = !system;
+  detail.replaceChildren();
+  if (!system) return;
+  const title = document.createElement('h3');
+  title.textContent = system.label;
+  const count = document.createElement('p');
+  count.textContent = `${system.parts.length} ${system.parts.length === 1 ? 'part' : 'parts'}`;
+  const spec = document.createElement('p');
+  spec.className = 'spec';
+  spec.textContent = system.id === 'wheels' ? `Lug nut torque. ${system.spec}` : system.spec;
+  const names = document.createElement('p');
+  names.textContent = system.parts.join(', ');
+  const clear = document.createElement('button');
+  clear.type = 'button';
+  clear.className = 'check-row';
+  clear.textContent = 'Clear';
+  clear.addEventListener('click', () => toggleOverview(null));
+  detail.append(title, count, spec, names, clear);
+}
+
+function toggleOverview(id) {
+  selectedId = id && selectedId === id ? null : id;
+  hoverId = null;
+  paintOverview();
+  paintOverviewList();
+  kick();
+}
+paintOverviewList();
+
 function setMode(next) {
   if (mode === next) return;
   mode = next;
   document.body.dataset.mode = next;
-  const telemetry = next === 'tel';
-  tabPre.setAttribute('aria-selected', String(!telemetry));
-  tabTel.setAttribute('aria-selected', String(telemetry));
+  tabPre.setAttribute('aria-selected', String(next === 'pre'));
+  tabTel.setAttribute('aria-selected', String(next === 'tel'));
+  tabOver.setAttribute('aria-selected', String(next === 'over'));
   modeNote.textContent = 'EXAMPLE DATA · SAMPLE BUILD';
   if (openId) closePart();
   selectedId = null;
   hoverId = null;
   openSystem = null;
-  if (next === 'pre' || next === 'tel') {
-    viewName = 'iso';
-    glide = null;
-  }
+  viewName = 'iso';
+  glide = null;
+  paintOverviewList();
   refitAfterLayout();
-  paintInspection();
+  if (next === 'over') paintOverview();
+  else paintInspection();
 }
 
 function buildCameraButtons() {
@@ -1262,7 +1334,7 @@ async function startWebGL() {
     const dy = event.clientY - down.y;
     down = null;
     if (dx * dx + dy * dy > 64) return;
-    if (mode === 'pre' || mode === 'tel') return;
+    if (mode === 'pre' || mode === 'tel' || mode === 'over') return;
     const category = categoryAt(event.clientX, event.clientY);
     if (sceneBits.editAnchors) return;
     if (category) selectCategory(category);
@@ -1329,7 +1401,7 @@ async function startWebGL() {
     if (busy && !reduceMotion) {
       for (const wheel of model.wheels) wheel.rotation.z += dt * 0.08;
     }
-    if (hoverPoint && mode !== 'pre' && mode !== 'tel' && performance.now() >= blockHoverUntil) {
+    if (hoverPoint && mode !== 'pre' && mode !== 'tel' && mode !== 'over' && performance.now() >= blockHoverUntil) {
       setHover(categoryAt(hoverPoint.x, hoverPoint.y));
       hoverPoint = null;
     }
@@ -1669,6 +1741,10 @@ function mouseHover(event) {
 }
 
 function refreshFocus() {
+  if (mode === 'over') {
+    paintOverview();
+    return;
+  }
   if (mode === 'pre' || mode === 'tel') {
     paintInspection();
     return;
@@ -1971,7 +2047,7 @@ function layoutLabels(camera, anchors, world, ndc, forward) {
   camera.getWorldDirection(forward);
   const phone = rect.width < 800;
   const narrow = rect.width < 600;
-  if (mode === 'pre' || mode === 'tel') {
+  if (mode === 'pre' || mode === 'tel' || mode === 'over') {
     document.body.classList.remove('callout-layout', 'pin-layout', 'system-layout');
     for (const item of calloutMarks) item.el.hidden = true;
     for (const item of tags) item.el.hidden = true;

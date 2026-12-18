@@ -584,8 +584,18 @@ body.pin-layout .chips {
 body[data-mode="tel"] .open-items,
 body[data-mode="tel"] .checklist,
 body[data-mode="pre"] .telemetry,
+body[data-mode="pre"] .overview,
+body[data-mode="tel"] .overview,
+body[data-mode="over"] .checklist,
+body[data-mode="over"] .telemetry,
 body[data-mode="pre"] .panel,
-body[data-mode="tel"] .panel { display: none !important; }
+body[data-mode="tel"] .panel,
+body[data-mode="over"] .panel { display: none !important; }
+body[data-mode="over"] .open-items,
+body[data-mode="over"] .float-tag,
+body[data-mode="over"] .crumb,
+body[data-mode="over"] .hint,
+body[data-mode="over"] #leaders { display: none !important; }
 body[data-mode="pre"] .hint,
 body[data-mode="tel"] .hint,
 body[data-mode="pre"] .open-items,
@@ -597,18 +607,21 @@ body[data-mode="tel"] .crumb,
 body[data-mode="pre"] #leaders,
 body[data-mode="tel"] #leaders { display: none !important; }
 html:has(body[data-mode="pre"]),
-html:has(body[data-mode="tel"]) {
+html:has(body[data-mode="tel"]),
+html:has(body[data-mode="over"]) {
   height: auto;
   overflow-y: auto;
 }
 body[data-mode="pre"],
-body[data-mode="tel"] {
+body[data-mode="tel"],
+body[data-mode="over"] {
   height: auto;
   min-height: 100%;
   overflow: visible;
 }
 body[data-mode="pre"] .shell,
-body[data-mode="tel"] .shell {
+body[data-mode="tel"] .shell,
+body[data-mode="over"] .shell {
   display: flex;
   flex: none;
   flex-direction: column;
@@ -617,7 +630,8 @@ body[data-mode="tel"] .shell {
   overflow: visible;
 }
 body[data-mode="pre"] .stage,
-body[data-mode="tel"] .stage {
+body[data-mode="tel"] .stage,
+body[data-mode="over"] .stage {
   position: relative;
   inset: auto;
   flex: none;
@@ -625,7 +639,8 @@ body[data-mode="tel"] .stage {
   min-height: 240px;
 }
 body[data-mode="pre"] .checklist,
-body[data-mode="tel"] .telemetry {
+body[data-mode="tel"] .telemetry,
+body[data-mode="over"] .overview {
   flex: none;
   overflow: visible;
   padding: 10px 12px 28px;
@@ -660,21 +675,44 @@ body[data-mode="tel"] .telemetry {
   text-align: left;
 }
 .check-row b { margin-left: auto; font-size: 12px; font-weight: 650; color: var(--muted); }
-.telemetry { display: none; }
-body[data-mode="tel"] .telemetry { display: block; }
+.telemetry, .overview { display: none; }
+body[data-mode="tel"] .telemetry,
+body[data-mode="over"] .overview { display: block; }
+.system-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
+  margin: 0 0 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  text-align: left;
+}
+.system-row small { margin-left: auto; color: var(--muted); font-size: 12px; }
+.system-row[aria-pressed="true"] { background: #E10600; color: #fff; border-color: #E10600; }
+.system-row[aria-pressed="true"] small { color: #fff; }
+.overview-detail, #overview-detail { margin-top: 8px; }
+#overview-detail h3 { margin: 0 0 4px; font-size: 18px; }
+#overview-detail p { margin: 0 0 6px; }
 @media (min-width: 768px) {
   html:has(body[data-mode="pre"]),
-  html:has(body[data-mode="tel"]) {
+  html:has(body[data-mode="tel"]),
+  html:has(body[data-mode="over"]) {
     height: 100%;
     overflow: hidden;
   }
   body[data-mode="pre"],
-  body[data-mode="tel"] {
+  body[data-mode="tel"],
+  body[data-mode="over"] {
     height: 100%;
     overflow: hidden;
   }
   body[data-mode="pre"] .shell,
-  body[data-mode="tel"] .shell {
+  body[data-mode="tel"] .shell,
+  body[data-mode="over"] .shell {
     flex: 1;
     flex-direction: row;
     height: auto;
@@ -682,9 +720,11 @@ body[data-mode="tel"] .telemetry { display: block; }
     overflow: hidden;
   }
   body[data-mode="pre"] .stage,
-  body[data-mode="tel"] .stage { flex: 1 1 auto; height: auto; min-height: 0; }
+  body[data-mode="tel"] .stage,
+  body[data-mode="over"] .stage { flex: 1 1 auto; height: auto; min-height: 0; }
   body[data-mode="pre"] .checklist,
-  body[data-mode="tel"] .telemetry {
+  body[data-mode="tel"] .telemetry,
+  body[data-mode="over"] .overview {
     flex: 0 0 min(400px, 38vw);
     min-height: 0;
     overflow: auto;

@@ -16,6 +16,7 @@
     <div class="tabs" role="tablist" aria-label="Screens">
       <button type="button" id="tab-pre" role="tab" aria-selected="true" aria-controls="stage">Pre-race</button>
       <button type="button" id="tab-tel" role="tab" aria-selected="false" aria-controls="stage">Telemetry</button>
+      <button type="button" id="tab-over" role="tab" aria-selected="false" aria-controls="stage">Overview</button>
     </div>
   </header>
   <div class="shell">
@@ -49,6 +50,11 @@
         <div id="fallback-list"></div>
       </div>
     </div>
+    <aside class="overview side-panel" id="overview" aria-label="Systems">
+      <p class="draft-note">Not saved, draft only</p>
+      <div id="overview-list"></div>
+      <div id="overview-detail" hidden></div>
+    </aside>
     <aside class="telemetry side-panel" id="telemetry" aria-label="Sample readout">
       <p class="draft-note">Sample static readout</p>
       <div id="telemetry-rows"></div>
