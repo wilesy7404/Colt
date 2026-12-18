@@ -1,0 +1,16 @@
+{
+  "parts": [
+    { "id": "suspension", "variant": "aftermarket", "label": "Coilover" },
+    { "id": "brakes", "variant": "aftermarket", "label": "Plain vented rotor" },
+    { "id": "pads", "variant": "aftermarket", "label": "Performance pad" }
+  ],
+  "exhaust": {
+    "label": "Catback exhaust",
+    "product": "",
+    "source": "",
+    "description": "",
+    "finish": "",
+    "brand": "",
+    "tipDiameterIn": ""
+  }
+}

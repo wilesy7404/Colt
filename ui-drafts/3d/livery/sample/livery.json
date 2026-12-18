@@ -1,0 +1,13 @@
+{
+  "id": "sample",
+  "decals": [
+    { "id": "hood-sample", "panel": "hood", "text": "SAMPLE", "position": [1.55, 0.84, 0], "size": [0.7, 0.16], "rotation": [-1.4, 0, 0], "opacity": 0.4, "mirror": false, "fontSize": 84 },
+    { "id": "door-number-driver", "panel": "door", "text": "12", "sub": "SAMPLE", "position": [0.35, 0.7, -0.92], "size": [0.36, 0.28], "rotation": [0, 3.1416, 0], "opacity": 0.45, "mirror": false, "fontSize": 120 },
+    { "id": "door-number-passenger", "panel": "door", "text": "12", "sub": "SAMPLE", "position": [0.35, 0.7, 0.92], "size": [0.36, 0.28], "rotation": [0, 0, 0], "opacity": 0.45, "mirror": false, "fontSize": 120 },
+    { "id": "stripe-driver", "panel": "door", "text": "", "shape": "bar", "position": [0.1, 0.48, -0.92], "size": [1.2, 0.06], "rotation": [0, 3.1416, 0], "opacity": 0.35, "mirror": false, "fill": "#111111" },
+    { "id": "stripe-passenger", "panel": "door", "text": "", "shape": "bar", "position": [0.1, 0.48, 0.92], "size": [1.2, 0.06], "rotation": [0, 0, 0], "opacity": 0.35, "mirror": false, "fill": "#111111" },
+    { "id": "marker-e", "panel": "rear-quarter", "text": "E", "shape": "circle", "position": [-1.55, 0.72, -0.9], "size": [0.12, 0.12], "rotation": [0, 3.1416, 0], "opacity": 0.5, "mirror": false, "fill": "#c41212", "fontSize": 90 },
+    { "id": "marker-fire", "panel": "rear-quarter", "text": "FIRE", "position": [-1.55, 0.58, -0.9], "size": [0.16, 0.08], "rotation": [0, 3.1416, 0], "opacity": 0.5, "mirror": false, "fill": "#e10600", "fontSize": 64 },
+    { "id": "marker-tow", "panel": "rear-bumper", "text": "TOW", "position": [-1.85, 0.36, 0.7], "size": [0.16, 0.08], "rotation": [0, 0.4, 0], "opacity": 0.5, "mirror": false, "fill": "#e10600", "fontSize": 64 }
+  ]
+}

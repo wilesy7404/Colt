@@ -7,3 +7,8 @@ data/local/
 data/pre-restore/
 *.backup.json
 node_modules/
+
+# Real scans and the real livery stay off this public repo.
+ui-drafts/3d/models/local/**
+!ui-drafts/3d/models/local/.gitkeep
+!ui-drafts/3d/models/local/README.md

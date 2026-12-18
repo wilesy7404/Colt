@@ -1,0 +1,18 @@
+{
+  "units": "meters",
+  "space": "normalized model space after axis align, scale to target length, xz center, and min y = 0",
+  "note": "+X is the nose, +Y is up, +Z is the car's right. Named part meshes override these unless override is true.",
+  "anchors": [
+    { "name": "anchor_LF_wheel", "part": "lf", "tag": true, "position": [1.333, 0.368, -0.776], "radius": 0.45 },
+    { "name": "anchor_LF_brake", "part": "lf", "position": [1.333, 0.368, -0.72], "radius": 0.28 },
+    { "name": "anchor_RF_wheel", "part": "rf", "tag": true, "position": [1.333, 0.368, 0.776], "radius": 0.45 },
+    { "name": "anchor_RF_brake", "part": "rf", "position": [1.333, 0.368, 0.72], "radius": 0.28 },
+    { "name": "anchor_LR_wheel", "part": "lr", "tag": true, "position": [-1.3, 0.368, -0.776], "radius": 0.45 },
+    { "name": "anchor_LR_brake", "part": "lr", "position": [-1.3, 0.368, -0.72], "radius": 0.28 },
+    { "name": "anchor_RR_wheel", "part": "rr", "tag": true, "position": [-1.3, 0.368, 0.776], "radius": 0.45 },
+    { "name": "anchor_RR_brake", "part": "rr", "position": [-1.3, 0.368, 0.72], "radius": 0.28 },
+    { "name": "anchor_engine", "part": "engine", "tag": true, "position": [1.48, 0.52, 0], "radius": 0.5 },
+    { "name": "anchor_fluids", "part": "fluids", "tag": true, "position": [1.75, 0.62, 0], "radius": 0.35 },
+    { "name": "anchor_suspension", "part": "suspension", "tag": true, "position": [1.18, 0.65, 0.54], "radius": 0.45 }
+  ]
+}
