@@ -783,20 +783,62 @@ function healthMap() {
 }
 
 function paintInspection() {
-  if (!sceneBits || mode !== 'pre') return;
+  if (!sceneBits || (mode !== 'pre' && mode !== 'tel')) return;
   applyHealth(THREE, sceneBits.model.group, healthMap());
 }
 
-function lockInspection() {
-  if (!sceneBits || mode !== 'pre') return;
+function viewDirection(id) {
+  const view = presetById(id || 'iso');
   const phone = stage.clientWidth < 800;
+  if (view.id === 'iso' && phone) return directionFrom(62, 20);
+  return directionFrom(view.azimuth, view.elevation);
+}
+
+function fittedPose(azimuth, elevation) {
+  const { camera, controls } = sceneBits;
+  const savedPos = camera.position.clone();
+  const savedTarget = controls.target.clone();
+  frameCar(directionFrom(azimuth, elevation));
+  const pose = livePose();
+  camera.position.copy(savedPos);
+  controls.target.copy(savedTarget);
+  camera.lookAt(controls.target);
+  return pose;
+}
+
+function lockInspection() {
+  if (!sceneBits || (mode !== 'pre' && mode !== 'tel')) return;
   viewName = 'iso';
   glide = null;
-  frameCar(directionFrom(phone ? 62 : 36, phone ? 20 : 28));
+  frameCar(viewDirection('iso'));
   sceneBits.controls.enabled = false;
   paintInspection();
   kick();
 }
+
+function renderTelemetry() {
+  const host = document.getElementById('telemetry-rows');
+  if (!host) return;
+  host.replaceChildren();
+  const corners = [['lf', 'LF'], ['rf', 'RF'], ['lr', 'LR'], ['rr', 'RR']];
+  for (const [id, label] of corners) {
+    const sample = TELEMETRY_SAMPLE[id];
+    const section = document.createElement('section');
+    section.className = 'check-group';
+    const title = document.createElement('h3');
+    title.textContent = label;
+    const spec = document.createElement('p');
+    spec.className = 'spec';
+    spec.textContent = 'Threshold: Not set';
+    const line = document.createElement('p');
+    line.textContent = `In ${sample.inner} °F · Mid ${sample.middle} °F · Out ${sample.outer} °F`;
+    const more = document.createElement('p');
+    more.textContent = `${sample.psi.toFixed(1)} psi · Brake ${sample.brake} °F`;
+    section.append(title, spec, line, more);
+    host.append(section);
+  }
+}
+renderTelemetry();
 
 function renderChecklist() {
   const host = document.getElementById('check-groups');
@@ -848,17 +890,22 @@ function setMode(next) {
   const telemetry = next === 'tel';
   tabPre.setAttribute('aria-selected', String(!telemetry));
   tabTel.setAttribute('aria-selected', String(telemetry));
-  modeNote.textContent = telemetry ? 'SAMPLE DATA - NOT LIVE' : 'EXAMPLE DATA · SAMPLE BUILD';
+  modeNote.textContent = 'EXAMPLE DATA · SAMPLE BUILD';
   if (openId) closePart();
   selectedId = null;
   hoverId = null;
   openSystem = null;
-  if (next === 'pre') {
+  if (next === 'pre' || next === 'tel') {
     viewName = 'iso';
     glide = null;
     requestAnimationFrame(() => lockInspection());
-  } else if (sceneBits && viewName === 'iso' && !openId) {
-    glideTo(viewPose(isoView(phoneLayout(), false)));
+  } else if (sceneBits && !openId) {
+    viewName = 'iso';
+    glide = null;
+    requestAnimationFrame(() => {
+      frameCar(viewDirection('iso'));
+      kick();
+    });
   }
   paintInspection();
 }
@@ -881,9 +928,9 @@ function onCameraClick(event) {
   if (!btn || openId || !sceneBits) return;
   viewName = btn.dataset.view;
   autoOn = false;
-  glide = null;
   const view = presetById(viewName);
-  frameCar(directionFrom(view.azimuth, view.elevation));
+  const phone = stage.clientWidth < 800 && view.id === 'iso';
+  glideTo(fittedPose(phone ? 62 : view.azimuth, phone ? 20 : view.elevation));
   paintCams();
   kick();
 }
@@ -1057,14 +1104,15 @@ async function startWebGL() {
   renderer.setClearColor(0xffffff, 1);
   const camera = new THREE.PerspectiveCamera(30, 1, 0.02, 200);
   const controls = new OrbitControls(camera, canvas);
-  controls.enableDamping = true;
-  controls.dampingFactor = 0.08;
+  controls.enabled = false;
+  controls.enableDamping = false;
   controls.enablePan = false;
-  controls.enableRotate = cameraPresets.allowOrbit;
+  controls.enableRotate = false;
+  controls.enableZoom = false;
+  controls.autoRotate = false;
   controls.minPolarAngle = 0.02;
   controls.maxPolarAngle = Math.PI - 0.08;
-  controls.touches.ONE = THREE.TOUCH.ROTATE;
-  controls.touches.TWO = THREE.TOUCH.DOLLY;
+  canvas.style.touchAction = 'pan-y';
 
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -1208,7 +1256,7 @@ async function startWebGL() {
     const dy = event.clientY - down.y;
     down = null;
     if (dx * dx + dy * dy > 64) return;
-    if (mode === 'pre') return;
+    if (mode === 'pre' || mode === 'tel') return;
     const category = categoryAt(event.clientX, event.clientY);
     if (sceneBits.editAnchors) return;
     if (category) selectCategory(category);
@@ -1248,9 +1296,7 @@ async function startWebGL() {
   function resize() {
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(Math.max(1, stage.clientWidth), Math.max(1, stage.clientHeight), false);
-    const phone = stage.clientWidth < 800;
-    if (mode === 'pre' || (viewName === 'iso' && !glide)) frameCar(directionFrom(phone ? 62 : 36, phone ? 20 : 28));
-    else frameCar(camera.position.clone().sub(carSphere().center));
+    if (!glide) frameCar(viewDirection(viewName));
     kick();
   }
   resize();
@@ -1269,9 +1315,8 @@ async function startWebGL() {
     const gliding = stepGlide();
     if (!gliding) syncCarFrame();
     else sceneBits.free = safeFrame(stage.clientWidth < 800, Boolean(openId));
-    controls.autoRotate = autoOn && !openId && !gliding && cameraPresets.allowOrbit;
-    controls.autoRotateSpeed = 0.45;
-    controls.enabled = mode !== 'pre' && cameraPresets.allowOrbit && !openId;
+    controls.autoRotate = false;
+    controls.enabled = false;
     const moved = gliding ? false : controls.update();
     const under = camera.position.y < 0.02;
     floor.visible = !under;
@@ -1281,7 +1326,7 @@ async function startWebGL() {
     if (busy && !reduceMotion) {
       for (const wheel of model.wheels) wheel.rotation.z += dt * 0.08;
     }
-    if (hoverPoint && mode !== 'pre' && performance.now() >= blockHoverUntil) {
+    if (hoverPoint && mode !== 'pre' && mode !== 'tel' && performance.now() >= blockHoverUntil) {
       setHover(categoryAt(hoverPoint.x, hoverPoint.y));
       hoverPoint = null;
     }
@@ -1621,7 +1666,7 @@ function mouseHover(event) {
 }
 
 function refreshFocus() {
-  if (mode === 'pre') {
+  if (mode === 'pre' || mode === 'tel') {
     paintInspection();
     return;
   }
@@ -1923,7 +1968,7 @@ function layoutLabels(camera, anchors, world, ndc, forward) {
   camera.getWorldDirection(forward);
   const phone = rect.width < 800;
   const narrow = rect.width < 600;
-  if (mode === 'pre') {
+  if (mode === 'pre' || mode === 'tel') {
     document.body.classList.remove('callout-layout', 'pin-layout', 'system-layout');
     for (const item of calloutMarks) item.el.hidden = true;
     for (const item of tags) item.el.hidden = true;

@@ -27,7 +27,7 @@
       <p class="crumb" id="crumb">Car</p>
       <p class="model-note" id="model-note" hidden></p>
       <div class="cams" id="cams" role="group" aria-label="Camera"></div>
-      <p class="hint" id="hint">drag to rotate · pinch to zoom</p>
+      <p class="hint" id="hint" hidden></p>
       <div class="open-items" id="open-items">
         <div class="look" id="look" role="group" aria-label="Body">
           <button type="button" data-look="clear" aria-pressed="true">Clear</button>
@@ -49,7 +49,11 @@
         <div id="fallback-list"></div>
       </div>
     </div>
-    <aside class="checklist" id="checklist" aria-label="Pre-race checklist">
+    <aside class="telemetry side-panel" id="telemetry" aria-label="Sample readout">
+      <p class="draft-note">Sample static readout</p>
+      <div id="telemetry-rows"></div>
+    </aside>
+    <aside class="checklist side-panel" id="checklist" aria-label="Pre-race checklist">
       <p class="draft-note">Not saved, draft only</p>
       <div id="check-groups"></div>
     </aside>
